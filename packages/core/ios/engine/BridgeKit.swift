@@ -32,6 +32,8 @@ public protocol BridgeKitApi: AnyObject {
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope
     ) -> Bool
+
+    func addJsConnectionListener(_ listener: @escaping (_ epoch: Int64) -> Void) -> Binding
 }
 
 // MARK: - BridgeKitRuntime
@@ -127,6 +129,29 @@ public final class BridgeKitRuntime: BridgeKitApi {
         await router.awaitProvided(contractId: definition.id, scope: scope, timeoutMs: timeoutMs)
     }
 
+    // MARK: - JS connection listener
+
+    /// Call `listener` once per JS dispatcher connection — the first one and every
+    /// reload — with the new epoch. Use it to re-push native state or reset
+    /// host-side caches after a JS reload.
+    ///
+    /// - Called after `connectDispatcher` has finished its own work (the new epoch
+    ///   is current, state snapshot taken) and outside the engine lock.
+    /// - Runs on a private serial background queue, not the JS thread and not the
+    ///   main thread; hop yourself if you need one. Listeners are called in epoch
+    ///   order; a listener that blocks delays the listeners after it, never the
+    ///   connection itself.
+    /// - Not retroactive: a listener added after a connection is not called for it.
+    /// - `close()` on the returned `Binding` removes the listener; it is not called
+    ///   again, even for a connection already in flight.
+    ///
+    /// The returned `Binding` reports `contractId` "bridgekit.js-connection" and
+    /// `.global` scope; it is not a contract binding.
+    public func addJsConnectionListener(_ listener: @escaping (_ epoch: Int64) -> Void) -> Binding {
+        let id = router.addConnectionListener(listener)
+        return ConnectionListenerHandle(id: id, router: router)
+    }
+
     // MARK: - dump
 
     public func dump() -> String { router.dump() }
@@ -151,6 +176,26 @@ private final class BindingHandle: Binding {
         guard entry.isLive else { return }
         entry.close(reason: reason)
         router.removeBinding(entry)
+    }
+}
+
+// MARK: - ConnectionListenerHandle
+
+private final class ConnectionListenerHandle: Binding {
+    private let id: Int
+    private weak var router: Router?
+
+    init(id: Int, router: Router) {
+        self.id = id
+        self.router = router
+    }
+
+    var contractId: String { "bridgekit.js-connection" }
+    var scope: Scope { .global }
+    var isLive: Bool { router?.hasConnectionListener(id) ?? false }
+
+    func close(reason: CloseReason) {
+        router?.removeConnectionListener(id)
     }
 }
 

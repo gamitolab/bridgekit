@@ -120,6 +120,18 @@ internal final class Router {
 
     private let parkBuffer: ParkBuffer
 
+    // MARK: JS connection listeners
+
+    // Own lock, never the engine lock: listeners are added and removed from any
+    // thread, and delivery must not depend on the engine being free.
+    private let connectionListenerLock = NSLock()
+    private var connectionListeners: [Int: (Int64) -> Void] = [:]
+    private var nextConnectionListenerId = 0
+
+    /// Serial queue every connection listener runs on, in epoch order. A slow or
+    /// blocking listener delays later listeners, never connectDispatcher.
+    internal let connectionListenerQueue = DispatchQueue(label: "bridgekit.js-connection-listeners")
+
     // MARK: - Init
 
     internal init(
@@ -286,11 +298,54 @@ internal final class Router {
         // Notify observers OUTSIDE lock.
         stateStore.notifyGoneSnapshots(goneSnapshots)
 
+        notifyConnectionListeners(epoch: newEpoch)
+
         return [
             "epoch": newEpoch,
             "snapshot": snapshot,
             "nativeProvided": nativeProvided
         ]
+    }
+
+    // MARK: JS connection listeners
+
+    /// Register a listener; returns its id for `removeConnectionListener`.
+    internal func addConnectionListener(_ listener: @escaping (Int64) -> Void) -> Int {
+        connectionListenerLock.lock(); defer { connectionListenerLock.unlock() }
+        let id = nextConnectionListenerId
+        nextConnectionListenerId += 1
+        connectionListeners[id] = listener
+        return id
+    }
+
+    internal func removeConnectionListener(_ id: Int) {
+        connectionListenerLock.lock()
+        connectionListeners.removeValue(forKey: id)
+        connectionListenerLock.unlock()
+    }
+
+    internal func hasConnectionListener(_ id: Int) -> Bool {
+        connectionListenerLock.lock(); defer { connectionListenerLock.unlock() }
+        return connectionListeners[id] != nil
+    }
+
+    /// Called at the end of connectDispatcher, outside the engine lock. The set of
+    /// listeners is taken now (not retroactive: one added later is not called for
+    /// this epoch); each is re-checked at delivery so a closed one is skipped.
+    private func notifyConnectionListeners(epoch: Int64) {
+        connectionListenerLock.lock()
+        let ids = connectionListeners.keys.sorted()
+        connectionListenerLock.unlock()
+        guard !ids.isEmpty else { return }
+        connectionListenerQueue.async { [weak self] in
+            for id in ids {
+                guard let self else { return }
+                self.connectionListenerLock.lock()
+                let listener = self.connectionListeners[id]
+                self.connectionListenerLock.unlock()
+                listener?(epoch)
+            }
+        }
     }
 
     // MARK: openStream
