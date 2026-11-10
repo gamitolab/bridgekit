@@ -60,4 +60,22 @@ Pod::Spec.new do |s|
   s.dependency "React-jsi"
   s.dependency "React-callinvoker"
   install_modules_dependencies(s)
+
+  # XCTest for the Nitro layer (AnyMapCodec needs NitroModules, so it cannot run
+  # under `swift test`). Opt-in from a Podfile with :testspecs => ["NitroTests"];
+  # scripts/ios-nitro-tests.sh does that in apps/example and runs it. Needs
+  # use_frameworks!: as a static library, CocoaPods appends the generated
+  # BridgeKitNitro-Swift.h to the module map, and under C++ interop that header
+  # references margelo::nitro types it does not include, so `import BridgeKitNitro`
+  # from Swift fails.
+  s.test_spec "NitroTests" do |t|
+    t.source_files = "ios/__tests__/AnyMapCodecTests.swift"
+    t.requires_app_host = false
+    # Importing NitroModules needs C++ interop, like the pod itself.
+    t.pod_target_xcconfig = {
+      "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
+      "CLANG_CXX_LIBRARY" => "libc++",
+      "SWIFT_OBJC_INTEROP_MODE" => "objcxx"
+    }
+  end
 end
