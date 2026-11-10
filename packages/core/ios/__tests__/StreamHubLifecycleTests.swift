@@ -289,6 +289,107 @@ final class StreamHubLifecycleTests: XCTestCase {
         }
     }
 
+    // MARK: - B-16: binding close
+
+    func test_bindingCloseDeliversATerminalToEveryOpenStream() {
+        let adapter = LifecycleAdapter(.ticking)
+        let (router, entry) = makeRouter(adapter)
+
+        let a = Recorder()
+        let b = Recorder()
+        _ = open(router, a, params: ["p": 1])
+        _ = open(router, b, params: ["p": 2])
+        waitFor { a.valueCount > 0 && b.valueCount > 0 }
+
+        closeBinding(router, entry)
+        waitFor { a.ends.count > 0 && b.ends.count > 0 }
+        settle(0.1)
+
+        for (name, recorder) in [("a", a), ("b", b)] {
+            XCTAssertEqual(recorder.ends.count, 1, "stream \(name) must get exactly one terminal on binding close")
+            let end = recorder.ends.first
+            XCTAssertEqual(end?["ok"] as? Bool, false)
+            XCTAssertEqual(end?["code"] as? String, "CONTRACT_NOT_PROVIDED")
+            XCTAssertEqual(end?["contractId"] as? String, Self.contractId)
+            XCTAssertEqual(end?["member"] as? String, "ticks")
+        }
+        waitFor { adapter.counter.live == 0 }
+        XCTAssertEqual(adapter.counter.live, 0, "binding close must cancel the provider streams")
+    }
+
+    func test_bindingCloseDeliversATerminalToTwoConsumersOfOneSharedStream() {
+        let adapter = LifecycleAdapter(.ticking)
+        let (router, entry) = makeRouter(adapter)
+
+        let a = Recorder()
+        let b = Recorder()
+        _ = open(router, a)
+        _ = open(router, b)
+        waitFor { a.valueCount > 0 && b.valueCount > 0 }
+        XCTAssertEqual(adapter.counter.opened, 1)
+
+        closeBinding(router, entry)
+        waitFor { a.ends.count > 0 && b.ends.count > 0 }
+        settle(0.1)
+
+        XCTAssertEqual(a.ends.count, 1)
+        XCTAssertEqual(b.ends.count, 1)
+        XCTAssertEqual(a.ends.first?["code"] as? String, "CONTRACT_NOT_PROVIDED")
+        XCTAssertEqual(b.ends.first?["code"] as? String, "CONTRACT_NOT_PROVIDED")
+        waitFor { adapter.counter.live == 0 }
+        XCTAssertEqual(adapter.counter.live, 0)
+    }
+
+    func test_bindingReplaceDeliversATerminalToTheOldBindingsStreams() {
+        let adapter = LifecycleAdapter(.ticking)
+        let (router, _) = makeRouter(adapter)
+
+        let a = Recorder()
+        _ = open(router, a)
+        waitFor { a.valueCount > 0 }
+
+        router.registerBinding(
+            BindingEntry(
+                definition: TestDefinition(id: Self.contractId),
+                scope: .global,
+                adapter: LifecycleAdapter(.ticking)
+            )
+        )
+        waitFor { a.ends.count > 0 }
+        settle(0.1)
+
+        XCTAssertEqual(a.ends.count, 1)
+        XCTAssertEqual(a.ends.first?["code"] as? String, "CONTRACT_NOT_PROVIDED")
+    }
+
+    func test_bindingCloseAfterANaturalEndDoesNotDeliverASecondTerminal() {
+        let adapter = LifecycleAdapter(.finishAfterOne)
+        let (router, entry) = makeRouter(adapter)
+
+        let a = Recorder()
+        _ = open(router, a)
+        waitFor { a.ends.count > 0 }
+        XCTAssertEqual(a.ends.first?["ok"] as? Bool, true)
+
+        closeBinding(router, entry)
+        settle(0.1)
+        XCTAssertEqual(a.ends.count, 1, "a stream that already ended must not get a second terminal")
+    }
+
+    func test_closeStreamThenBindingCloseDeliversNoTerminal() {
+        let adapter = LifecycleAdapter(.ticking)
+        let (router, entry) = makeRouter(adapter)
+
+        let a = Recorder()
+        let id = open(router, a)
+        waitFor { a.valueCount > 0 }
+
+        router.closeStream(streamId: id)
+        closeBinding(router, entry)
+        settle(0.1)
+        XCTAssertTrue(a.ends.isEmpty, "a stream the consumer closed itself must not get a terminal")
+    }
+
     // MARK: - B-09: consumer task release
 
     func test_consumerTaskFinishesAfterANaturalEnd() {

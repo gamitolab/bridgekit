@@ -96,8 +96,8 @@ internal final class Router {
 
     // MARK: Native→JS stream pump tracking
 
-    // streamId → (epoch, task)
-    private var streamPumpJobs: [String: (Int64, Task<Void, Never>)] = [:]
+    // streamId → (epoch, task, end gate)
+    private var streamPumpJobs: [String: (Int64, Task<Void, Never>, StreamEndGate)] = [:]
 
     // MARK: StreamHub
 
@@ -249,7 +249,11 @@ internal final class Router {
             pair.0 < newEpoch ? sid : nil
         }
         for sid in staleStreamIds {
-            streamPumpJobs.removeValue(forKey: sid)?.1.cancel()
+            if let job = streamPumpJobs.removeValue(forKey: sid) {
+                // The JS runtime that opened it is gone: end silently.
+                _ = job.2.claim()
+                job.1.cancel()
+            }
         }
 
         // Cancel and recreate StreamHub.
@@ -347,6 +351,17 @@ internal final class Router {
         let latestOnly = env["latestOnly"] as? Bool ?? false
         let sticky = env["sticky"] as? Bool ?? false
 
+        // Exactly one terminal per stream, whichever comes first: the upstream
+        // terminal, the binding closing, or a silent end (closeStream, epoch swap).
+        let gate = StreamEndGate()
+        let deliverEnd: ([String: Any?]) -> Void = { [weak self] endEnv in
+            guard gate.claim() else { return }
+            self?.lock.lock()
+            self?.streamPumpJobs.removeValue(forKey: streamId)
+            self?.lock.unlock()
+            onEnd(endEnv)
+        }
+
         let consumerTask = streamHub.attach(
             contractId: contractId,
             member: member,
@@ -356,21 +371,29 @@ internal final class Router {
             latestOnly: latestOnly,
             sticky: sticky,
             onNext: onNext,
-            onEnd: { [weak self] endEnv in
-                self?.lock.lock()
-                self?.streamPumpJobs.removeValue(forKey: streamId)
-                self?.lock.unlock()
-                onEnd(endEnv)
-            }
+            onEnd: deliverEnd
         )
 
-        streamPumpJobs[streamId] = (streamEpoch, consumerTask)
+        streamPumpJobs[streamId] = (streamEpoch, consumerTask, gate)
+
+        // Closing the binding ends the stream with CONTRACT_NOT_PROVIDED, so JS
+        // onEnd fires instead of the stream hanging.
+        let notProvided = Self.errEnv(
+            "CONTRACT_NOT_PROVIDED",
+            "Contract '\(contractId)' not provided: binding closed",
+            contractId, member, scope
+        )
+        let streamJob = BindingEntry.StreamJob {
+            deliverEnd(notProvided)
+            consumerTask.cancel()
+        }
 
         // registerStreamJob rechecks isLive after insert; if the binding died in the
-        // window between the check above and here, the job is cancelled immediately.
-        binding.registerStreamJob(streamId, job: consumerTask)
+        // window between the check above and here, the stream is ended right away.
+        let bindingAlive = binding.registerStreamJob(streamId, job: streamJob)
 
         lock.unlock()
+        if !bindingAlive { streamJob.terminate() }
         return streamId
     }
 
@@ -380,6 +403,8 @@ internal final class Router {
         lock.lock()
         let entry = streamPumpJobs.removeValue(forKey: streamId)
         lock.unlock()
+        // Consumer-initiated: no terminal, and a later binding close must not send one.
+        _ = entry?.2.claim()
         entry?.1.cancel()
     }
 
@@ -512,8 +537,10 @@ internal final class Router {
         let previous = bindings[key]
         bindings[key] = entry
 
+        var replacedStreams: [BindingEntry.StreamJob] = []
         if let prev = previous, prev.isLive {
             prev.close(reason: .replacing)
+            replacedStreams = prev.takeStreamJobs()
         }
 
         // Seed state store with initial values.
@@ -526,6 +553,7 @@ internal final class Router {
         lock.unlock()
 
         callbacks?.onStateWrite(delta)
+        for job in replacedStreams { job.terminate() }
 
         // Subscribe to each provider state stream. One Task per stream, stored in the
         // binding so they cancel on binding.close(). Acquire the lock to write state and
@@ -570,7 +598,7 @@ internal final class Router {
         let removed = bindings[key] === entry
         if removed { bindings.removeValue(forKey: key) }
         let goneSnapshots = stateStore.markUnprovided(contractId: entry.contractId, scope: entry.scope)
-        entry.cancelAllStreamJobs()
+        let closedStreams = entry.takeStreamJobs()
         if removed && entry.closeReason == .final_ {
             finalClosedBindings.insert(key)
         }
@@ -580,6 +608,8 @@ internal final class Router {
         // Notify observers OUTSIDE lock.
         stateStore.notifyGoneSnapshots(goneSnapshots)
         if let delta { callbacks?.onStateWrite(delta) }
+        // Terminals go out OUTSIDE the lock: they call into JS.
+        for job in closedStreams { job.terminate() }
     }
 
     /// Await until (contractId, scope) is provided, with timeout.
