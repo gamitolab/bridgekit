@@ -120,6 +120,10 @@ internal final class Router {
 
     private let parkBuffer: ParkBuffer
 
+    /// Test-only: called on the main actor right before a `.main` binding's
+    /// `adapter.invoke`, to prove where async methods are started.
+    @MainActor internal static var mainActorEntryHookForTesting: (() -> Void)?
+
     // MARK: JS connection listeners
 
     // Own lock, never the engine lock: listeners are added and removed from any
@@ -784,7 +788,8 @@ internal final class Router {
                         // default (or @MainActor witnesses); a plain nonisolated async
                         // body leaves main (SE-0338). Fire calls hop via bridgeKitDispatch.
                         return try await bridgeKitOnMainActor { @MainActor in
-                            try await adapter.invoke(member: member, payload: payload)
+                            Router.mainActorEntryHookForTesting?()
+                            return try await adapter.invoke(member: member, payload: payload)
                         }
                     }
                 }

@@ -91,9 +91,12 @@ public final class BridgeKitRuntime: BridgeKitApi {
     /// .replacing and replaced.
     ///
     /// `dispatch` chooses where the provider's members run: `.engine` (default,
-    /// unchanged behaviour) or `.main` (fire methods and stream factories on the
-    /// main thread, async methods called from the main actor). `Sync` members and
-    /// state are never hopped. See `BridgeDispatch`.
+    /// unchanged behaviour) or `.main`. With `.main`, fire methods and stream
+    /// factories run on the main thread; async methods are started from the main
+    /// actor, and their body stays on main only if the method or provider type is
+    /// `@MainActor` (or its module defaults to `nonisolated(nonsending)`). Kotlin
+    /// keeps suspend bodies on Main; Swift cannot (SE-0338), a language limit.
+    /// `Sync` members and state are never hopped. See `BridgeDispatch`.
     public func provide<P, C>(
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope = .global,

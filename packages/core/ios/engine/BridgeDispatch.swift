@@ -10,12 +10,14 @@ import Foundation
 /// - `engine` (default): today's behaviour. Members run on the engine's own
 ///   threads (Swift concurrency's global executor, or the calling JS thread for
 ///   sync members).
-/// - `main`: fire methods and stream factories run on the main thread. Async
-///   methods are called from the main actor: their body stays on the main thread
-///   when the method (or its class) is `@MainActor`, or when the host module
-///   uses Swift 6.2 `nonisolated(nonsending)` by default; a plain `nonisolated`
-///   async method body runs on the global executor whoever calls it (SE-0338), so
-///   mark it `@MainActor` if it must run on the main thread.
+/// - `main`: fire methods and stream factories run on the main thread
+///   (guaranteed). Async methods are started from the main actor; their body runs
+///   on the main thread only when the provider method or type is `@MainActor`, or
+///   when its module defaults to `nonisolated(nonsending)` (Swift 6.2). A plain
+///   `nonisolated` async body runs on Swift's global executor whoever calls it
+///   (SE-0338). Kotlin keeps a suspend body on Main; Swift cannot, so this
+///   difference is a language limit, not an oversight. Mark your provider
+///   `@MainActor` if its async methods touch UI.
 ///
 /// In both modes:
 /// - `Sync` members are never hopped: they run on the thread that called them (the

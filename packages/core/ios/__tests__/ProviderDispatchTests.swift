@@ -48,10 +48,16 @@ final class ProviderDispatchTests: XCTestCase {
                 return nil
             case "mainActorQuery":
                 return await mainHost.ask()
+            case "plainAsync":
+                return try await plainAsync()
             default:
                 return nil
             }
         }
+
+        /// A plain nonisolated async provider method: where its body runs is
+        /// Swift's decision (SE-0338), so tests assert only that it completes.
+        private func plainAsync() async throws -> String { "plain" }
 
         func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
             seen.record("sync")
@@ -123,6 +129,31 @@ final class ProviderDispatchTests: XCTestCase {
         _ = provide(router, dispatch: .main)
         let env = invoke(router, "mainActorQuery")
         XCTAssertEqual(env["value"] as? Bool, true)
+    }
+
+    @MainActor
+    func test_mainStartsPlainAsyncMethodsFromTheMainActor() {
+        let router = Router()
+        _ = provide(router, dispatch: .main)
+        var entries: [Bool] = []
+        Router.mainActorEntryHookForTesting = { entries.append(Thread.isMainThread) }
+        defer { Router.mainActorEntryHookForTesting = nil }
+        let env = invoke(router, "plainAsync")
+        XCTAssertEqual(env["value"] as? String, "plain")
+        XCTAssertEqual(entries, [true], "the call is started from the main actor")
+        // The body's thread is deliberately not asserted: not guaranteed in Swift.
+    }
+
+    @MainActor
+    func test_engineNeverEntersThroughTheMainActor() {
+        let router = Router()
+        _ = provide(router, dispatch: .engine)
+        var entries = 0
+        Router.mainActorEntryHookForTesting = { entries += 1 }
+        defer { Router.mainActorEntryHookForTesting = nil }
+        let env = invoke(router, "plainAsync")
+        XCTAssertEqual(env["value"] as? String, "plain")
+        XCTAssertEqual(entries, 0)
     }
 
     @MainActor
