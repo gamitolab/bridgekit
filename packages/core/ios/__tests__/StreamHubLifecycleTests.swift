@@ -101,6 +101,7 @@ final class StreamHubLifecycleTests: XCTestCase {
         private var _values: [Any?] = []
         private var _ends: [[String: Any?]] = []
         var valueCount: Int { lock.lock(); defer { lock.unlock() }; return _values.count }
+        var values: [Any?] { lock.lock(); defer { lock.unlock() }; return _values }
         var ends: [[String: Any?]] { lock.lock(); defer { lock.unlock() }; return _ends }
         func onNext(_ env: [String: Any?]) { lock.lock(); _values.append(env["v"] ?? nil); lock.unlock() }
         func onEnd(_ env: [String: Any?]) { lock.lock(); _ends.append(env); lock.unlock() }
@@ -113,6 +114,7 @@ final class StreamHubLifecycleTests: XCTestCase {
     /// Keep every Router alive for the whole run so one test cannot crash the next.
     private static var retainedRouters: [Router] = []
     private static let retainedLock = NSLock()
+    private static var retainedHubs: [(StreamHub, NSRecursiveLock)] = []
 
     private func makeRouter(_ adapter: LifecycleAdapter) -> (Router, BindingEntry) {
         let router = Router()
@@ -266,6 +268,61 @@ final class StreamHubLifecycleTests: XCTestCase {
 
         XCTAssertGreaterThan(b.valueCount, 3)
         XCTAssertEqual(adapter.counter.opened, 1)
+    }
+
+    // MARK: - Replay
+
+    /// The test drives every emission, so the hub's state is known exactly when the
+    /// late subscriber attaches: after N values it must replay value N, once.
+    func test_lateLatestOnlySubscriberReplaysTheLastValueAfterNValues() {
+        let lock = NSRecursiveLock()
+        let hub = StreamHub(lock: lock)
+        var producer: AsyncThrowingStream<Any?, Error>.Continuation!
+        let stream = AsyncThrowingStream<Any?, Error> { producer = $0 }
+        let first = Recorder()
+        let late = Recorder()
+        var tasks: [Task<Void, Never>] = []
+
+        func attach(_ recorder: Recorder) {
+            lock.lock()
+            tasks.append(hub.attach(
+                contractId: Self.contractId,
+                member: "ticks",
+                scope: .global,
+                paramsHash: 0,
+                openStream: { stream },
+                latestOnly: true,
+                onNext: recorder.onNext,
+                onEnd: recorder.onEnd
+            ))
+            lock.unlock()
+        }
+
+        attach(first)
+        let n = 5
+        for i in 1...n {
+            producer.yield(i)
+            waitFor { first.valueCount == i }
+        }
+        XCTAssertEqual(first.values.compactMap { $0 as? Int }, Array(1...n))
+
+        attach(late)
+        XCTAssertEqual(late.values.compactMap { $0 as? Int }, [n], "the late subscriber must replay exactly the last value")
+
+        producer.yield(n + 1)
+        waitFor { late.valueCount == 2 }
+        XCTAssertEqual(late.values.compactMap { $0 as? Int }, [n, n + 1])
+
+        // End the stream and let the upstream unwind before the hub's borrowed lock
+        // goes away (StreamHub holds it unowned(unsafe), audit B-08).
+        producer.finish()
+        waitFor { first.ends.count == 1 && late.ends.count == 1 }
+        XCTAssertEqual(first.ends.count, 1)
+        XCTAssertEqual(late.ends.count, 1)
+        Self.retainedLock.lock()
+        Self.retainedHubs.append((hub, lock))
+        Self.retainedLock.unlock()
+        _ = tasks
     }
 
     // MARK: - Upstream error

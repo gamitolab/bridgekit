@@ -147,15 +147,10 @@ internal final class StreamHub {
         }
 
         // Register consumer before starting upstream to avoid missing early emissions.
-        entry.consumers[consumerID] = { [weak entry] value in
-            // Called OUTSIDE the engine lock by the upstream Task.
-            guard let entry = entry else { return }
+        // Called OUTSIDE the engine lock by the upstream Task. The replay value is
+        // stored under the lock by consumersForValue before fan-out, never here.
+        entry.consumers[consumerID] = { value in
             onNext(["v": value])
-            // Store replay if needed
-            if latestOnly || sticky {
-                entry.replayLatest = .some(value)
-                entry.hasReplay = true
-            }
         }
         entry.onEndCallbacks[consumerID] = onEnd
         let life = ConsumerLife()
