@@ -84,3 +84,19 @@ internal final class OnceContinuationResult<T> {
         return continuation == nil
     }
 }
+
+/// Lets exactly one caller win. Used to deliver at most one terminal per stream
+/// when the upstream ending, the binding closing and a consumer close race.
+internal final class StreamEndGate {
+    private let lock = NSLock()
+    private var claimed = false
+
+    /// Returns `true` for the first caller only.
+    internal func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
+    }
+}

@@ -4,6 +4,10 @@
 // Holds the adapter + isLive flag + per-binding stream job registry.
 // registerStreamJob rechecks isLive after insert to handle the race between
 // openStream's binding check and job registration.
+//
+// Stream jobs are not ended by close(reason:) itself: the Router takes them with
+// takeStreamJobs() under the engine lock and terminates them outside it, because
+// terminating delivers a terminal envelope to JS.
 
 import Foundation
 
@@ -76,8 +80,14 @@ internal final class BindingEntry {
     var isLive: Bool { _isLive }
     private(set) var closeReason: CloseReason? = nil
 
+    /// One native→JS stream served by this binding. `terminate` delivers the
+    /// binding-closed terminal (at most once per stream) and cancels the consumer.
+    internal struct StreamJob {
+        let terminate: () -> Void
+    }
+
     // Stream job registry — guarded by engine lock.
-    private var streamJobs: [String: Task<Void, Never>] = [:]
+    private var streamJobs: [String: StreamJob] = [:]
 
     // State stream observation tasks (collect provider → stateStore).
     private var stateObservationTasks: [Task<Void, Never>] = []
@@ -99,28 +109,27 @@ internal final class BindingEntry {
         guard _isLive else { return }
         closeReason = reason
         _isLive = false
-        cancelAllStreamJobs()
         cancelStateObservations()
     }
 
     // MARK: - Stream job registry
 
-    /// Register a stream job. Cancels immediately if the binding was already closed.
-    internal func registerStreamJob(_ streamId: String, job: Task<Void, Never>) {
+    /// Register a stream job. Returns false if the binding is already closed; the
+    /// job is then not kept and the caller must terminate it (outside the lock).
+    internal func registerStreamJob(_ streamId: String, job: StreamJob) -> Bool {
         streamJobs[streamId] = job
         if !_isLive {
             streamJobs.removeValue(forKey: streamId)
-            job.cancel()
+            return false
         }
+        return true
     }
 
-    internal func cancelStreamJob(_ streamId: String) {
-        streamJobs.removeValue(forKey: streamId)?.cancel()
-    }
-
-    internal func cancelAllStreamJobs() {
-        for (_, job) in streamJobs { job.cancel() }
+    /// Remove and return every registered stream job, for the caller to terminate.
+    internal func takeStreamJobs() -> [StreamJob] {
+        let jobs = Array(streamJobs.values)
         streamJobs.removeAll()
+        return jobs
     }
 
     // MARK: - State observation tasks
