@@ -1,6 +1,7 @@
 package com.bridgekit.core
 
 import com.bridgekit.runtime.InboundContractAdapter
+import com.bridgekit.runtime.WireNumbers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -259,7 +260,10 @@ internal class StreamHub(
                         .buffer(UPSTREAM_BUFFER, BufferOverflow.DROP_OLDEST)
                         // No .catch here — errors must reach the outer catch so we can
                         // emit HubTerminalError instead of silently emitting HUB_TERMINAL_OK.
-                        .collect { value -> entry.sharedFlow.emit(value) }
+                        // Normalised before fan-out: an out-of-range number ends the stream
+                        // with PROVIDER_ERROR below instead of throwing in a consumer's
+                        // AnyMapCodec.toAnyMap and killing its collector without a terminal.
+                        .collect { value -> entry.sharedFlow.emit(WireNumbers.normalizeValue(value)) }
                     finish(entry, HUB_TERMINAL_OK)
                 } catch (ce: CancellationException) {
                     throw ce

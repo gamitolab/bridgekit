@@ -3,6 +3,8 @@ package com.bridgekit.core
 import com.bridgekit.diagnostics.BridgeKitDiagnostics
 import com.bridgekit.runtime.BridgeContractDefinition
 import com.bridgekit.runtime.JsDispatcherCallbacks
+import com.bridgekit.runtime.WireNumberRangeException
+import com.bridgekit.runtime.WireNumbers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -145,7 +147,9 @@ internal class Router(
         checkContractHash(contractId, member, scope, binding, env)?.let { return it }
 
         return try {
-            val result = binding.adapter.invokeSync(member, payload)
+            // Normalised here, inside the try, so an out-of-range number becomes this call's
+            // error envelope instead of a throw in the codec (AnyMapCodec.toAnyMap).
+            val result = WireNumbers.normalizeValue(binding.adapter.invokeSync(member, payload))
             okEnv(result)
         } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {
             errEnv("VALIDATION_FAILED", "Decode failed for '$member' on '$contractId': ${e.message}", contractId, member, scope)
@@ -429,7 +433,10 @@ internal class Router(
             }
             // Seed state store with initial values
             for ((stateKey, initial) in entry.adapter.stateInitials) {
-                stateStore.seedNativeState(entry.contractId, entry.scope, stateKey, initial)
+                // Normalised at the origin so stateRead, the connect snapshot and observers
+                // never hold a Long (BigInt in JS). An out-of-range initial is a codegen or
+                // provider bug and fails this provide() loudly.
+                stateStore.seedNativeState(entry.contractId, entry.scope, stateKey, WireNumbers.normalizeValue(initial))
             }
             // Unpark any waiting consumers whose fallback chain can resolve this binding.
             parkBuffer.unparkProvided(entry.contractId, entry.scope)
@@ -440,7 +447,18 @@ internal class Router(
         for ((stateKey, stateFlow) in entry.adapter.stateFlows()) {
             val collectJob = engineScope.launch {
                 stateFlow.collect { value ->
-                    stateStore.setNativeValue(entry.contractId, entry.scope, stateKey, value)
+                    val normalized = try {
+                        WireNumbers.normalizeValue(value)
+                    } catch (e: WireNumberRangeException) {
+                        // Keep the last good value: storing this one would make stateRead and
+                        // the connect snapshot throw in AnyMapCodec.toAnyMap.
+                        diagnostics.trace(
+                            "stateRejected", entry.contractId, stateKey, entry.scope.serialize(),
+                            code = "VALIDATION_FAILED", epoch = epoch,
+                        )
+                        return@collect
+                    }
+                    stateStore.setNativeValue(entry.contractId, entry.scope, stateKey, normalized)
                 }
             }
             entry.bindingScope.coroutineContext[Job]?.invokeOnCompletion { collectJob.cancel() }
@@ -581,7 +599,9 @@ internal class Router(
             val result = withTimeout(callTimeoutMs) {
                 binding.adapter.invoke(member, payload)
             }
-            okEnv(result)
+            // Normalised here, inside the try: AnyMapCodec.toAnyMap would otherwise throw in
+            // the completion callback before the JS promise is resolved, and it would hang.
+            okEnv(WireNumbers.normalizeValue(result))
         } catch (e: TimeoutCancellationException) {
             errEnv("TIMEOUT", "Call to '$member' on '$contractId' timed out after ${callTimeoutMs}ms", contractId, member, scope)
         } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {

@@ -1,5 +1,6 @@
 package com.margelo.nitro.bridgekit
 
+import com.bridgekit.runtime.WireNumbers
 import com.margelo.nitro.core.AnyMap
 
 /**
@@ -16,9 +17,14 @@ object AnyMapCodec {
      * AnyMap-compatible (primitives, plain maps, lists). Passing ignoreIncompatible=false
      * makes any incompatible value throw immediately — an incompatible value here is always
      * a framework/codegen bug, not a user error, and we want it to surface loudly.
+     *
+     * Integral numbers are normalised first ([WireNumbers]): Nitro maps a Kotlin `Long` to
+     * int64, which reaches JS as a BigInt the JS runtime rejects. Every `Long` (and
+     * `Short`/`Byte`) at any depth becomes a `Double`; a value beyond the JS safe-integer
+     * range throws [com.bridgekit.runtime.WireNumberRangeException].
      */
     fun toAnyMap(map: Map<String, Any?>): AnyMap =
-        AnyMap.fromMap(map, false)
+        AnyMap.fromMap(WireNumbers.normalize(map), false)
 
     /**
      * Convert an [AnyMap] from the Nitro bridge to a plain [Map].
