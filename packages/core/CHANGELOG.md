@@ -12,6 +12,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- JS accepts `epoch` and `seq` from native as a BigInt (Kotlin `Long`, Swift
+  `Int64`) as well as a number. Before, a BigInt epoch was discarded, the JS
+  epoch stayed at the pre-connection sentinel `0`, the native stale-epoch
+  guard never fired, and native readiness deltas were dropped. Hosts already
+  published keep emitting 64-bit integers, so this JS change is the one that
+  reaches them.
+- Android sends integral numbers to JS as numbers: `Long`, `Short` and `Byte`
+  are normalised to `Double` at any depth (envelope `epoch`/`seq`, results,
+  state values, stream values). A `Long` beyond `Number.MAX_SAFE_INTEGER`
+  fails that call, state update or stream with an error instead of losing
+  precision; carry 64-bit integers as `t.int64`.
+- iOS carries a nested `null` in both directions. The Nitro layer builds the
+  `AnyMap` itself and emits an explicit null at any depth; before, a nil
+  inside an array, record, tuple or union field made the whole map throw.
+- iOS: closing and reopening a stream with the same params no longer ends the
+  new stream. A hub entry is closed exactly once and never revived, as on
+  Android. The replay value is stored only under the engine lock, and a
+  consumer task finishes once its terminal is delivered.
+- Closing or replacing a native binding ends its open streams with one
+  `CONTRACT_NOT_PROVIDED` terminal on both platforms. Before, JS consumers
+  hung.
+- Android: a readiness wait that times out releases its park slot. Before,
+  64 timeouts on one contract and scope made every later call fail at once
+  until a provide or a JS reload.
+- Android: a provider failure reaches JS as `PROVIDER_ERROR` exactly once.
+  A provider `IllegalArgumentException` is no longer reported as
+  `METHOD_NOT_FOUND`, and an `Error` (for example `TODO()`) no longer leaves
+  the call without a reply.
 - `BridgeKitNative` assigns `NotReadyDelegate.shared` in `init` instead of as
   a stored default, so vendoring core sources into a
   `SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor` target does not fail with

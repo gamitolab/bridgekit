@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Generated Swift codecs decode an explicit `null` as nil for nullable and
+  optional slots at every depth (object fields, array items, record values,
+  tuple slots, union fields). A present key holding nil, `NSNull`, a nil
+  boxed in `Any` and an absent key all decode as nil. Before, an explicit
+  `null` sent by JS made the decoder throw. Hosts must regenerate their Swift
+  bindings.
 - The Swift 6 compile gate now uses `swiftc -c -wmo` (region isolation is
   SIL-only; `-typecheck` was a false negative). Generated Swift 6 adapters
   pump State/streams with `AsyncStream.makeStream()` plus an

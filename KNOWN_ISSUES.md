@@ -119,6 +119,59 @@ tool this repository does not own, or has no fix:
 
 ## Resolved, not yet published
 
+### WIRE-01 — 64-bit integers reached JS as BigInt and were discarded
+
+Native engines hold `epoch` and `seq` as 64-bit integers, which Nitro delivers
+to JS as BigInt; JS accepted only `number`. The JS epoch stayed `0`, so the
+stale-epoch guard never fired and native readiness deltas were dropped. A
+Kotlin `Long` in a `t.number` slot or inside `t.json()` failed JS validation.
+
+- **Fix:** JS converts a BigInt `epoch`/`seq` at the Nitro boundary; Android
+  normalises `Long`, `Short` and `Byte` to `Double` before the bridge and
+  rejects values beyond `Number.MAX_SAFE_INTEGER`.
+- **Consumer note:** with the JS fix, the native stale-epoch guard becomes
+  active on hosts that are already published. Not yet exercised on a device.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
+### WIRE-02 — iOS could not carry a nested `null`
+
+A nil nested in an array, record, tuple or union field made the whole `AnyMap`
+conversion throw, and generated Swift decoders rejected an explicit `null`
+sent by JS.
+
+- **Fix:** the Nitro layer converts nulls and containers itself, and generated
+  decoders treat absent, nil and `NSNull` alike. Hosts regenerate bindings.
+- **Not proven by execution:** `ios/nitro/AnyMapCodec.swift` is type-checked
+  only. `AnyMapCodecTests.swift` needs a build with NitroModules linked, which
+  no CI job or local command runs today.
+- **Ships in:** the next `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli`
+  releases.
+
+### RT-IOS-04 — reopening a stream ended the new stream
+
+The upstream task looked its hub entry up by key, so the cancelled upstream of
+a closed stream completed the entry of the stream that replaced it.
+
+- **Fix:** entries are tracked by identity, closed exactly once and never
+  revived; 12 lifecycle tests cover reopen, multi-consumer close and terminals.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
+### RT-CORE-03 — closing a binding left JS streams hanging
+
+- **Fix:** closing or replacing a binding ends its open streams with one
+  `CONTRACT_NOT_PROVIDED` terminal on both platforms.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
+### RT-AND-05 / RT-AND-06 — readiness slots and provider error mapping
+
+A timed-out readiness wait kept its park slot, so 64 timeouts on one key made
+every later call fail at once. A provider `IllegalArgumentException` was
+reported as `METHOD_NOT_FOUND`, and an `Error` left the call without a reply.
+
+- **Fix:** the slot is released when the wait ends; provider failures map to
+  `PROVIDER_ERROR` exactly once.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
 ### CI — `iOS Facade` red since the Nitro split, blocking every core release
 
 After `BridgeKit` and `BridgeKitNitro` were split, the facade build still

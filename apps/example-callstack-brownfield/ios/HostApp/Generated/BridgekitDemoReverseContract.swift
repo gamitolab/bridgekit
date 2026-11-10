@@ -80,6 +80,14 @@ nonisolated private enum BridgekitDemoReverseCodecs {
         )
     }
 
+    static func isBridgeNull(_ value: Any?) -> Bool {
+        guard let value = value else { return true }
+        if let objectType = type(of: value) as? AnyClass { return objectType is NSNull.Type }
+        guard type(of: value) is ExpressibleByNilLiteral.Type else { return false }
+        guard let wrapped = Mirror(reflecting: value).children.first else { return true }
+        return isBridgeNull(wrapped.value)
+    }
+
     static func encodeOnNativeEventParams(_ value: OnNativeEventParams) -> [String: Any?] {
         var map = [String: Any?]()
         map["type"] = value.type
@@ -90,7 +98,7 @@ nonisolated private enum BridgekitDemoReverseCodecs {
     static func decodeOnNativeEventParams(_ raw: [String: Any?], path: String = "") throws -> OnNativeEventParams {
         return OnNativeEventParams(
             type: try ((raw["type"] as Any? as? String) ?? bridgeKitThrow(path: path.isEmpty ? "type" : path + ".type", expectedType: "String", actualValue: raw["type"] as Any?)),
-            payload: raw["payload"] == nil ? nil : (raw["payload"] as Any?)
+            payload: BridgekitDemoReverseCodecs.isBridgeNull(raw["payload"] as Any?) ? nil : (raw["payload"] as Any?)
         )
     }
 
@@ -109,6 +117,14 @@ private enum BridgekitDemoReverseCodecs {
         )
     }
 
+    static func isBridgeNull(_ value: Any?) -> Bool {
+        guard let value = value else { return true }
+        if let objectType = type(of: value) as? AnyClass { return objectType is NSNull.Type }
+        guard type(of: value) is ExpressibleByNilLiteral.Type else { return false }
+        guard let wrapped = Mirror(reflecting: value).children.first else { return true }
+        return isBridgeNull(wrapped.value)
+    }
+
     static func encodeOnNativeEventParams(_ value: OnNativeEventParams) -> [String: Any?] {
         var map = [String: Any?]()
         map["type"] = value.type
@@ -119,7 +135,7 @@ private enum BridgekitDemoReverseCodecs {
     static func decodeOnNativeEventParams(_ raw: [String: Any?], path: String = "") throws -> OnNativeEventParams {
         return OnNativeEventParams(
             type: try ((raw["type"] as Any? as? String) ?? bridgeKitThrow(path: path.isEmpty ? "type" : path + ".type", expectedType: "String", actualValue: raw["type"] as Any?)),
-            payload: raw["payload"] == nil ? nil : (raw["payload"] as Any?)
+            payload: BridgekitDemoReverseCodecs.isBridgeNull(raw["payload"] as Any?) ? nil : (raw["payload"] as Any?)
         )
     }
 
