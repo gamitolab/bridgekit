@@ -31,9 +31,12 @@ internal class BindingEntry(
     internal var closeReason: CloseReason? = null
         private set
 
+    /** An open native→JS stream of this binding and how to end it when the binding closes. */
+    private class StreamRegistration(val job: Job, val onBindingClosed: () -> Unit)
+
     // ConcurrentHashMap — safe for concurrent put (JS/Nitro thread) vs
     // cancelAllStreamJobs (engine thread). Prevents ConcurrentModificationException.
-    private val streamJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val streamJobs = java.util.concurrent.ConcurrentHashMap<String, StreamRegistration>()
 
     override fun close(reason: CloseReason) {
         if (!_isLive) return
@@ -42,22 +45,38 @@ internal class BindingEntry(
         bindingScope.cancel("Binding closed: $reason")
     }
 
-    fun registerStreamJob(streamId: String, job: Job) {
+    /**
+     * Track an open stream. [onBindingClosed] delivers the stream's binding-closed terminal;
+     * it is run when the binding closes (see [cancelAllStreamJobs]) and must be idempotent
+     * against the stream's own terminal.
+     */
+    fun registerStreamJob(streamId: String, job: Job, onBindingClosed: () -> Unit = {}) {
         // Recheck _isLive after acquiring the slot. If the binding was closed between
-        // the caller's check and this put, cancel the job immediately so it doesn't linger.
-        streamJobs[streamId] = job
+        // the caller's check and this put, end the stream immediately so it doesn't linger.
+        streamJobs[streamId] = StreamRegistration(job, onBindingClosed)
         if (!_isLive) {
-            streamJobs.remove(streamId)
-            job.cancel("Binding already closed at registerStreamJob time")
+            if (streamJobs.remove(streamId) != null) {
+                job.cancel("Binding already closed at registerStreamJob time")
+                onBindingClosed()
+            }
         }
     }
 
     fun cancelStreamJob(streamId: String) {
-        streamJobs.remove(streamId)?.cancel("Stream closed by engine")
+        streamJobs.remove(streamId)?.job?.cancel("Stream closed by engine")
     }
 
-    fun cancelAllStreamJobs() {
-        streamJobs.values.forEach { it.cancel("Binding closed") }
-        streamJobs.clear()
+    /**
+     * Cancel every open stream job and return their binding-closed terminal deliveries.
+     * The caller runs the returned functions outside any engine lock: they call into JS.
+     */
+    fun cancelAllStreamJobs(): List<() -> Unit> {
+        val terminators = mutableListOf<() -> Unit>()
+        for (streamId in streamJobs.keys.toList()) {
+            val registration = streamJobs.remove(streamId) ?: continue
+            registration.job.cancel("Binding closed")
+            terminators.add(registration.onBindingClosed)
+        }
+        return terminators
     }
 }
