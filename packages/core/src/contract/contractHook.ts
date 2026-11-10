@@ -36,8 +36,9 @@ function buildStateHandle(
 ): StateHandle<unknown> {
   const resolve = () => bk.state(contract, key, scope);
   return {
-    get: () => resolve().get().value,
-    status: () => resolve().get().status,
+    // readThrough(): cached snapshot while observed; one sync stateRead otherwise.
+    get: () => resolve().readThrough().value,
+    status: () => resolve().readThrough().status,
     subscribe: (cb: (v: unknown) => void) => {
       let mirror = resolve();
       let unsubMirror = mirror.subscribe((mv) => cb(mv.value));

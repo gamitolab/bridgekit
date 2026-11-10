@@ -9,7 +9,12 @@
 
 import { decode, validate } from '../contract/codec';
 import type { BridgeContract } from '../contract/contract';
-import { type BridgeError, type BridgeScope, createBridgeError } from '../contract/protocol';
+import {
+  type BridgeError,
+  type BridgeScope,
+  createBridgeError,
+  type ResultEnvelope,
+} from '../contract/protocol';
 import type { AnySchema } from '../contract/schema';
 import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
@@ -51,6 +56,10 @@ export class StateMirror<T> {
   // Cached snapshot — same object reference until value or status changes.
   // Required by React's useSyncExternalStore which compares by Object.is.
   private _snapshot: MirrorValue<T>;
+  // Last read-through result, reused only while stateRead keeps returning the same
+  // wire value, so repeated unobserved reads stay referentially stable. Every read
+  // still asks the transport, so this never masks a native change.
+  private _readCache: { key: string; snapshot: MirrorValue<T> } | null = null;
 
   constructor(
     private readonly _contractId: string,
@@ -65,6 +74,76 @@ export class StateMirror<T> {
 
   get(): MirrorValue<T> {
     return this._snapshot;
+  }
+
+  /**
+   * Snapshot for an imperative reader that holds no subscription.
+   *
+   * While the mirror has a subscriber it is kept fresh by stateObserve, so this
+   * returns the cached snapshot (same reference until a push). With no subscriber
+   * nothing feeds the mirror, so it reads through with one synchronous
+   * transport.stateRead and derives value and status from that result. It never
+   * starts an observation and never writes the read value into the mirror. A
+   * failed or throwing read falls back to the current snapshot; it never throws.
+   */
+  readThrough(): MirrorValue<T> {
+    const transport = this._transport;
+    if (this._subscribers.size > 0 || transport === null) return this._snapshot;
+
+    let result: ResultEnvelope;
+    try {
+      result = transport.stateRead({
+        op: 'stateRead',
+        contractId: this._contractId,
+        member: this._key,
+        scope: this._scope,
+        correlationId: nextCorrelationId(),
+        epoch: 0, // transport fills epoch
+      });
+    } catch {
+      return this._snapshot;
+    }
+
+    if (!result.ok) {
+      if (result.code !== 'CONTRACT_NOT_PROVIDED') return this._snapshot;
+      const status: MirrorStatus = this._status === 'stale' ? 'stale' : 'unprovided';
+      return this._cachedRead(`u:${status}`, () => ({ value: this._value, status }));
+    }
+
+    const raw = result.value;
+    if (raw === undefined) return this._snapshot;
+    let wireKey: string | null;
+    try {
+      wireKey = `v:${JSON.stringify(raw)}`;
+    } catch {
+      wireKey = null;
+    }
+    const build = (): MirrorValue<T> | null => {
+      try {
+        const decoded = this._schema ? decode(this._schema, raw) : raw;
+        if (this._schema && !validate(this._schema, decoded).ok) return null;
+        return { value: decoded as T, status: 'provided' };
+      } catch {
+        return null;
+      }
+    };
+    if (wireKey === null) return build() ?? this._snapshot;
+    const cached = this._readCache;
+    if (cached !== null && cached.key === wireKey) return cached.snapshot;
+    const built = build();
+    if (built === null) return this._snapshot;
+    this._readCache = { key: wireKey, snapshot: built };
+    return built;
+  }
+
+  private _cachedRead(key: string, make: () => MirrorValue<T>): MirrorValue<T> {
+    const cached = this._readCache;
+    if (cached !== null && cached.key === key && Object.is(cached.snapshot.value, this._value)) {
+      return cached.snapshot;
+    }
+    const snapshot = make();
+    this._readCache = { key, snapshot };
+    return snapshot;
   }
 
   /** Invalidate cached snapshot after any internal state change. */
@@ -250,6 +329,11 @@ export class LocalStateMirror<T> {
   }
 
   get(): MirrorValue<T> {
+    return this._snapshot;
+  }
+
+  /** Local-first state needs no native read: same as get(). */
+  readThrough(): MirrorValue<T> {
     return this._snapshot;
   }
 

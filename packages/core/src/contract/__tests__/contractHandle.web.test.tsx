@@ -3,7 +3,7 @@
 // its instance from BridgeKitProvider. Every test uses real providers on real
 // BridgeKitJs instances (createTestBridge / getDefaultBridgeKit); nothing is mocked.
 
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { act, render, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode, useSyncExternalStore } from 'react';
 import { BridgeKitProvider, useBridgeState } from '../../react/hooks';
@@ -413,3 +413,120 @@ describe('Contract() hook form', () => {
     expect(getDefaultBridgeKit().isProvided(asContract)).toBe(false);
   });
 });
+
+// ---- Unobserved reads go through transport.stateRead ---------------------------
+// LoopbackTransport.notifyStateChange is the loopback's native-held state store (what a
+// native provider's pushes land in). Loopback cannot announce native readiness, so
+// isProvided() stays false in these tests; only the state read path is exercised.
+
+describe('unobserved handle reads (native-held state)', () => {
+  const GLOBAL = { kind: 'global' } as const;
+
+  test('an unobserved read returns the latest native value and provided', () => {
+    const { bridgekit, transport } = createTestBridge();
+    const handle = HostContract.getState(bridgekit).state.session;
+
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
+    expect(handle.get()).toEqual({ loggedIn: true });
+    expect(handle.status()).toBe('provided');
+
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    expect(handle.get()).toEqual({ loggedIn: false });
+  });
+
+  test('agrees with useBridgeState on the same value', () => {
+    const { bridgekit, transport } = createTestBridge();
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'language', 'es');
+    const handle = HostContract.getState(bridgekit).state.language;
+    expect(handle.get()).toBe('es');
+    expect(handle.status()).toBe('provided');
+
+    const { result } = renderHook(() => useBridgeState(asContract, 'language'), {
+      wrapper: withBridgeKit(createTestBridgeWithState('language', 'es')),
+    });
+    expect(result.current).toEqual({ value: 'es', status: 'provided' });
+  });
+
+  test('an unobserved read on an unprovided contract returns the initial and unprovided', () => {
+    const { bridgekit } = createTestBridge();
+    const handle = HostContract.getState(bridgekit).state.session;
+    expect(handle.get()).toEqual({ loggedIn: false });
+    expect(handle.status()).toBe('unprovided');
+  });
+
+  test('repeated unobserved reads are referentially stable until the native value changes', () => {
+    const { bridgekit, transport } = createTestBridge();
+    const handle = HostContract.getState(bridgekit).state.session;
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
+    const first = handle.get();
+    expect(handle.get()).toBe(first);
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    expect(handle.get()).not.toBe(first);
+  });
+
+  test('a read never starts an observation', () => {
+    const { bridgekit, transport } = createTestBridge();
+    const observe = jest.spyOn(transport, 'stateObserve');
+    const handle = HostContract.getState(bridgekit).state.session;
+    handle.get();
+    handle.status();
+    expect(observe).not.toHaveBeenCalled();
+  });
+
+  test('observed path is unchanged: no stateRead, cached snapshot, stable between pushes', () => {
+    const { bridgekit, transport } = createTestBridge();
+    const read = jest.spyOn(transport, 'stateRead');
+    const handle = HostContract.getState(bridgekit).state.session;
+    const unsub = handle.subscribe(() => {});
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
+
+    const first = handle.get();
+    expect(first).toEqual({ loggedIn: true });
+    expect(handle.get()).toBe(first);
+    expect(handle.status()).toBe('provided');
+    expect(read).not.toHaveBeenCalled();
+
+    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    expect(handle.get()).toEqual({ loggedIn: false });
+    expect(read).not.toHaveBeenCalled();
+    unsub();
+  });
+
+  test('JS-provided state keeps the local path with no stateRead', () => {
+    const { bridgekit, transport } = createTestBridge();
+    const read = jest.spyOn(transport, 'stateRead');
+    const binding = track(bridgekit.provide(asContract, {}));
+    binding.setState('language', 'es');
+    const handle = HostContract.getState(bridgekit).state.language;
+    expect(handle.get()).toBe('es');
+    expect(handle.status()).toBe('provided');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      'throws',
+      () => {
+        throw new Error('boom');
+      },
+    ],
+    [
+      'returns an error',
+      () => ({ ok: false as const, code: 'PROVIDER_ERROR' as const, message: 'x' }),
+    ],
+    ['returns an undecodable value', () => ({ ok: true as const, value: { loggedIn: 'nope' } })],
+  ])('a stateRead that %s falls back to the mirror snapshot', (_name, impl) => {
+    const { bridgekit, transport } = createTestBridge();
+    const handle = HostContract.getState(bridgekit).state.session;
+    jest.spyOn(transport, 'stateRead').mockImplementation(impl as never);
+    expect(() => handle.get()).not.toThrow();
+    expect(handle.get()).toEqual({ loggedIn: false });
+    expect(handle.status()).toBe('initial');
+  });
+});
+
+function createTestBridgeWithState(key: string, value: unknown): BridgeKitJs {
+  const { bridgekit, transport } = createTestBridge();
+  transport.notifyStateChange(HostContract.id, { kind: 'global' }, key, value);
+  return bridgekit;
+}
