@@ -473,6 +473,168 @@ struct StateRoundTripMain {
 `;
 }
 
+// B-02: JS encodes an explicit null, which reaches generated Swift decoders as a
+// present key holding nil, as NSNull (seam NSDictionary), or as an absent key.
+// All three must decode as nil at every nesting level the codec walker handles.
+function swiftNestedNullMain(): string {
+  return `
+final class EchoProvider: CompileNestedNull {
+    var received: EchoParams? = nil
+    func echo(_ params: EchoParams) async throws -> EchoResult {
+        received = params
+        let variant: EchoResultVariant
+        switch params.variant {
+        case .filled(let v): variant = .filled(EchoResultVariantFilled(label: v.label))
+        }
+        return EchoResult(
+            top: params.top,
+            opt: params.opt,
+            inner: EchoResultInner(name: params.inner.name),
+            list: params.list,
+            dict: params.dict,
+            pair: EchoResultPair(v0: params.pair.v0, v1: params.pair.v1),
+            variant: variant
+        )
+    }
+}
+
+final class EchoCaller: OutboundCaller {
+    let wire: Any?
+    init(_ wire: Any?) { self.wire = wire }
+    func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { wire }
+    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { wire }
+    func fire(member: String, payload: [String: Any?]?) {}
+    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream { cont in cont.finish() }
+    }
+    func state(member: String) -> AsyncStream<BridgeValue<Any?>> {
+        AsyncStream { cont in cont.finish() }
+    }
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() { fail(message) }
+}
+
+func requireAllNil(
+    top: String?, opt: String?, name: String?, list: [String?], dict: [String: Double?],
+    v0: String?, v1: Double, label: String?, _ context: String
+) {
+    require(top == nil, "\\(context): top must decode as nil")
+    require(opt == nil, "\\(context): opt must decode as nil")
+    require(name == nil, "\\(context): inner.name must decode as nil")
+    require(list == ["a", nil], "\\(context): list must be [a, nil], got \\(list)")
+    require(dict.count == 2 && dict.keys.contains("x") && dict["x"]! == nil, "\\(context): dict.x must be a present nil, got \\(dict)")
+    require(dict["y"]! == 1.0, "\\(context): dict.y must be 1, got \\(dict)")
+    require(v0 == nil && v1 == 2.0, "\\(context): pair must be (nil, 2), got (\\(String(describing: v0)), \\(v1))")
+    require(label == nil, "\\(context): variant.label must decode as nil")
+}
+
+func requireEncodedNestedNil(_ wire: Any?, _ context: String) {
+    guard let map = wire as? [String: Any?] else { fail("\\(context): result is not a dictionary") }
+    guard let list = map["list"] as? [Any?], list.count == 2, list[1] == nil else {
+        fail("\\(context): encoded list must keep a nil slot, got \\(String(describing: map["list"]))")
+    }
+    guard let dict = map["dict"] as? [String: Any?], dict.keys.contains("x"), dict["x"]! == nil else {
+        fail("\\(context): encoded dict must keep a present nil, got \\(String(describing: map["dict"]))")
+    }
+    guard let pair = map["pair"] as? [Any?], pair.count == 2, pair[0] == nil else {
+        fail("\\(context): encoded tuple must keep a nil slot, got \\(String(describing: map["pair"]))")
+    }
+    guard let variant = map["variant"] as? [String: Any?], variant.keys.contains("label"), variant["label"]! == nil else {
+        fail("\\(context): encoded union must keep a present nil field, got \\(String(describing: map["variant"]))")
+    }
+}
+
+func explicitNil() -> [String: Any?] { [
+    "top": nil,
+    "opt": nil,
+    "inner": ["name": nil] as [String: Any?],
+    "list": ["a", nil] as [Any?],
+    "dict": ["x": nil, "y": 1.0] as [String: Any?],
+    "pair": [nil, 2.0] as [Any?],
+    "variant": ["kind": "filled", "label": nil] as [String: Any?],
+] }
+
+func nsNull() -> [String: Any?] { [
+    "top": NSNull(),
+    "opt": NSNull(),
+    "inner": ["name": NSNull()] as [String: Any?],
+    "list": ["a", NSNull()] as [Any?],
+    "dict": ["x": NSNull(), "y": 1.0] as [String: Any?],
+    "pair": [NSNull(), 2.0] as [Any?],
+    "variant": ["kind": "filled", "label": NSNull()] as [String: Any?],
+] }
+
+func absentKeys() -> [String: Any?] { [
+    "inner": [:] as [String: Any?],
+    "list": ["a", nil] as [Any?],
+    "dict": ["x": nil, "y": 1.0] as [String: Any?],
+    "pair": [nil, 2.0] as [Any?],
+    "variant": ["kind": "filled"] as [String: Any?],
+] }
+
+func foundationPayload() -> [String: Any?] {
+    let json = #"{"top":null,"opt":null,"inner":{"name":null},"list":["a",null],"dict":{"x":null,"y":1},"pair":[null,2],"variant":{"kind":"filled","label":null}}"#
+    guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+        fail("fixture JSON did not parse")
+    }
+    return object.mapValues { Optional($0) }
+}
+
+@main
+struct NestedNullMain {
+    static func main() async {
+        let cases: [(String, [String: Any?])] = [
+            ("explicit nil", explicitNil()),
+            ("NSNull", nsNull()),
+            ("absent keys", absentKeys()),
+            ("Foundation JSON", foundationPayload()),
+        ]
+        for (context, payload) in cases {
+            let provider = EchoProvider()
+            let adapter = CompileNestedNullContract().inbound(provider)
+            let wire: Any?
+            do {
+                wire = try await adapter.invoke(member: "echo", payload: payload)
+            } catch {
+                fail("\\(context): inbound decode threw \\(error)")
+            }
+            guard let p = provider.received else { fail("\\(context): provider was not called") }
+            guard case .filled(let pv) = p.variant else { fail("\\(context): wrong variant") }
+            requireAllNil(
+                top: p.top, opt: p.opt, name: p.inner.name, list: p.list, dict: p.dict,
+                v0: p.pair.v0, v1: p.pair.v1, label: pv.label, context
+            )
+            requireEncodedNestedNil(wire, context)
+
+            let client = CompileNestedNullContract().outbound(EchoCaller(payload))
+            let params = EchoParams(
+                inner: EchoParamsInner(), list: [], dict: [:],
+                pair: EchoParamsPair(v0: nil, v1: 0), variant: .filled(EchoParamsVariantFilled())
+            )
+            let r: EchoResult
+            do {
+                r = try await client.echo(params)
+            } catch {
+                fail("\\(context): outbound result decode threw \\(error)")
+            }
+            guard case .filled(let rv) = r.variant else { fail("\\(context): wrong result variant") }
+            requireAllNil(
+                top: r.top, opt: r.opt, name: r.inner.name, list: r.list, dict: r.dict,
+                v0: r.pair.v0, v1: r.pair.v1, label: rv.label, "\\(context) (result)"
+            )
+        }
+    }
+}
+`;
+}
+
 describeOnMac('Swift real compiler harness', () => {
   it('proves a deliberately malformed baseline fails swiftc for a compiler reason', () => {
     const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
@@ -613,5 +775,52 @@ export const N0c = defineContract('compile.n0c', {
     const result = swiftcTypecheck(swiftFile as string);
 
     expect(result.status).toBe(0);
+  });
+
+  it('executes B-02 Swift decode of nested null as present nil, NSNull and absent key', () => {
+    const fixture = readFileSync(path.join(fixturesDir, 'nested-null.fixture.ts'), 'utf8');
+    const outDir = generateSwift({ 'nested-null.contract.ts': fixture }, 'nested-null');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+
+    // The new decode helper must stay valid under the Swift 6 MainActor gate.
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+
+    const workspace = makeWorkspace('nested-null-runtime');
+    const programPath = path.join(workspace, 'NestedNull.swift');
+    const binPath = path.join(workspace, 'NestedNull');
+    const generatedSource = readFileSync(swiftFile as string, 'utf8').replace(
+      /^import BridgeKit\n/m,
+      '',
+    );
+    writeFileSync(
+      programPath,
+      [swiftBridgeKitStubs(), generatedSource, swiftNestedNullMain()].join('\n'),
+      'utf8',
+    );
+
+    // Build and run in both language modes: consumers compile the generated
+    // isBridgeNull helper with whatever Swift mode their app uses.
+    for (const swiftVersion of ['5', '6']) {
+      const versionBin = `${binPath}-swift${swiftVersion}`;
+      const compile = spawnSync(
+        '/usr/bin/swiftc',
+        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', versionBin],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+      if (compile.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} nested-null program failed to compile:\n${compile.stderr}`,
+        );
+      }
+
+      const run = spawnSync(versionBin, [], { cwd: workspace, encoding: 'utf8' });
+      if (run.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} nested-null runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
+        );
+      }
+      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
+    }
   });
 });

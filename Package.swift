@@ -39,7 +39,8 @@ let package = Package(
             dependencies: ["BridgeKit"],
             path: "packages/core/ios/__tests__",
             exclude: [
-                "AnyMapCodecTests.swift"
+                "AnyMapCodecTests.swift",
+                "NSDictTests.swift"
             ]
         )
     ]

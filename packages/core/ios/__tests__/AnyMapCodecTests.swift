@@ -1,10 +1,11 @@
 // AnyMapCodecTests.swift
-// XCTest for AnyMapCodec — 7 round-trip / error scenarios.
-// These tests require NitroModules (pod build only).
+// XCTest for AnyMapCodec — round-trip / error scenarios, including nested nulls (B-02).
+// These tests require NitroModules (pod build only); AnyMapCodec lives in BridgeKitNitro.
 
+import Foundation
 import XCTest
 import NitroModules
-@testable import BridgeKit
+@testable import BridgeKitNitro
 
 final class AnyMapCodecTests: XCTestCase {
 
@@ -23,7 +24,7 @@ final class AnyMapCodecTests: XCTestCase {
         let anyMap = try AnyMapCodec.toAnyMap(input)
         let output = AnyMapCodec.fromAnyMap(anyMap)
 
-        XCTAssertEqual(output["score"] as? Double, 3.14, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(output["score"] as? Double), 3.14, accuracy: 1e-10)
     }
 
     // Scenario 3: Bool value round-trips
@@ -74,5 +75,98 @@ final class AnyMapCodecTests: XCTestCase {
     func test_fromAnyMap_nil_returnsEmpty() {
         let result = AnyMapCodec.fromAnyMap(nil)
         XCTAssertTrue(result.isEmpty)
+    }
+
+    // MARK: B-02 nested null, native → JS
+
+    // Scenario 8: nil nested in arrays, records, tuples and objects (generated encoder output)
+    func test_toAnyMap_nestedSwiftNil_becomesExplicitNull() throws {
+        let input: [String: Any?] = [
+            "list": ["a", nil] as [String?],
+            "dict": ["x": nil, "y": 1.0] as [String: Double?],
+            "pair": [nil, 2.0] as [Any?],
+            "variant": ["kind": "filled", "label": nil] as [String: Any?],
+            "deep": ["rows": [[nil] as [Any?]] as [Any?]] as [String: Any?],
+        ]
+        let anyMap = try AnyMapCodec.toAnyMap(input)
+
+        let list = anyMap.getArray(key: "list")
+        guard list.count == 2, case .null = list[1] else {
+            return XCTFail("list must keep an explicit null slot")
+        }
+        let dict = anyMap.getObject(key: "dict")
+        XCTAssertEqual(Set(dict.keys), ["x", "y"])
+        guard case .null? = dict["x"] else { return XCTFail("dict.x must be an explicit null") }
+        let pair = anyMap.getArray(key: "pair")
+        guard pair.count == 2, case .null = pair[0] else { return XCTFail("pair[0] must be null") }
+        let variant = anyMap.getObject(key: "variant")
+        guard case .null? = variant["label"] else { return XCTFail("variant.label must be null") }
+        let deep = anyMap.getObject(key: "deep")
+        guard case .array(let rows)? = deep["rows"], case .array(let row) = rows[0],
+              case .null = row[0] else {
+            return XCTFail("deep.rows[0][0] must be null")
+        }
+    }
+
+    // Scenario 9: NSNull nested at any depth (values that crossed the NSDictionary seam)
+    func test_toAnyMap_nestedNSNull_becomesExplicitNull() throws {
+        let ns: NSDictionary = [
+            "list": ["a", NSNull()] as NSArray,
+            "inner": ["name": NSNull()] as NSDictionary,
+        ]
+        let anyMap = try AnyMapCodec.toAnyMap(ns as! [String: Any?])
+
+        let list = anyMap.getArray(key: "list")
+        guard list.count == 2, case .null = list[1] else { return XCTFail("list[1] must be null") }
+        guard case .null? = anyMap.getObject(key: "inner")["name"] else {
+            return XCTFail("inner.name must be null")
+        }
+    }
+
+    // Scenario 10: top-level nil and NSNull are explicit nulls (unchanged)
+    func test_toAnyMap_topLevelNull_isNull() throws {
+        let anyMap = try AnyMapCodec.toAnyMap(["a": nil, "b": NSNull()])
+        XCTAssertTrue(anyMap.isNull(key: "a"))
+        XCTAssertTrue(anyMap.isNull(key: "b"))
+    }
+
+    // Scenario 11: an incompatible value nested inside a container still throws
+    func test_toAnyMap_nestedIncompatibleValue_throws() {
+        struct NotAnyMapCompatible {}
+        let input: [String: Any?] = ["list": [nil, NotAnyMapCompatible()] as [Any?]]
+        XCTAssertThrowsError(try AnyMapCodec.toAnyMap(input))
+    }
+
+    // MARK: B-02 nested null, JS → native
+
+    // Scenario 12: nested nulls come back as nil that keeps its slot or key
+    func test_fromAnyMap_nestedNull_roundTripsAsNil() throws {
+        let input: [String: Any?] = [
+            "list": ["a", nil] as [Any?],
+            "dict": ["x": nil] as [String: Any?],
+        ]
+        let output = AnyMapCodec.fromAnyMap(try AnyMapCodec.toAnyMap(input))
+
+        let list = try XCTUnwrap(output["list"] as? [Any?])
+        XCTAssertEqual(list.count, 2)
+        XCTAssertNil(list[1] ?? nil)
+        let dict = try XCTUnwrap(output["dict"] as? [String: Any?])
+        XCTAssertTrue(dict.keys.contains("x"))
+        XCTAssertNil(dict["x"] ?? nil)
+    }
+
+    // Scenario 13: the full Nitro-side path JS → seam → JS keeps nested nulls
+    func test_nestedNull_survivesNSDictInBothDirections() throws {
+        let fromJs = AnyMapCodec.fromAnyMap(try AnyMapCodec.toAnyMap([
+            "payload": ["name": nil, "list": [nil] as [Any?]] as [String: Any?],
+        ]))
+        let seam = NSDict.fromMap(fromJs) as NSDictionary
+        let backToJs = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+
+        let payload = backToJs.getObject(key: "payload")
+        guard case .null? = payload["name"] else { return XCTFail("payload.name must be null") }
+        guard case .array(let list)? = payload["list"], case .null = list[0] else {
+            return XCTFail("payload.list[0] must be null")
+        }
     }
 }
