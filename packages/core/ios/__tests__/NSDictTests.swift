@@ -128,5 +128,23 @@ final class NSDictTests: XCTestCase {
         XCTAssertEqual(NSDict.unwrapNull("x") as? String, "x")
         XCTAssertEqual(NSDict.unwrapNull(Optional<Any>.some(0.0)) as? Double, 0.0)
         XCTAssertEqual(NSDict.unwrapNull(false) as? Bool, false)
+        XCTAssertNil(NSDict.unwrapNull(kCFNull as Any))
+        let jsonNull = try? JSONSerialization.jsonObject(with: Data("[null]".utf8)) as? [Any]
+        XCTAssertNil(NSDict.unwrapNull(jsonNull?[0]))
+        XCTAssertEqual((NSDict.unwrapNull(NSNumber(value: 3)) as? NSNumber)?.intValue, 3)
+        XCTAssertEqual((NSDict.unwrapNull(NSString(string: "ns")) as? String), "ns")
+        XCTAssertNotNil(NSDict.unwrapNull([nil] as [Any?]))
+        XCTAssertNotNil(NSDict.unwrapNull([:] as [String: Any?]))
+    }
+
+    func test_isKnownScalar_neverClaimsAContainer() {
+        XCTAssertTrue(NSDict.isKnownScalar("s"))
+        XCTAssertTrue(NSDict.isKnownScalar(1.0))
+        XCTAssertTrue(NSDict.isKnownScalar(NSNumber(value: true)))
+        XCTAssertFalse(NSDict.isKnownScalar(["a"] as [Any?]))
+        XCTAssertFalse(NSDict.isKnownScalar(["a": 1] as [String: Any?]))
+        XCTAssertFalse(NSDict.isKnownScalar(NSArray(array: [1])))
+        XCTAssertFalse(NSDict.isKnownScalar(NSMutableDictionary()))
+        XCTAssertFalse(NSDict.isKnownScalar(["a"] as [String]))
     }
 }

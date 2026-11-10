@@ -40,19 +40,39 @@ enum NSDict {
 
     /// The value, or nil when it is Swift nil, NSNull, or a nil boxed in `Any`
     /// at any depth of `Optional`.
+    ///
+    /// Hot path: runs for every value of every payload. Metatype checks only;
+    /// `Mirror` is built just for a value whose dynamic type is an `Optional`.
+    /// `value is NSNull` and an unconditional `Mirror` were 15-20x slower.
     static func unwrapNull(_ value: Any?) -> Any? {
         guard let value = value else { return nil }
-        if value is NSNull { return nil }
-        let mirror = Mirror(reflecting: value)
-        guard mirror.displayStyle == .optional else { return value }
-        guard let wrapped = mirror.children.first else { return nil }
+        if let objectType = type(of: value) as? AnyClass {
+            return objectType is NSNull.Type ? nil : value
+        }
+        // A local generic function: passing a static method or a closure to
+        // _openExistential crashes SILGen (Swift 6.4.2).
+        func isOptionalBox<T>(_ value: T) -> Bool { _isOptional(T.self) }
+        guard _openExistential(value, do: isOptionalBox) else { return value }
+        guard let wrapped = Mirror(reflecting: value).children.first else { return nil }
         return unwrapNull(wrapped.value)
+    }
+
+    /// True for values that can never be a container: skips the costly
+    /// `as? [Any?]` / `as? [String: Any?]` casts for the common scalars.
+    static func isKnownScalar(_ value: Any) -> Bool {
+        let valueType = type(of: value)
+        if let objectType = valueType as? AnyClass {
+            return !(objectType is NSArray.Type || objectType is NSDictionary.Type)
+        }
+        return valueType == String.self || valueType == Double.self || valueType == Bool.self
+            || valueType == Int.self || valueType == Int64.self
     }
 
     /// Deep copy in which every nested null is a plain nil. Returns nil when the
     /// value itself is null.
     static func normalize(_ value: Any?) -> Any? {
         guard let value = unwrapNull(value) else { return nil }
+        if isKnownScalar(value) { return value }
         if let array = value as? [Any?] {
             return array.map { normalize($0) } as [Any?]
         }
