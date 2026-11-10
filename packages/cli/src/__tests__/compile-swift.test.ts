@@ -551,7 +551,7 @@ func requireEncodedNestedNil(_ wire: Any?, _ context: String) {
     }
 }
 
-let explicitNil: [String: Any?] = [
+func explicitNil() -> [String: Any?] { [
     "top": nil,
     "opt": nil,
     "inner": ["name": nil] as [String: Any?],
@@ -559,9 +559,9 @@ let explicitNil: [String: Any?] = [
     "dict": ["x": nil, "y": 1.0] as [String: Any?],
     "pair": [nil, 2.0] as [Any?],
     "variant": ["kind": "filled", "label": nil] as [String: Any?],
-]
+] }
 
-let nsNull: [String: Any?] = [
+func nsNull() -> [String: Any?] { [
     "top": NSNull(),
     "opt": NSNull(),
     "inner": ["name": NSNull()] as [String: Any?],
@@ -569,15 +569,15 @@ let nsNull: [String: Any?] = [
     "dict": ["x": NSNull(), "y": 1.0] as [String: Any?],
     "pair": [NSNull(), 2.0] as [Any?],
     "variant": ["kind": "filled", "label": NSNull()] as [String: Any?],
-]
+] }
 
-let absentKeys: [String: Any?] = [
+func absentKeys() -> [String: Any?] { [
     "inner": [:] as [String: Any?],
     "list": ["a", nil] as [Any?],
     "dict": ["x": nil, "y": 1.0] as [String: Any?],
     "pair": [nil, 2.0] as [Any?],
     "variant": ["kind": "filled"] as [String: Any?],
-]
+] }
 
 func foundationPayload() -> [String: Any?] {
     let json = #"{"top":null,"opt":null,"inner":{"name":null},"list":["a",null],"dict":{"x":null,"y":1},"pair":[null,2],"variant":{"kind":"filled","label":null}}"#
@@ -591,9 +591,9 @@ func foundationPayload() -> [String: Any?] {
 struct NestedNullMain {
     static func main() async {
         let cases: [(String, [String: Any?])] = [
-            ("explicit nil", explicitNil),
-            ("NSNull", nsNull),
-            ("absent keys", absentKeys),
+            ("explicit nil", explicitNil()),
+            ("NSNull", nsNull()),
+            ("absent keys", absentKeys()),
             ("Foundation JSON", foundationPayload()),
         ]
         for (context, payload) in cases {
@@ -799,17 +799,28 @@ export const N0c = defineContract('compile.n0c', {
       'utf8',
     );
 
-    const compile = swiftcExecutable(programPath, binPath);
-    if (compile.status !== 0) {
-      throw new Error(`Swift nested-null program failed to compile:\n${compile.stderr}`);
-    }
-
-    const run = spawnSync(binPath, [], { cwd: workspace, encoding: 'utf8' });
-    if (run.status !== 0) {
-      throw new Error(
-        `Swift nested-null runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
+    // Build and run in both language modes: consumers compile the generated
+    // isBridgeNull helper with whatever Swift mode their app uses.
+    for (const swiftVersion of ['5', '6']) {
+      const versionBin = `${binPath}-swift${swiftVersion}`;
+      const compile = spawnSync(
+        '/usr/bin/swiftc',
+        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', versionBin],
+        { cwd: repoRoot, encoding: 'utf8' },
       );
+      if (compile.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} nested-null program failed to compile:\n${compile.stderr}`,
+        );
+      }
+
+      const run = spawnSync(versionBin, [], { cwd: workspace, encoding: 'utf8' });
+      if (run.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} nested-null runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
+        );
+      }
+      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
     }
-    expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
   });
 });

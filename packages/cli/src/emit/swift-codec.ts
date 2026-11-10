@@ -29,14 +29,13 @@ export { schemaNeedsCodec };
 // that crossed the NSDictionary seam), as a nil boxed in `Any`, or as an absent key.
 // Every one of those must decode as nil for a nullable/optional slot (B-02).
 const NULL_HELPER_KEY = '#isBridgeNull';
-// Metatype checks only: `Mirror` is built just for a value whose dynamic type is
-// an Optional (`value is NSNull` and an unconditional Mirror were 15-20x slower).
+// Public API, metatype checks only: `Mirror` is built just for a value whose
+// dynamic type is ExpressibleByNilLiteral, which among bridge values means a boxed
+// Optional (`value is NSNull` and an unconditional Mirror were about 10x slower).
 const NULL_HELPER_FN = `static func isBridgeNull(_ value: Any?) -> Bool {
     guard let value = value else { return true }
     if let objectType = type(of: value) as? AnyClass { return objectType is NSNull.Type }
-    // Local generic function: a static method or closure here crashes SILGen.
-    func isOptionalBox<T>(_ value: T) -> Bool { _isOptional(T.self) }
-    guard _openExistential(value, do: isOptionalBox) else { return false }
+    guard type(of: value) is ExpressibleByNilLiteral.Type else { return false }
     guard let wrapped = Mirror(reflecting: value).children.first else { return true }
     return isBridgeNull(wrapped.value)
 }`;

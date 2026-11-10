@@ -43,16 +43,16 @@ enum NSDict {
     ///
     /// Hot path: runs for every value of every payload. Metatype checks only;
     /// `Mirror` is built just for a value whose dynamic type is an `Optional`.
-    /// `value is NSNull` and an unconditional `Mirror` were 15-20x slower.
+    /// `value is NSNull` and an unconditional `Mirror` were about 10x slower.
     static func unwrapNull(_ value: Any?) -> Any? {
         guard let value = value else { return nil }
         if let objectType = type(of: value) as? AnyClass {
             return objectType is NSNull.Type ? nil : value
         }
-        // A local generic function: passing a static method or a closure to
-        // _openExistential crashes SILGen (Swift 6.4.2).
-        func isOptionalBox<T>(_ value: T) -> Bool { _isOptional(T.self) }
-        guard _openExistential(value, do: isOptionalBox) else { return value }
+        // Public API only: Optional is the only type here that is
+        // ExpressibleByNilLiteral (String, numbers, NSNumber, arrays and
+        // dictionaries are not), so Mirror is built just for boxed Optionals.
+        guard type(of: value) is ExpressibleByNilLiteral.Type else { return value }
         guard let wrapped = Mirror(reflecting: value).children.first else { return nil }
         return unwrapNull(wrapped.value)
     }
