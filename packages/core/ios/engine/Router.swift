@@ -629,30 +629,6 @@ internal final class Router {
 
         callbacks?.onStateWrite(delta)
         for job in replacedStreams { job.terminate() }
-
-        // Subscribe to each provider state stream. One Task per stream, stored in the
-        // binding so they cancel on binding.close(). Acquire the lock to write state and
-        // snapshot observers, then release BEFORE calling callbacks (avoids holding the
-        // engine lock across JS/Nitro callbacks).
-        for (stateKey, stateStream) in entry.adapter.stateStreams() {
-            let contractId = entry.contractId
-            let scope = entry.scope
-            let task = Task<Void, Never> {
-                for await value in stateStream {
-                    self.lock.lock()
-                    // Write state under lock.
-                    self.stateStore.setNativeValueUnderLock(contractId: contractId, scope: scope, stateKey: stateKey, value: value)
-                    let snapshot = self.stateStore.snapshotObserversInternal(contractId: contractId, stateKey: stateKey, scope: scope)
-                    self.lock.unlock()
-                    // Notify OUTSIDE lock.
-                    for cb in snapshot { cb(["v": value]) }
-                }
-            }
-            lock.lock()
-            entry.addStateObservation(task)
-            lock.unlock()
-        }
-
     }
 
     /// Write one BridgeState publish into the store and notify observers. Runs on

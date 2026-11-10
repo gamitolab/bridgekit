@@ -51,7 +51,6 @@ final class RouterInvokeSyncLockTests: XCTestCase {
             AsyncThrowingStream { $0.finish() }
         }
 
-        func stateStreams() -> [String: AsyncStream<Any?>] { [:] }
     }
 
     /// No JS dispatcher is connected: these tests exercise the native-provider

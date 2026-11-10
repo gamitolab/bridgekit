@@ -36,59 +36,29 @@ import Foundation
 /// publish to be ordered before the outer one; it is ordered after it.
 public final class BridgeState<Value> {
 
-    // Recursive: a sink or observer reached from a publish may read `value`.
-    private let lock = NSRecursiveLock()
-    private var _value: Value
-    private let isEqual: ((Value, Value) -> Bool)?
-
-    private var sinks: [Int: (token: BridgeStateSinkToken, sink: (Value) -> Void)] = [:]
-    private var consumers: [Int: AsyncStream<Value>.Continuation] = [:]
-    private var nextId = 0
+    private let core: BridgeStateCore<Value>
 
     public init(_ initial: Value) {
-        _value = initial
-        isEqual = Self.makeEquality()
+        core = BridgeStateCore(initial)
     }
 
     /// The current value. Assigning publishes to the bridge and to `values`
     /// consumers before returning (unless equal to the current `Equatable` value).
     public var value: Value {
-        get {
-            lock.lock(); defer { lock.unlock() }
-            return _value
-        }
-        set {
-            lock.lock(); defer { lock.unlock() }
-            setLocked(newValue)
-        }
+        get { core.get() }
+        set { core.set(newValue) }
     }
 
     /// Atomic read-modify-write: no other assignment can interleave between the
     /// read and the write. Publishes once (or not at all if the result is equal
     /// to the current `Equatable` value).
     public func update(_ change: (inout Value) -> Void) {
-        lock.lock(); defer { lock.unlock() }
-        var next = _value
-        change(&next)
-        setLocked(next)
+        core.update(change)
     }
 
     /// The current value, then every published change.
     public var values: AsyncStream<Value> {
-        AsyncStream<Value>(bufferingPolicy: .unbounded) { continuation in
-            lock.lock()
-            let id = nextId
-            nextId += 1
-            consumers[id] = continuation
-            continuation.yield(_value)
-            lock.unlock()
-            continuation.onTermination = { [weak self] _ in
-                guard let self else { return }
-                self.lock.lock()
-                self.consumers.removeValue(forKey: id)
-                self.lock.unlock()
-            }
-        }
+        core.makeValues()
     }
 
     // MARK: - Engine attachment
@@ -96,30 +66,92 @@ public final class BridgeState<Value> {
     /// Register an engine sink and deliver the current value to it, atomically:
     /// no assignment can fall between the initial delivery and the first change.
     internal func attach(_ sink: @escaping (Value) -> Void) -> BridgeStateSinkToken {
+        core.attach(sink)
+    }
+
+    internal var sinkCountForTesting: Int { core.sinkCount }
+    internal var consumerCountForTesting: Int { core.consumerCount }
+}
+
+/// Lock-guarded storage. `@unchecked Sendable` because every field is guarded by
+/// `lock`; it is captured by `AsyncStream` termination handlers (which are
+/// `@Sendable`) without requiring the host's `Value` to be Sendable.
+private final class BridgeStateCore<Value>: @unchecked Sendable {
+
+    // Recursive: a sink or observer reached from a publish may read the value.
+    private let lock = NSRecursiveLock()
+    private var value: Value
+    private let isEqual: ((Value, Value) -> Bool)?
+
+    private var sinks: [Int: (token: BridgeStateSinkToken, sink: (Value) -> Void)] = [:]
+    private var consumers: [Int: AsyncStream<Value>.Continuation] = [:]
+    private var nextId = 0
+
+    init(_ initial: Value) {
+        value = initial
+        isEqual = Self.makeEquality()
+    }
+
+    func get() -> Value {
+        lock.lock(); defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Value) {
+        lock.lock(); defer { lock.unlock() }
+        setLocked(newValue)
+    }
+
+    func update(_ change: (inout Value) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        var next = value
+        change(&next)
+        setLocked(next)
+    }
+
+    func makeValues() -> AsyncStream<Value> {
+        AsyncStream<Value>(bufferingPolicy: .unbounded) { continuation in
+            lock.lock()
+            let id = nextId
+            nextId += 1
+            consumers[id] = continuation
+            continuation.yield(value)
+            lock.unlock()
+            continuation.onTermination = { [weak self] _ in
+                self?.removeConsumer(id)
+            }
+        }
+    }
+
+    func attach(_ sink: @escaping (Value) -> Void) -> BridgeStateSinkToken {
         lock.lock(); defer { lock.unlock() }
         let token = BridgeStateSinkToken()
         let id = nextId
         nextId += 1
         sinks[id] = (token, sink)
-        sink(_value)
+        sink(value)
         return token
     }
 
-    internal var sinkCountForTesting: Int {
+    var sinkCount: Int {
         lock.lock(); defer { lock.unlock() }
         return sinks.values.filter { $0.token.isLive }.count
     }
 
-    internal var consumerCountForTesting: Int {
+    var consumerCount: Int {
         lock.lock(); defer { lock.unlock() }
         return consumers.count
     }
 
-    // MARK: - Private
+    private func removeConsumer(_ id: Int) {
+        lock.lock()
+        consumers.removeValue(forKey: id)
+        lock.unlock()
+    }
 
     private func setLocked(_ newValue: Value) {
-        if let isEqual, isEqual(_value, newValue) { return }
-        _value = newValue
+        if let isEqual, isEqual(value, newValue) { return }
+        value = newValue
         for (id, entry) in sinks {
             if entry.token.isLive {
                 entry.sink(newValue)
@@ -127,7 +159,17 @@ public final class BridgeState<Value> {
                 sinks.removeValue(forKey: id)
             }
         }
-        for continuation in consumers.values { continuation.yield(newValue) }
+        for continuation in consumers.values {
+            #if swift(>=6.0)
+            // Swift 6 `yield` takes a `sending` element; the value is also kept in
+            // `value`, so it cannot be transferred. Same laundering the generated
+            // pumps use: every consumer receives the value the setter received.
+            nonisolated(unsafe) let shared = newValue
+            continuation.yield(shared)
+            #else
+            continuation.yield(newValue)
+            #endif
+        }
     }
 
     private static func makeEquality() -> ((Value, Value) -> Bool)? {
@@ -151,7 +193,7 @@ extension BridgeState: @unchecked Sendable where Value: Sendable {}
 /// Detaches an engine sink without taking the state's lock (the engine may hold
 /// its own lock when a binding closes). The state drops dead sinks on its next
 /// publish and never calls them again.
-internal final class BridgeStateSinkToken {
+internal final class BridgeStateSinkToken: @unchecked Sendable {
     private let lock = NSLock()
     private var live = true
 

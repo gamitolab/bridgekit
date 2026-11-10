@@ -180,6 +180,22 @@ const decodeErrorSourcePath = path.join(
   'packages/core/ios/runtime/BridgeKitDecodeError.swift',
 );
 
+// The real engine BridgeState holder, inlined like BridgeKitDecodeError above:
+// generated provider protocols declare `BridgeState<T>` and inbound adapters
+// build `BridgeStateSource`, so the harness must run the shipped semantics.
+const bridgeStateSourcePath = path.join(repoRoot, 'packages/core/ios/engine/BridgeState.swift');
+
+function swift6NonisolatedBridgeState(src: string): string {
+  return src
+    .replace('\npublic final class BridgeState<', '\nnonisolated public final class BridgeState<')
+    .replace('\nprivate final class BridgeStateCore<', '\nnonisolated private final class BridgeStateCore<')
+    .replace(
+      '\ninternal final class BridgeStateSinkToken',
+      '\nnonisolated internal final class BridgeStateSinkToken',
+    )
+    .replace('\npublic final class BridgeStateSource', '\nnonisolated public final class BridgeStateSource');
+}
+
 function swift6NonisolatedRuntimeHelpers(src: string): string {
   return src
     .replaceAll(
@@ -192,6 +208,10 @@ function swift6NonisolatedRuntimeHelpers(src: string): string {
 
 function swiftBridgeKitStubs(): string {
   const decodeErrorSource = readFileSync(decodeErrorSourcePath, 'utf8');
+  const bridgeStateSource = readFileSync(bridgeStateSourcePath, 'utf8').replace(
+    /^import Foundation\n/m,
+    '',
+  );
   return `
 import Foundation
 
@@ -199,6 +219,12 @@ import Foundation
 ${swift6NonisolatedRuntimeHelpers(decodeErrorSource)}
 #else
 ${decodeErrorSource}
+#endif
+
+#if swift(>=6.0)
+${swift6NonisolatedBridgeState(bridgeStateSource)}
+#else
+${bridgeStateSource}
 #endif
 
 #if swift(>=6.0)
@@ -259,7 +285,7 @@ nonisolated public protocol InboundContractAdapter: AnyObject {
     func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateStreams() -> [String: AsyncStream<Any?>]
+    func stateSources() -> [String: BridgeStateSource]
 }
 #else
 public protocol InboundContractAdapter: AnyObject {
@@ -267,7 +293,7 @@ public protocol InboundContractAdapter: AnyObject {
     func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateStreams() -> [String: AsyncStream<Any?>]
+    func stateSources() -> [String: BridgeStateSource]
 }
 #endif
 
@@ -303,28 +329,18 @@ open class BridgeContractDefinition<P, C> {
 
 function swiftStateRoundTripMain(): string {
   return `
-func oneValue<T>(_ value: T) -> AsyncStream<T> {
-    AsyncStream { cont in
-        cont.yield(value)
-        cont.finish()
-    }
-}
-
 final class StateProvider: CompileStateCompound {
-    let profileValue: Profile
-    init(_ value: Profile) { self.profileValue = value }
-    var large: AsyncStream<Int64> { oneValue(9_007_199_254_740_993) }
-    var initialDate: AsyncStream<Date> { oneValue(Date(timeIntervalSince1970: 1_709_528_767.890)) }
-    var payload: AsyncStream<Data> { oneValue(Data([0, 1, 2, 254, 255])) }
-    var negativeZero: AsyncStream<Double> { oneValue(-0.0) }
-    var positiveZero: AsyncStream<Double> { oneValue(0.0) }
-    var emptyObject: AsyncStream<EmptyObject> { oneValue(EmptyObject()) }
-    var emptyRecord: AsyncStream<[String: String]> { oneValue([:]) }
-    var emptyArray: AsyncStream<[String]> { oneValue([]) }
-    var collections: AsyncStream<Collections> {
-        oneValue(Collections(object: CollectionsObject(), record: [:], array: []))
-    }
-    var profile: AsyncStream<Profile> { oneValue(profileValue) }
+    let large = BridgeState<Int64>(9_007_199_254_740_993)
+    let initialDate = BridgeState(Date(timeIntervalSince1970: 1_709_528_767.890))
+    let payload = BridgeState(Data([0, 1, 2, 254, 255]))
+    let negativeZero = BridgeState<Double>(-0.0)
+    let positiveZero = BridgeState<Double>(0.0)
+    let emptyObject = BridgeState(EmptyObject())
+    let emptyRecord = BridgeState<[String: String]>([:])
+    let emptyArray = BridgeState<[String]>([])
+    let collections = BridgeState(Collections(object: CollectionsObject(), record: [:], array: []))
+    let profile: BridgeState<Profile>
+    init(_ value: Profile) { self.profile = BridgeState(value) }
 }
 
 final class StateCaller: OutboundCaller {
@@ -442,13 +458,12 @@ struct StateRoundTripMain {
             fail("nested collection stateInitials value did not decode")
         }
         require(collections.record.isEmpty && collections.array.isEmpty, "nested collection stateInitials mismatch")
-        guard let stream = adapter.stateStreams()["profile"] else { fail("missing profile state stream") }
+        guard let source = adapter.stateSources()["profile"] else { fail("missing profile state source") }
 
+        // attach() delivers the value the provider holds right now, synchronously.
         var wire: Any? = nil
-        for await item in stream {
-            wire = item
-            break
-        }
+        let token = source.attach { wire = $0 }
+        defer { token.cancel() }
 
         guard let wireMap = wire as? [String: Any?] else {
             fail("state provider must encode compound values to a wire dictionary, got \\(String(describing: wire))")
@@ -635,6 +650,73 @@ struct NestedNullMain {
 `;
 }
 
+// BridgeState provider: the value held at provide() is what the engine sees
+// first, every later assignment reaches the engine sink synchronously and in
+// order, and a cancelled sink receives nothing more.
+function swiftBridgeStateRunMain(): string {
+  return `
+final class SessionProvider: CompileStateRun {
+    let session = BridgeState(Session(user: "initial", count: 0))
+    let ready = BridgeState(false)
+    func ping() {}
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() { fail(message) }
+}
+
+final class Wires {
+    var all: [Any?] = []
+}
+
+func user(_ wire: Any?) -> String? { (wire as? [String: Any?])?["user"] as? String }
+
+@main
+struct StateRunMain {
+    static func main() async {
+        let provider = SessionProvider()
+        provider.session.value = Session(user: "before-provide", count: 1)
+
+        let adapter = CompileStateRunContract().inbound(provider)
+        guard let session = adapter.stateSources()["session"] else { fail("missing session source") }
+        guard let ready = adapter.stateSources()["ready"] else { fail("missing ready source") }
+
+        let wires = Wires()
+        let token = session.attach { wires.all.append($0) }
+        require(wires.all.count == 1, "attach must deliver the current value synchronously")
+        require(user(wires.all[0]) == "before-provide", "an assignment before provide() was lost")
+
+        provider.session.update { $0.count += 1; $0.user = "updated" }
+        provider.session.value = Session(user: "last", count: 9)
+        require(wires.all.count == 3, "assignments must reach the sink inside the setter")
+        require(user(wires.all[1]) == "updated" && user(wires.all[2]) == "last", "out of order")
+        require((wires.all[2] as? [String: Any?])?["count"] as? Double == 9
+            || (wires.all[2] as? [String: Any?])?["count"] as? Int == 9, "count not encoded")
+
+        let flags = Wires()
+        let readyToken = ready.attach { flags.all.append($0) }
+        provider.ready.value = false
+        provider.ready.value = true
+        require(flags.all.map { $0 as? Bool } == [false, true], "Equatable values conflate equal assignments")
+        readyToken.cancel()
+
+        token.cancel()
+        provider.session.value = Session(user: "after-cancel", count: 0)
+        require(wires.all.count == 3, "a cancelled sink must not receive values")
+
+        var iterator = provider.session.values.makeAsyncIterator()
+        let current = await iterator.next()
+        require(current?.user == "after-cancel", "values must start with the current value")
+    }
+}
+`;
+}
+
 describeOnMac('Swift real compiler harness', () => {
   it('proves a deliberately malformed baseline fails swiftc for a compiler reason', () => {
     const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
@@ -764,6 +846,65 @@ export const N0c = defineContract('compile.n0c', {
     expect(source).toContain('struct PingParams: Sendable');
 
     expectSwift5AndSwift6MainActor(swiftFile as string);
+  });
+
+  it('executes a BridgeState provider in Swift 5 and Swift 6 and passes the Swift 6 + MainActor gate', () => {
+    const outDir = generateSwift(
+      {
+        'state-run.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateRun = defineContract('compile.state-run', {
+  methods: { ping: t.fire() },
+  state: {
+    session: t.state(t.object({ user: t.string(), count: t.number() }), { user: 'declared', count: 0 }),
+    ready: t.state(t.boolean(), false),
+  },
+});
+`,
+      },
+      'state-run',
+    );
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    const source = readFileSync(swiftFile as string, 'utf8');
+    expect(source).toContain('var session: BridgeState<Session> { get }');
+    expect(source).toContain('var ready: BridgeState<Bool> { get }');
+    expect(source).not.toContain('stateStreams');
+    expect(source).not.toMatch(/BridgeStateSource\([^\n]*Task/);
+
+    const gateWorkspace = makeWorkspace('state-run-swift6-mainactor');
+    const combined = path.join(gateWorkspace, 'GeneratedWithStubs.swift');
+    writeGeneratedWithRuntimeStubs(swiftFile as string, combined);
+    const gate = swiftcCompileSwift6MainActor(combined);
+    if (gate.status !== 0) {
+      throw new Error(`Swift 6 + MainActor compile failed (${gate.status}):\n${gate.stdout}\n${gate.stderr}`);
+    }
+
+    const workspace = makeWorkspace('state-run-runtime');
+    const programPath = path.join(workspace, 'StateRun.swift');
+    const generatedSource = source.replace(/^import BridgeKit\n/m, '');
+    writeFileSync(
+      programPath,
+      [swiftBridgeKitStubs(), generatedSource, swiftBridgeStateRunMain()].join('\n'),
+      'utf8',
+    );
+    for (const swiftVersion of ['5', '6']) {
+      const bin = path.join(workspace, `StateRun-swift${swiftVersion}`);
+      const compile = spawnSync(
+        '/usr/bin/swiftc',
+        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', bin],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+      if (compile.status !== 0) {
+        throw new Error(`Swift ${swiftVersion} BridgeState program failed to compile:\n${compile.stderr}`);
+      }
+      const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8' });
+      if (run.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} BridgeState runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
+        );
+      }
+      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
+    }
   });
 
   it('typechecks CLI-04 Swift keyword and literal escaping fixture', () => {

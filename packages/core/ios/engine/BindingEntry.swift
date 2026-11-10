@@ -61,16 +61,12 @@ public protocol InboundContractAdapter: AnyObject {
     /// Return an AsyncThrowingStream for the given stream member.
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
 
-    /// All provider state streams keyed by state member name.
-    func stateStreams() -> [String: AsyncStream<Any?>]
-
     /// Provider `BridgeState` members keyed by state member name. Each source is
     /// attached when the binding is registered and publishes synchronously.
     func stateSources() -> [String: BridgeStateSource]
 }
 
 public extension InboundContractAdapter {
-    func stateStreams() -> [String: AsyncStream<Any?>] { [:] }
     func stateSources() -> [String: BridgeStateSource] { [:] }
 }
 
@@ -97,9 +93,6 @@ internal final class BindingEntry {
 
     // Stream job registry — guarded by engine lock.
     private var streamJobs: [String: StreamJob] = [:]
-
-    // State stream observation tasks (collect provider → stateStore).
-    private var stateObservationTasks: [Task<Void, Never>] = []
 
     // BridgeState sinks attached for this binding. Cancelling a token never takes
     // the state's lock, so it is safe under the engine lock.
@@ -145,15 +138,9 @@ internal final class BindingEntry {
         return jobs
     }
 
-    // MARK: - State observation tasks
-
-    internal func addStateObservation(_ task: Task<Void, Never>) {
-        stateObservationTasks.append(task)
-    }
+    // MARK: - State sinks
 
     internal func cancelStateObservations() {
-        for task in stateObservationTasks { task.cancel() }
-        stateObservationTasks.removeAll()
         for token in stateSinkTokens { token.cancel() }
         stateSinkTokens.removeAll()
     }
