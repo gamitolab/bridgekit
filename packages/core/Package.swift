@@ -35,13 +35,48 @@ let package = Package(
                 "objc/BridgeKitObjC.h"
             ]
         ),
+        // Test-only: the Foundation-only slice of ios/nitro (BridgeKitNitro), so its
+        // null handling runs under `swift test`. Not a product; hosts never see it.
+        // `sources` decides what compiles; `exclude` only silences "unhandled file"
+        // warnings, so a new file here is a warning, never a broken build.
+        .target(
+            name: "BridgeKitNitroFoundation",
+            path: "ios/nitro",
+            exclude: [
+                "AnyMapCodec.swift",
+                "BKTransportWeakStubs.m",
+                "HybridBridgeHost.swift",
+                "HybridBridgeState.swift",
+                "HybridBridgeStreams.swift",
+                "SeamEncodingNitro.swift"
+            ],
+            sources: ["NSDict.swift"]
+        ),
+        .testTarget(
+            name: "BridgeKitNitroFoundationTests",
+            dependencies: ["BridgeKitNitroFoundation"],
+            path: "ios/__tests__",
+            exclude: [
+                "AnyMapCodecTests.swift",
+                "BridgeTimeoutTests.swift",
+                "BridgeValueTests.swift",
+                "RouterInvokeSyncLockTests.swift",
+                "RouterLatestOnlyTests.swift",
+                "SeamEncodingTests.swift",
+                "StateStoreObserveTests.swift",
+                "StateStoreStreamTests.swift"
+            ],
+            sources: ["NSDictTests.swift"]
+        ),
         .testTarget(
             name: "BridgeKitTests",
             dependencies: ["BridgeKit"],
             path: "ios/__tests__",
             exclude: [
                 // Imports NitroModules; runs only in the pod/xcframework build.
-                "AnyMapCodecTests.swift"
+                "AnyMapCodecTests.swift",
+                // Runs in BridgeKitNitroFoundationTests.
+                "NSDictTests.swift"
             ]
         )
     ]
