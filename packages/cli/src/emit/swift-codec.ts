@@ -24,6 +24,20 @@ import {
 // Re-export schemaNeedsCodec — portable, same for Kotlin and Swift.
 export { schemaNeedsCodec };
 
+// JS encodes an explicit null. It reaches a generated decoder as a present key
+// holding nil (`raw[k] == nil` is false for a `[String: Any?]`), as NSNull (values
+// that crossed the NSDictionary seam), as a nil boxed in `Any`, or as an absent key.
+// Every one of those must decode as nil for a nullable/optional slot (B-02).
+const NULL_HELPER_KEY = '#isBridgeNull';
+const NULL_HELPER_FN = `static func isBridgeNull(_ value: Any?) -> Bool {
+    guard let value = value else { return true }
+    if value is NSNull { return true }
+    let mirror = Mirror(reflecting: value)
+    guard mirror.displayStyle == .optional else { return false }
+    guard let wrapped = mirror.children.first else { return true }
+    return isBridgeNull(wrapped.value)
+}`;
+
 export class SwiftCodecWalker {
   private readonly emitter: SwiftTypeEmitter;
   private readonly className: string;
@@ -40,6 +54,15 @@ export class SwiftCodecWalker {
     this.className = className;
     this.register = register;
     this.registered = registered;
+  }
+
+  /** Null test for a nullable/optional slot; emits the helper once per contract. */
+  private isNull(raw: string): string {
+    if (!this.registered.has(NULL_HELPER_KEY)) {
+      this.registered.add(NULL_HELPER_KEY);
+      this.register(NULL_HELPER_FN);
+    }
+    return `${this.className}Codecs.isBridgeNull(${raw})`;
   }
 
   private typeName(node: SchemaNode, ctxName: string): string {
@@ -191,7 +214,7 @@ export class SwiftCodecWalker {
       case 'optional':
       case 'nullable': {
         const inner = (node as OptionalNode | NullableNode).inner;
-        return `${raw} == nil ? nil : ${this.decodeExprAtPath(raw, inner, ctxName, pathExpr)}`;
+        return `${this.isNull(raw)} ? nil : ${this.decodeExprAtPath(raw, inner, ctxName, pathExpr)}`;
       }
 
       case 'literals': {
@@ -316,7 +339,7 @@ export class SwiftCodecWalker {
       const fieldPath = `path.isEmpty ? ${swiftStringLiteral(fieldName)} : path + ${swiftStringLiteral(`.${fieldName}`)}`;
       const escapedParamName = escapeSwiftIdentifier(fieldName);
       const decodeCall = isNullable
-        ? `raw[${swiftStringLiteral(fieldName)}] == nil ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
+        ? `${this.isNull(rawExpr)} ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
         : this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath);
       fieldDecodes.push(`        ${escapedParamName}: ${decodeCall}`);
     }
@@ -377,7 +400,7 @@ export class SwiftCodecWalker {
           const rawExpr = `raw[${swiftStringLiteral(f)}] as Any?`;
           const fieldPath = `path.isEmpty ? ${swiftStringLiteral(f)} : path + ${swiftStringLiteral(`.${f}`)}`;
           const decodeCall = isNullable
-            ? `raw[${swiftStringLiteral(f)}] == nil ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
+            ? `${this.isNull(rawExpr)} ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
             : this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath);
           return `${escapeSwiftIdentifier(f)}: ${decodeCall}`;
         });
