@@ -150,6 +150,9 @@ class BridgeKit internal constructor(
         scope: Scope,
     ): Boolean = router.isProvided(definition.id, scope)
 
+    override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable =
+        router.addJsConnectionListener(listener)
+
     /** Await until a contract is provided, with explicit timeout. */
     suspend fun <P : Any, C : Any> awaitProvided(
         definition: BridgeContractDefinition<P, C>,
@@ -252,4 +255,7 @@ internal class GuardedBridgeKit(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
     ): Boolean = delegate.isProvided(definition, scope)
+
+    override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable =
+        delegate.addJsConnectionListener(listener)
 }
