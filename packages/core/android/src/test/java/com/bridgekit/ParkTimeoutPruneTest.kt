@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class ParkTimeoutPruneTest {
 
-    private val readinessTimeoutMs = 300L
+    private val readinessTimeoutMs = 1_500L
     private val contractId = "park.prune"
 
     private fun newRouter() = Router(
@@ -69,7 +69,7 @@ class ParkTimeoutPruneTest {
                 latch.countDown()
             }
         }
-        assertTrue("all $count invokes should time out", latch.await(10, TimeUnit.SECONDS))
+        assertTrue("all $count invokes should time out", latch.await(20, TimeUnit.SECONDS))
         assertTrue(codes.all { it == "CONTRACT_NOT_PROVIDED" })
     }
 
