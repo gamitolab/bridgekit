@@ -1,4 +1,5 @@
 require "json"
+require_relative "scripts/bridgekit_runtime_mode"
 require_relative "scripts/cocoapods_inject_public_runtime"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
@@ -24,7 +25,8 @@ Pod::Spec.new do |s|
   # Build the exclude list as an Array. Assigning with shovel on the spec
   # attribute does not append — CocoaPods does not expose a Ruby Array there.
   excluded = ["ios/__tests__/**/*"]
-  if ENV["BRIDGEKIT_HOST_PROVIDES_RUNTIME"] == "1"
+  # Env var or Podfile.properties.json (written by the Expo config plugin).
+  if BridgeKitRuntimeMode.host_provides_runtime?
     # Host compiles the strong BKTransport.m. Weak stubs in the same image as
     # Nitro (Callstack fuses pods into the packaged framework) swallow provide().
     excluded << "ios/nitro/BKTransportWeakStubs.m"
