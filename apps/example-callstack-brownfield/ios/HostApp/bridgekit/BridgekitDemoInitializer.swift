@@ -136,10 +136,8 @@ public enum BridgekitDemoInitializer {
 // MARK: - DemoHostImpl
 
 private final class DemoHostImpl: BridgekitDemoHost {
-  private var counterValue: Double = 0
-  private let counterLock = NSLock()
-  private var counterContinuations: [UUID: AsyncStream<Double>.Continuation] = [:]
-  private let counterContinuationLock = NSLock()
+  // Thread-safe state holder: assigning publishes to JS synchronously, in order.
+  let counter = BridgeState<Double>(0)
 
   private var echoContinuations: [UUID: AsyncStream<String>.Continuation] = [:]
   private let echoLock = NSLock()
@@ -152,12 +150,11 @@ private final class DemoHostImpl: BridgekitDemoHost {
   }
 
   func increment() async throws -> Double {
-    counterLock.lock()
-    counterValue += 1
-    let next = counterValue
-    counterLock.unlock()
-
-    pushCounter(next)
+    var next: Double = 0
+    counter.update {
+      $0 += 1
+      next = $0
+    }
     return next
   }
 
@@ -194,38 +191,6 @@ private final class DemoHostImpl: BridgekitDemoHost {
         self.echoContinuations.removeValue(forKey: id)
         self.echoLock.unlock()
       }
-    }
-  }
-
-  var counter: AsyncStream<Double> {
-    AsyncStream { continuation in
-      let id = UUID()
-
-      counterLock.lock()
-      let current = counterValue
-      counterLock.unlock()
-      continuation.yield(current)
-
-      counterContinuationLock.lock()
-      counterContinuations[id] = continuation
-      counterContinuationLock.unlock()
-
-      continuation.onTermination = { [weak self] _ in
-        guard let self else { return }
-        self.counterContinuationLock.lock()
-        self.counterContinuations.removeValue(forKey: id)
-        self.counterContinuationLock.unlock()
-      }
-    }
-  }
-
-  private func pushCounter(_ value: Double) {
-    counterContinuationLock.lock()
-    let continuations = Array(counterContinuations.values)
-    counterContinuationLock.unlock()
-
-    for continuation in continuations {
-      continuation.yield(value)
     }
   }
 

@@ -34,14 +34,14 @@ nonisolated protocol BridgekitDemoReverse: AnyObject {
     func greetFromJs(_ params: GreetFromJsParams) async throws -> String
     func onNativeEvent(_ params: OnNativeEventParams)
     func jsCounter() -> AsyncStream<Double>
-    var jsStatus: AsyncStream<String> { get }
+    var jsStatus: BridgeState<String> { get }
 }
 #else
 protocol BridgekitDemoReverse: AnyObject {
     func greetFromJs(_ params: GreetFromJsParams) async throws -> String
     func onNativeEvent(_ params: OnNativeEventParams)
     func jsCounter() -> AsyncStream<Double>
-    var jsStatus: AsyncStream<String> { get }
+    var jsStatus: BridgeState<String> { get }
 }
 #endif
 
@@ -236,19 +236,9 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] {
-        let (bkJsStatusStream, bkJsStatusCont) = AsyncStream<Any?>.makeStream()
-        let bkJsStatusPump = Task {
-            for await v in self.impl.jsStatus {
-                bridgeKitYieldSending(bkJsStatusCont, v)
-            }
-            bkJsStatusCont.finish()
-        }
-        bkJsStatusCont.onTermination = { _ in bkJsStatusPump.cancel() }
-        return [
-            "jsStatus": bkJsStatusStream
-        ]
-    }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "jsStatus": BridgeStateSource(impl.jsStatus) { v in v }
+    ] }
 }
 #else
 private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
@@ -287,8 +277,8 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [
-        "jsStatus": AsyncStream<Any?> { cont in Task { for await v in self.impl.jsStatus { cont.yield(v) }; cont.finish() } }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "jsStatus": BridgeStateSource(impl.jsStatus) { v in v }
     ] }
 }
 #endif

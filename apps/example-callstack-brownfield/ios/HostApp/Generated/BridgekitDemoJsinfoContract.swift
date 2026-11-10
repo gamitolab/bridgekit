@@ -189,7 +189,7 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [:] }
+    func stateSources() -> [String: BridgeStateSource] { return [:] }
 }
 #else
 private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
@@ -225,7 +225,7 @@ private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [:] }
+    func stateSources() -> [String: BridgeStateSource] { return [:] }
 }
 #endif
 

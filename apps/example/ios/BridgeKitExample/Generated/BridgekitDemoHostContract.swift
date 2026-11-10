@@ -40,7 +40,7 @@ nonisolated protocol BridgekitDemoHost: AnyObject {
     func say(_ params: SayParams)
     func ticker() -> AsyncStream<Double>
     func echoes() -> AsyncStream<String>
-    var counter: AsyncStream<Double> { get }
+    var counter: BridgeState<Double> { get }
 }
 #else
 protocol BridgekitDemoHost: AnyObject {
@@ -49,7 +49,7 @@ protocol BridgekitDemoHost: AnyObject {
     func say(_ params: SayParams)
     func ticker() -> AsyncStream<Double>
     func echoes() -> AsyncStream<String>
-    var counter: AsyncStream<Double> { get }
+    var counter: BridgeState<Double> { get }
 }
 #endif
 
@@ -272,19 +272,9 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] {
-        let (bkCounterStream, bkCounterCont) = AsyncStream<Any?>.makeStream()
-        let bkCounterPump = Task {
-            for await v in self.impl.counter {
-                bridgeKitYieldSending(bkCounterCont, v)
-            }
-            bkCounterCont.finish()
-        }
-        bkCounterCont.onTermination = { _ in bkCounterPump.cancel() }
-        return [
-            "counter": bkCounterStream
-        ]
-    }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "counter": BridgeStateSource(impl.counter) { v in v }
+    ] }
 }
 #else
 private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
@@ -328,8 +318,8 @@ private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [
-        "counter": AsyncStream<Any?> { cont in Task { for await v in self.impl.counter { cont.yield(v) }; cont.finish() } }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "counter": BridgeStateSource(impl.counter) { v in v }
     ] }
 }
 #endif
