@@ -14,8 +14,12 @@
 #   before the resolver runs, and `store_pod`s the public spec from ios/.
 #   The app Podfile does not change.
 #
-# BRIDGEKIT_HOST_PROVIDES_RUNTIME=1: the host links public BridgeKit itself
-# (Swift package / xcframework). Do not inject a second copy into the RN target.
+# Host-provides-runtime mode (BRIDGEKIT_HOST_PROVIDES_RUNTIME=1, or
+# "bridgekit.hostProvidesRuntime": "true" in Podfile.properties.json; see
+# bridgekit_runtime_mode.rb): the host links public BridgeKit itself (Swift
+# package / xcframework). Do not inject a second copy into the RN target.
+
+require_relative 'bridgekit_runtime_mode'
 
 return if defined?(BridgeKitCocoaPodsInject)
 
@@ -31,7 +35,7 @@ module Pod
       alias_method :__bridgekit_resolve_dependencies, :resolve_dependencies unless method_defined?(:__bridgekit_resolve_dependencies)
 
       def resolve_dependencies(locked_dependencies)
-        unless ENV['BRIDGEKIT_HOST_PROVIDES_RUNTIME'] == '1'
+        unless BridgeKitRuntimeMode.host_provides_runtime?
           podfile.target_definition_list.each do |td|
             next if td.abstract?
 

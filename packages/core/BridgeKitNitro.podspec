@@ -1,4 +1,5 @@
 require "json"
+require_relative "scripts/bridgekit_runtime_mode"
 require_relative "scripts/cocoapods_inject_public_runtime"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
@@ -24,7 +25,8 @@ Pod::Spec.new do |s|
   # Build the exclude list as an Array. Assigning with shovel on the spec
   # attribute does not append — CocoaPods does not expose a Ruby Array there.
   excluded = ["ios/__tests__/**/*"]
-  if ENV["BRIDGEKIT_HOST_PROVIDES_RUNTIME"] == "1"
+  # Env var or Podfile.properties.json (written by the Expo config plugin).
+  if BridgeKitRuntimeMode.host_provides_runtime?
     # Host compiles the strong BKTransport.m. Weak stubs in the same image as
     # Nitro (Callstack fuses pods into the packaged framework) swallow provide().
     excluded << "ios/nitro/BKTransportWeakStubs.m"
@@ -58,4 +60,22 @@ Pod::Spec.new do |s|
   s.dependency "React-jsi"
   s.dependency "React-callinvoker"
   install_modules_dependencies(s)
+
+  # XCTest for the Nitro layer (AnyMapCodec needs NitroModules, so it cannot run
+  # under `swift test`). Opt-in from a Podfile with :testspecs => ["NitroTests"];
+  # scripts/ios-nitro-tests.sh does that in apps/example and runs it. Needs
+  # use_frameworks!: as a static library, CocoaPods appends the generated
+  # BridgeKitNitro-Swift.h to the module map, and under C++ interop that header
+  # references margelo::nitro types it does not include, so `import BridgeKitNitro`
+  # from Swift fails.
+  s.test_spec "NitroTests" do |t|
+    t.source_files = "ios/__tests__/AnyMapCodecTests.swift"
+    t.requires_app_host = false
+    # Importing NitroModules needs C++ interop, like the pod itself.
+    t.pod_target_xcconfig = {
+      "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
+      "CLANG_CXX_LIBRARY" => "libc++",
+      "SWIFT_OBJC_INTEROP_MODE" => "objcxx"
+    }
+  end
 end
