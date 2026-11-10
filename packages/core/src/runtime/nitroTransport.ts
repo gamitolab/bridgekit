@@ -19,6 +19,7 @@ import type { BridgeHost } from '../specs/BridgeHost.nitro';
 import type { BridgeState } from '../specs/BridgeState.nitro';
 import type { BridgeStreams } from '../specs/BridgeStreams.nitro';
 import { diagnostics } from './diagnostics';
+import { toEnvelopeNumber } from './envelopeNumbers';
 import type { BridgeTransport, ConnectResult, JsDispatcher, StateSnapshotEntry } from './transport';
 
 // ---- AnyMap helpers ---------------------------------------------------------
@@ -96,11 +97,12 @@ function mapToEnvelope(map: Record<string, unknown>): CallEnvelope {
     scope: map.scope as CallEnvelope['scope'],
     payload: map.payload,
     correlationId: (map.correlationId as string | undefined) ?? '',
-    epoch: (map.epoch as number | undefined) ?? 0,
+    // Native counters are 64-bit (Long / Int64) and may arrive as bigint.
+    epoch: toEnvelopeNumber(map.epoch) ?? 0,
     contractHash: map.contractHash as string | undefined,
     latestOnly: map.latestOnly as boolean | undefined,
     sticky: map.sticky as boolean | undefined,
-    seq: map.seq as number | undefined,
+    seq: toEnvelopeNumber(map.seq),
   };
 }
 
@@ -183,11 +185,11 @@ export class NitroBridgeTransport implements BridgeTransport {
       },
     ) as unknown as Record<string, unknown>;
 
-    // Parse { epoch: number, snapshot: AnyMap[], nativeProvided: AnyMap[] }.
+    // Parse { epoch: number | bigint, snapshot: AnyMap[], nativeProvided: AnyMap[] }.
+    // Native holds epoch as a 64-bit integer, which Nitro may surface as bigint.
     // Native uses epoch 0 as the pre-connection sentinel; preserve that sentinel
     // when old or malformed native payloads omit epoch instead of masking to 1.
-    const rawEpoch = result.epoch;
-    const epoch = typeof rawEpoch === 'number' && Number.isFinite(rawEpoch) ? rawEpoch : 0;
+    const epoch = toEnvelopeNumber(result.epoch) ?? 0;
     this._epoch = epoch;
 
     const rawSnapshot = (result.snapshot as unknown[] | undefined) ?? [];
