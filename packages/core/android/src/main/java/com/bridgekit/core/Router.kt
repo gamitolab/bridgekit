@@ -215,6 +215,10 @@ internal class Router(
 
             snapshot = buildNativeStateSnapshotLocked()
             nativeProvided = buildNativeProvidedLocked()
+
+            // Enqueued (never run) under the lock so concurrent connects reach the serial lane
+            // in epoch order. Snapshot taken now: a later listener is not called for this epoch.
+            notifyJsConnectionListeners(newEpoch, connectionListeners.toList())
         }
 
         diagnostics.trace("connectDispatcher", "engine", epoch = newEpoch)
@@ -554,6 +558,50 @@ internal class Router(
     }
 
     internal fun getJsCallbacks(): JsDispatcherCallbacks? = jsCallbacks
+
+    // ---- JS connection listeners ----------------------------------------------
+
+    /** One registration; [closed] is read at delivery time so a close wins over a queued delivery. */
+    private class ConnectionListener(val listener: (Long) -> Unit) {
+        @Volatile var closed = false
+    }
+
+    private val connectionListeners = java.util.concurrent.CopyOnWriteArrayList<ConnectionListener>()
+
+    /**
+     * Serial lane for listener delivery: connections are delivered in epoch order, off the
+     * connecting (JS) thread and outside [lock], so a slow or re-entrant listener can neither
+     * stall the JS bundle start nor deadlock the engine.
+     */
+    private val connectionListenerScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+
+    internal fun addJsConnectionListener(listener: (Long) -> Unit): java.io.Closeable {
+        val registration = ConnectionListener(listener)
+        connectionListeners.add(registration)
+        return java.io.Closeable {
+            registration.closed = true
+            connectionListeners.remove(registration)
+        }
+    }
+
+    private fun notifyJsConnectionListeners(newEpoch: Long, listeners: List<ConnectionListener>) {
+        if (listeners.isEmpty()) return
+        connectionListenerScope.launch {
+            for (registration in listeners) {
+                if (registration.closed) continue
+                try {
+                    registration.listener(newEpoch)
+                } catch (e: Throwable) {
+                    // Throwable: a host Error must not kill the lane for the other listeners.
+                    diagnostics.trace(
+                        "jsConnectionListenerFailed", "engine",
+                        code = e.javaClass.simpleName, epoch = newEpoch,
+                    )
+                }
+            }
+        }
+    }
 
     // ---- JS→native stream channels (for consume-side flow) ---------------------
 
