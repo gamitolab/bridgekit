@@ -176,9 +176,10 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
         case "clockTicks":
+            nonisolated(unsafe) let src = self.impl.clockTicks()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.clockTicks() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -189,7 +190,7 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [:] }
+    func stateSources() -> [String: BridgeStateSource] { return [:] }
 }
 #else
 private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
@@ -225,7 +226,7 @@ private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [:] }
+    func stateSources() -> [String: BridgeStateSource] { return [:] }
 }
 #endif
 

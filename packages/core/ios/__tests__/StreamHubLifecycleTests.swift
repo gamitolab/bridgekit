@@ -51,7 +51,6 @@ final class StreamHubLifecycleTests: XCTestCase {
         var stateInitials: [String: Any?] { [:] }
         func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { nil }
         func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { nil }
-        func stateStreams() -> [String: AsyncStream<Any?>] { [:] }
 
         struct ProviderFailure: LocalizedError {
             var errorDescription: String? { "provider exploded" }

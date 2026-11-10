@@ -20,6 +20,7 @@ public protocol BridgeKitApi: AnyObject {
     func provide<P, C>(
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope,
+        dispatch: BridgeDispatch,
         factory: () -> P
     ) -> Binding
 
@@ -32,6 +33,20 @@ public protocol BridgeKitApi: AnyObject {
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope
     ) -> Bool
+
+    func addJsConnectionListener(_ listener: @escaping (_ epoch: Int64) -> Void) -> Binding
+}
+
+public extension BridgeKitApi {
+    /// `provide` without `dispatch` (`.engine`), so calls written before the
+    /// dispatch option keep compiling through `any BridgeKitApi`.
+    func provide<P, C>(
+        _ definition: BridgeContractDefinition<P, C>,
+        scope: Scope,
+        factory: () -> P
+    ) -> Binding {
+        provide(definition, scope: scope, dispatch: .engine, factory: factory)
+    }
 }
 
 // MARK: - BridgeKitRuntime
@@ -74,16 +89,25 @@ public final class BridgeKitRuntime: BridgeKitApi {
     /// Returns a Binding handle; call binding.close() to de-register.
     /// If a binding already exists for (contract, scope), it is closed with
     /// .replacing and replaced.
+    ///
+    /// `dispatch` chooses where the provider's members run: `.engine` (default,
+    /// unchanged behaviour) or `.main`. With `.main`, fire methods and stream
+    /// factories run on the main thread; async methods are started from the main
+    /// actor, and their body stays on main only if the method or provider type is
+    /// `@MainActor` (or its module defaults to `nonisolated(nonsending)`). Kotlin
+    /// keeps suspend bodies on Main; Swift cannot (SE-0338), a language limit.
+    /// `Sync` members and state are never hopped. See `BridgeDispatch`.
     public func provide<P, C>(
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope = .global,
+        dispatch: BridgeDispatch = .engine,
         factory: () -> P
     ) -> Binding {
         let impl = factory()
         let adapter = definition.inbound(impl)
 
         let anyDef = definition as AnyBridgeContractDefinition
-        let entry = BindingEntry(definition: anyDef, scope: scope, adapter: adapter)
+        let entry = BindingEntry(definition: anyDef, scope: scope, adapter: adapter, dispatch: dispatch)
         router.registerBinding(entry)
 
         let handle = BindingHandle(entry: entry, router: router)
@@ -127,6 +151,31 @@ public final class BridgeKitRuntime: BridgeKitApi {
         await router.awaitProvided(contractId: definition.id, scope: scope, timeoutMs: timeoutMs)
     }
 
+    // MARK: - JS connection listener
+
+    /// Call `listener` once per JS dispatcher connection — the first one and every
+    /// reload — with the new epoch. Use it to re-push native state or reset
+    /// host-side caches after a JS reload.
+    ///
+    /// - Called after `connectDispatcher` has finished its own work (the new epoch
+    ///   is current, state snapshot taken) and outside the engine lock.
+    /// - Runs on a private serial background queue, not the JS thread and not the
+    ///   main thread; hop yourself if you need one. Listeners are called in epoch
+    ///   order; a listener that blocks delays the listeners after it, never the
+    ///   connection itself.
+    /// - Asynchronous: the listener may run before or after JS has received the
+    ///   connection result, so do not assume JS-side state is ready inside it.
+    /// - Not retroactive: a listener added after a connection is not called for it.
+    /// - `close()` on the returned `Binding` removes the listener; it is not called
+    ///   again, even for a connection already in flight.
+    ///
+    /// The returned `Binding` reports `contractId` "bridgekit.js-connection" and
+    /// `.global` scope; it is not a contract binding.
+    public func addJsConnectionListener(_ listener: @escaping (_ epoch: Int64) -> Void) -> Binding {
+        let id = router.addConnectionListener(listener)
+        return ConnectionListenerHandle(id: id, router: router)
+    }
+
     // MARK: - dump
 
     public func dump() -> String { router.dump() }
@@ -151,6 +200,26 @@ private final class BindingHandle: Binding {
         guard entry.isLive else { return }
         entry.close(reason: reason)
         router.removeBinding(entry)
+    }
+}
+
+// MARK: - ConnectionListenerHandle
+
+private final class ConnectionListenerHandle: Binding {
+    private let id: Int
+    private weak var router: Router?
+
+    init(id: Int, router: Router) {
+        self.id = id
+        self.router = router
+    }
+
+    var contractId: String { "bridgekit.js-connection" }
+    var scope: Scope { .global }
+    var isLive: Bool { router?.hasConnectionListener(id) ?? false }
+
+    func close(reason: CloseReason) {
+        router?.removeConnectionListener(id)
     }
 }
 

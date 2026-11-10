@@ -61,8 +61,13 @@ public protocol InboundContractAdapter: AnyObject {
     /// Return an AsyncThrowingStream for the given stream member.
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
 
-    /// All provider state streams keyed by state member name.
-    func stateStreams() -> [String: AsyncStream<Any?>]
+    /// Provider `BridgeState` members keyed by state member name. Each source is
+    /// attached when the binding is registered and publishes synchronously.
+    func stateSources() -> [String: BridgeStateSource]
+}
+
+public extension InboundContractAdapter {
+    func stateSources() -> [String: BridgeStateSource] { [:] }
 }
 
 // MARK: - BindingEntry
@@ -74,6 +79,8 @@ internal final class BindingEntry {
     let scope: Scope
     let adapter: InboundContractAdapter
     let contractId: String
+    /// Where the provider's async/fire members and stream factories are invoked.
+    let dispatch: BridgeDispatch
 
     // Guarded by the engine NSRecursiveLock (all reads/writes happen inside Router paths).
     private var _isLive: Bool = true
@@ -89,18 +96,21 @@ internal final class BindingEntry {
     // Stream job registry — guarded by engine lock.
     private var streamJobs: [String: StreamJob] = [:]
 
-    // State stream observation tasks (collect provider → stateStore).
-    private var stateObservationTasks: [Task<Void, Never>] = []
+    // BridgeState sinks attached for this binding. Cancelling a token never takes
+    // the state's lock, so it is safe under the engine lock.
+    private var stateSinkTokens: [BridgeStateSinkToken] = []
 
     internal init(
         definition: AnyBridgeContractDefinition,
         scope: Scope,
-        adapter: InboundContractAdapter
+        adapter: InboundContractAdapter,
+        dispatch: BridgeDispatch = .engine
     ) {
         self.definition = definition
         self.scope = scope
         self.adapter = adapter
         self.contractId = definition.id
+        self.dispatch = dispatch
     }
 
     // MARK: - Lifecycle
@@ -132,14 +142,21 @@ internal final class BindingEntry {
         return jobs
     }
 
-    // MARK: - State observation tasks
-
-    internal func addStateObservation(_ task: Task<Void, Never>) {
-        stateObservationTasks.append(task)
-    }
+    // MARK: - State sinks
 
     internal func cancelStateObservations() {
-        for task in stateObservationTasks { task.cancel() }
-        stateObservationTasks.removeAll()
+        for token in stateSinkTokens { token.cancel() }
+        stateSinkTokens.removeAll()
+    }
+
+    /// Keep a sink token. Returns false (and cancels it) if the binding already
+    /// closed. Called under the engine lock.
+    internal func addStateSinkToken(_ token: BridgeStateSinkToken) -> Bool {
+        guard _isLive else {
+            token.cancel()
+            return false
+        }
+        stateSinkTokens.append(token)
+        return true
     }
 }

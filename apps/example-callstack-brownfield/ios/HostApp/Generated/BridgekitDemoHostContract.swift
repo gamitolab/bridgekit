@@ -40,7 +40,7 @@ nonisolated protocol BridgekitDemoHost: AnyObject {
     func say(_ params: SayParams)
     func ticker() -> AsyncStream<Double>
     func echoes() -> AsyncStream<String>
-    var counter: AsyncStream<Double> { get }
+    var counter: BridgeState<Double> { get }
 }
 #else
 protocol BridgekitDemoHost: AnyObject {
@@ -49,7 +49,7 @@ protocol BridgekitDemoHost: AnyObject {
     func say(_ params: SayParams)
     func ticker() -> AsyncStream<Double>
     func echoes() -> AsyncStream<String>
-    var counter: AsyncStream<Double> { get }
+    var counter: BridgeState<Double> { get }
 }
 #endif
 
@@ -234,7 +234,7 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
             return try await impl.increment()
         case "say":
             let decoded = try BridgekitDemoHostCodecs.decodeSayParams(payload ?? [:])
-            impl.say(decoded)
+            try await bridgeKitDispatch { self.impl.say(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }
@@ -249,9 +249,10 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
         case "ticker":
+            nonisolated(unsafe) let src = self.impl.ticker()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.ticker() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -259,9 +260,10 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
             continuation.onTermination = { _ in pump.cancel() }
             return stream
         case "echoes":
+            nonisolated(unsafe) let src = self.impl.echoes()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.echoes() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -272,19 +274,9 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] {
-        let (bkCounterStream, bkCounterCont) = AsyncStream<Any?>.makeStream()
-        let bkCounterPump = Task {
-            for await v in self.impl.counter {
-                bridgeKitYieldSending(bkCounterCont, v)
-            }
-            bkCounterCont.finish()
-        }
-        bkCounterCont.onTermination = { _ in bkCounterPump.cancel() }
-        return [
-            "counter": bkCounterStream
-        ]
-    }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "counter": BridgeStateSource(impl.counter) { v in v }
+    ] }
 }
 #else
 private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
@@ -304,7 +296,7 @@ private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
             return try await impl.increment()
         case "say":
             let decoded = try BridgekitDemoHostCodecs.decodeSayParams(payload ?? [:])
-            impl.say(decoded)
+            try await bridgeKitDispatch { self.impl.say(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }
@@ -328,8 +320,8 @@ private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [
-        "counter": AsyncStream<Any?> { cont in Task { for await v in self.impl.counter { cont.yield(v) }; cont.finish() } }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "counter": BridgeStateSource(impl.counter) { v in v }
     ] }
 }
 #endif

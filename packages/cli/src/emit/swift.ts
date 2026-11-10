@@ -190,8 +190,7 @@ export function assembleSwiftContractFile(parts: {
   outboundImpls: string[];
   outboundImplsSwift6: string[];
   stateInitials: string[];
-  stateFlowEntries: string[];
-  stateStreamsSwift6: string[];
+  stateSourceEntries: string[];
   needsFoundationImport: boolean;
   needsBridgeKitDecodeError: boolean;
   moduleName: string;
@@ -214,8 +213,7 @@ export function assembleSwiftContractFile(parts: {
     outboundImpls,
     outboundImplsSwift6,
     stateInitials,
-    stateFlowEntries,
-    stateStreamsSwift6,
+    stateSourceEntries,
     needsFoundationImport,
     needsBridgeKitDecodeError,
     moduleName,
@@ -398,15 +396,13 @@ export function assembleSwiftContractFile(parts: {
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');
-    if (stateFlowEntries.length === 0) {
-      inner.push(`    func stateStreams() -> [String: AsyncStream<Any?>] { return [:] }`);
-    } else if (swift6) {
-      for (const l of stateStreamsSwift6) inner.push(l);
+    if (stateSourceEntries.length === 0) {
+      inner.push(`    func stateSources() -> [String: BridgeStateSource] { return [:] }`);
     } else {
-      inner.push(`    func stateStreams() -> [String: AsyncStream<Any?>] { return [`);
-      for (let i = 0; i < stateFlowEntries.length; i++) {
-        const comma = i < stateFlowEntries.length - 1 ? ',' : '';
-        inner.push(`        ${stateFlowEntries[i]}${comma}`);
+      inner.push(`    func stateSources() -> [String: BridgeStateSource] { return [`);
+      for (let i = 0; i < stateSourceEntries.length; i++) {
+        const comma = i < stateSourceEntries.length - 1 ? ',' : '';
+        inner.push(`        ${stateSourceEntries[i]}${comma}`);
       }
       inner.push(`    ] }`);
     }
@@ -476,9 +472,7 @@ export function emitSwiftContract(
   const memberHashPairs: string[] = [];
   const encodeDecodeFns: string[] = [];
   const stateInitials: string[] = [];
-  const stateFlowEntries: string[] = [];
-  const stateStreamsSwift6Setup: string[] = [];
-  const stateStreamsSwift6Returns: string[] = [];
+  const stateSourceEntries: string[] = [];
 
   const registeredCodecs = new Set<string>();
   const registerCodecFn = (fn: string): void => {
@@ -525,19 +519,24 @@ export function emitSwiftContract(
       providerMethods.push(`    func ${swiftName}(${paramSig})`);
       clientMethods.push(`    func ${swiftName}(${paramSig})`);
 
-      // inbound
+      // inbound: fire calls go through bridgeKitDispatch, which runs them on the
+      // main thread for `provide(..., dispatch: .main)` and inline otherwise.
       if (paramsType) {
         inboundImpls.push(
           [
             `case ${swiftStringLiteral(memberName)}:`,
             `    let decoded = try ${className}Codecs.decode${paramsType}(payload ?? [:])`,
-            `    impl.${swiftName}(decoded)`,
+            `    try await bridgeKitDispatch { self.impl.${swiftName}(decoded) }`,
             `    return nil`,
           ].join('\n'),
         );
       } else {
         inboundImpls.push(
-          `case ${swiftStringLiteral(memberName)}: impl.${swiftName}(); return nil`,
+          [
+            `case ${swiftStringLiteral(memberName)}:`,
+            `    try await bridgeKitDispatch { self.impl.${swiftName}() }`,
+            `    return nil`,
+          ].join('\n'),
         );
       }
 
@@ -741,10 +740,13 @@ export function emitSwiftContract(
     if (streamParamsType) {
       swift6StreamCase.push(`    let decoded = ${decodeParamsExpr}`);
     }
+    // The factory is called synchronously inside openStream (not inside the
+    // pump Task) so a `.main` binding runs it on the main thread.
     swift6StreamCase.push(
+      `    nonisolated(unsafe) let src = ${swift6CallExpr}`,
       `    let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()`,
       `    let pump = Task {`,
-      `        for await item in ${swift6CallExpr} {`,
+      `        for await item in src {`,
       `            bridgeKitYieldThrowingSending(continuation, ${encodeItem})`,
       `        }`,
       `        continuation.finish()`,
@@ -770,31 +772,21 @@ export function emitSwiftContract(
       `${swiftStringLiteral(memberName)}: ${swiftLiteralForSchema(desc.initial, desc.value, `state.${memberName}.initial`)},`,
     );
 
-    providerMethods.push(`    var ${swiftName}: AsyncStream<${valueResult.typeName}> { get }`);
+    providerMethods.push(`    var ${swiftName}: BridgeState<${valueResult.typeName}> { get }`);
     clientMethods.push(
       `    var ${swiftName}: AsyncStream<BridgeValue<${valueResult.typeName}>> { get }`,
     );
 
-    // stateFlowEntries are emitted inside the INBOUND adapter (no `caller`).
-    // Bridge the provider's AsyncStream<T> to AsyncStream<Any?> via a wrapping stream.
+    // stateSourceEntries are emitted inside the INBOUND adapter (no `caller`).
+    // The engine attaches each source when the binding is registered: it reads
+    // the value the host holds at provide() and then receives every assignment
+    // synchronously, inside the setter, already wire-encoded. No Task, no stream.
     const encodeStateValue = schemaNeedsCodec(desc.value)
       ? walker.encodeExpr('v', desc.value, memberCtx)
       : 'v';
-    stateFlowEntries.push(
-      `${swiftStringLiteral(memberName)}: AsyncStream<Any?> { cont in Task { for await v in self.impl.${swiftName} { cont.yield(${encodeStateValue}) }; cont.finish() } }`,
+    stateSourceEntries.push(
+      `${swiftStringLiteral(memberName)}: BridgeStateSource(impl.${swiftName}) { v in ${encodeStateValue} }`,
     );
-    const stem = swiftPumpStem(memberName);
-    stateStreamsSwift6Setup.push(
-      `let (${stem}Stream, ${stem}Cont) = AsyncStream<Any?>.makeStream()`,
-      `let ${stem}Pump = Task {`,
-      `    for await v in self.impl.${swiftName} {`,
-      `        bridgeKitYieldSending(${stem}Cont, ${encodeStateValue})`,
-      `    }`,
-      `    ${stem}Cont.finish()`,
-      `}`,
-      `${stem}Cont.onTermination = { _ in ${stem}Pump.cancel() }`,
-    );
-    stateStreamsSwift6Returns.push(`${swiftStringLiteral(memberName)}: ${stem}Stream`);
 
     // caller.state() yields AsyncStream<BridgeValue<Any?>>. AsyncStream is an
     // invariant generic struct, so `as! AsyncStream<BridgeValue<T>>` traps at
@@ -845,21 +837,6 @@ export function emitSwiftContract(
     );
   }
 
-  const stateStreamsSwift6: string[] = [];
-  if (stateFlowEntries.length > 0) {
-    stateStreamsSwift6.push(`    func stateStreams() -> [String: AsyncStream<Any?>] {`);
-    for (const l of stateStreamsSwift6Setup) {
-      stateStreamsSwift6.push(`        ${l}`);
-    }
-    stateStreamsSwift6.push(`        return [`);
-    for (let i = 0; i < stateStreamsSwift6Returns.length; i++) {
-      const comma = i < stateStreamsSwift6Returns.length - 1 ? ',' : '';
-      stateStreamsSwift6.push(`            ${stateStreamsSwift6Returns[i]}${comma}`);
-    }
-    stateStreamsSwift6.push(`        ]`);
-    stateStreamsSwift6.push(`    }`);
-  }
-
   const needsFoundationImport =
     Object.values(descriptor.methods).some((m) => {
       const d = m as MethodDescRaw;
@@ -898,8 +875,7 @@ export function emitSwiftContract(
     outboundImpls,
     outboundImplsSwift6,
     stateInitials,
-    stateFlowEntries,
-    stateStreamsSwift6,
+    stateSourceEntries,
     needsFoundationImport,
     needsBridgeKitDecodeError,
     moduleName,

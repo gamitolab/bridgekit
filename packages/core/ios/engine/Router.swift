@@ -120,6 +120,22 @@ internal final class Router {
 
     private let parkBuffer: ParkBuffer
 
+    /// Test-only: called on the main actor right before a `.main` binding's
+    /// `adapter.invoke`, to prove where async methods are started.
+    @MainActor internal static var mainActorEntryHookForTesting: (() -> Void)?
+
+    // MARK: JS connection listeners
+
+    // Own lock, never the engine lock: listeners are added and removed from any
+    // thread, and delivery must not depend on the engine being free.
+    private let connectionListenerLock = NSLock()
+    private var connectionListeners: [Int: (Int64) -> Void] = [:]
+    private var nextConnectionListenerId = 0
+
+    /// Serial queue every connection listener runs on, in epoch order. A slow or
+    /// blocking listener delays later listeners, never connectDispatcher.
+    internal let connectionListenerQueue = DispatchQueue(label: "bridgekit.js-connection-listeners")
+
     // MARK: - Init
 
     internal init(
@@ -286,11 +302,54 @@ internal final class Router {
         // Notify observers OUTSIDE lock.
         stateStore.notifyGoneSnapshots(goneSnapshots)
 
+        notifyConnectionListeners(epoch: newEpoch)
+
         return [
             "epoch": newEpoch,
             "snapshot": snapshot,
             "nativeProvided": nativeProvided
         ]
+    }
+
+    // MARK: JS connection listeners
+
+    /// Register a listener; returns its id for `removeConnectionListener`.
+    internal func addConnectionListener(_ listener: @escaping (Int64) -> Void) -> Int {
+        connectionListenerLock.lock(); defer { connectionListenerLock.unlock() }
+        let id = nextConnectionListenerId
+        nextConnectionListenerId += 1
+        connectionListeners[id] = listener
+        return id
+    }
+
+    internal func removeConnectionListener(_ id: Int) {
+        connectionListenerLock.lock()
+        connectionListeners.removeValue(forKey: id)
+        connectionListenerLock.unlock()
+    }
+
+    internal func hasConnectionListener(_ id: Int) -> Bool {
+        connectionListenerLock.lock(); defer { connectionListenerLock.unlock() }
+        return connectionListeners[id] != nil
+    }
+
+    /// Called at the end of connectDispatcher, outside the engine lock. The set of
+    /// listeners is taken now (not retroactive: one added later is not called for
+    /// this epoch); each is re-checked at delivery so a closed one is skipped.
+    private func notifyConnectionListeners(epoch: Int64) {
+        connectionListenerLock.lock()
+        let ids = connectionListeners.keys.sorted()
+        connectionListenerLock.unlock()
+        guard !ids.isEmpty else { return }
+        connectionListenerQueue.async { [weak self] in
+            for id in ids {
+                guard let self else { return }
+                self.connectionListenerLock.lock()
+                let listener = self.connectionListeners[id]
+                self.connectionListenerLock.unlock()
+                listener?(epoch)
+            }
+        }
     }
 
     // MARK: openStream
@@ -368,6 +427,7 @@ internal final class Router {
             scope: scope,
             paramsHash: pHash,
             openStream: { adapter.openStream(member: member, payload: payload) },
+            openOnMain: binding.dispatch == .main,
             latestOnly: latestOnly,
             sticky: sticky,
             onNext: onNext,
@@ -543,10 +603,30 @@ internal final class Router {
             replacedStreams = prev.takeStreamJobs()
         }
 
-        // Seed state store with initial values.
+        // Seed state store with the declared initial values. A BridgeState source
+        // overwrites its key just below with the value the host holds right now.
         for (stateKey, initial) in entry.adapter.stateInitials {
             stateStore.seedNativeState(contractId: entry.contractId, scope: entry.scope, stateKey: stateKey, initial: initial)
         }
+        lock.unlock()
+
+        // Attach BridgeState sources OUTSIDE the engine lock (lock order is
+        // state → engine). attach() delivers the current value synchronously and
+        // atomically with registration, so an assignment made before or during
+        // provide() is never lost, and every later assignment is written here,
+        // inside the setter, in order. Done before the readiness delta goes out,
+        // so JS never sees the binding with the declared initial instead.
+        for (stateKey, source) in entry.adapter.stateSources() {
+            let token = source.attach { [weak self, weak entry] value in
+                guard let self, let entry else { return }
+                self.publishNativeState(entry: entry, stateKey: stateKey, value: value)
+            }
+            lock.lock()
+            _ = entry.addStateSinkToken(token)
+            lock.unlock()
+        }
+
+        lock.lock()
         parkBuffer.unparkProvided(contractId: entry.contractId, providedScope: entry.scope)
         let callbacks = jsCallbacks
         let delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
@@ -554,30 +634,23 @@ internal final class Router {
 
         callbacks?.onStateWrite(delta)
         for job in replacedStreams { job.terminate() }
+    }
 
-        // Subscribe to each provider state stream. One Task per stream, stored in the
-        // binding so they cancel on binding.close(). Acquire the lock to write state and
-        // snapshot observers, then release BEFORE calling callbacks (avoids holding the
-        // engine lock across JS/Nitro callbacks).
-        for (stateKey, stateStream) in entry.adapter.stateStreams() {
-            let contractId = entry.contractId
-            let scope = entry.scope
-            let task = Task<Void, Never> {
-                for await value in stateStream {
-                    self.lock.lock()
-                    // Write state under lock.
-                    self.stateStore.setNativeValueUnderLock(contractId: contractId, scope: scope, stateKey: stateKey, value: value)
-                    let snapshot = self.stateStore.snapshotObserversInternal(contractId: contractId, stateKey: stateKey, scope: scope)
-                    self.lock.unlock()
-                    // Notify OUTSIDE lock.
-                    for cb in snapshot { cb(["v": value]) }
-                }
-            }
-            lock.lock()
-            entry.addStateObservation(task)
+    /// Write one BridgeState publish into the store and notify observers. Runs on
+    /// the assigning thread with the state's lock held (so publishes are totally
+    /// ordered); takes the engine lock only for the write and the snapshot.
+    /// A binding that closed or was replaced no longer writes.
+    private func publishNativeState(entry: BindingEntry, stateKey: String, value: Any?) {
+        lock.lock()
+        let key = bindingKey(contractId: entry.contractId, scope: entry.scope)
+        guard entry.isLive, bindings[key] === entry else {
             lock.unlock()
+            return
         }
-
+        stateStore.setNativeValueUnderLock(contractId: entry.contractId, scope: entry.scope, stateKey: stateKey, value: value)
+        let snapshot = stateStore.snapshotObserversInternal(contractId: entry.contractId, stateKey: stateKey, scope: entry.scope)
+        lock.unlock()
+        for cb in snapshot { cb(["v": value]) }
     }
 
     /// Resolve binding with instance→feature→global fallback. Called under lock.
@@ -702,8 +775,24 @@ internal final class Router {
         }
 
         do {
+            let adapter = b.adapter
+            let dispatch = b.dispatch
             let result = try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
-                try await b.adapter.invoke(member: member, payload: payload)
+                try await BridgeDispatchContext.$current.withValue(dispatch) {
+                    switch dispatch {
+                    case .engine:
+                        return try await adapter.invoke(member: member, payload: payload)
+                    case .main:
+                        // Entered from the main actor. This keeps async methods on
+                        // main only for hosts compiled with nonisolated(nonsending) by
+                        // default (or @MainActor witnesses); a plain nonisolated async
+                        // body leaves main (SE-0338). Fire calls hop via bridgeKitDispatch.
+                        return try await bridgeKitOnMainActor { @MainActor in
+                            Router.mainActorEntryHookForTesting?()
+                            return try await adapter.invoke(member: member, payload: payload)
+                        }
+                    }
+                }
             }
             return Self.okEnv(result)
         } catch let e as BridgeKitDecodeError {

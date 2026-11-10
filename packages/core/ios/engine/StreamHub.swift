@@ -123,6 +123,7 @@ internal final class StreamHub {
         scope: Scope,
         paramsHash: Int64,
         openStream: @escaping () -> AsyncThrowingStream<Any?, Error>,
+        openOnMain: Bool = false,
         latestOnly: Bool = false,
         sticky: Bool = false,
         onNext: @escaping ([String: Any?]) -> Void,
@@ -172,6 +173,7 @@ internal final class StreamHub {
                 await self.runUpstream(
                     entry,
                     openStream: openStream,
+                    openOnMain: openOnMain,
                     replay: replay,
                     contractId: contractId,
                     member: member,
@@ -233,13 +235,17 @@ internal final class StreamHub {
     private func runUpstream(
         _ entry: HubEntry,
         openStream: () -> AsyncThrowingStream<Any?, Error>,
+        openOnMain: Bool,
         replay: Bool,
         contractId: String,
         member: String,
         scope: Scope
     ) async {
         do {
-            let stream = openStream()
+            // `.main` bindings: the provider's stream factory runs on the main thread.
+            let stream = openOnMain
+                ? try await bridgeKitRunOnMain(openStream)
+                : openStream()
             for try await value in stream {
                 // Snapshot under the lock, fan out OUTSIDE it.
                 guard let snapshot = consumersForValue(value, of: entry, replay: replay) else {

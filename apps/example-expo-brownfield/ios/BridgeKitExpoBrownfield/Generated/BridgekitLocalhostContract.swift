@@ -28,13 +28,13 @@ struct GreetParams: Sendable {
 nonisolated protocol BridgekitLocalhost: AnyObject {
     func getMotto() throws -> String
     func greet(_ params: GreetParams) async throws -> String
-    var mood: AsyncStream<String> { get }
+    var mood: BridgeState<String> { get }
 }
 #else
 protocol BridgekitLocalhost: AnyObject {
     func getMotto() throws -> String
     func greet(_ params: GreetParams) async throws -> String
-    var mood: AsyncStream<String> { get }
+    var mood: BridgeState<String> { get }
 }
 #endif
 
@@ -169,19 +169,9 @@ nonisolated private final class BridgekitLocalhostInboundAdapter: InboundContrac
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] {
-        let (bkMoodStream, bkMoodCont) = AsyncStream<Any?>.makeStream()
-        let bkMoodPump = Task {
-            for await v in self.impl.mood {
-                bridgeKitYieldSending(bkMoodCont, v)
-            }
-            bkMoodCont.finish()
-        }
-        bkMoodCont.onTermination = { _ in bkMoodPump.cancel() }
-        return [
-            "mood": bkMoodStream
-        ]
-    }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "mood": BridgeStateSource(impl.mood) { v in v }
+    ] }
 }
 #else
 private class BridgekitLocalhostInboundAdapter: InboundContractAdapter {
@@ -215,8 +205,8 @@ private class BridgekitLocalhostInboundAdapter: InboundContractAdapter {
         }
     }
 
-    func stateStreams() -> [String: AsyncStream<Any?>] { return [
-        "mood": AsyncStream<Any?> { cont in Task { for await v in self.impl.mood { cont.yield(v) }; cont.finish() } }
+    func stateSources() -> [String: BridgeStateSource] { return [
+        "mood": BridgeStateSource(impl.mood) { v in v }
     ] }
 }
 #endif
