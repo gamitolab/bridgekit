@@ -141,10 +141,14 @@ internal class Router(
             okEnv(result)
         } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {
             errEnv("VALIDATION_FAILED", "Decode failed for '$member' on '$contractId': ${e.message}", contractId, member, scope)
-        } catch (e: IllegalArgumentException) {
-            errEnv("METHOD_NOT_FOUND", "No sync method '$member' in contract '$contractId': ${e.message}", contractId, member, scope)
-        } catch (e: Exception) {
-            errEnv("PROVIDER_ERROR", "Sync call failed: ${e.message}", contractId, member, scope)
+        } catch (e: Throwable) {
+            // Throwable, not Exception: an Error from the provider (e.g. TODO()) must not
+            // escape into the Nitro call.
+            if (isUnknownMember(e, UNKNOWN_SYNC_MEMBER_PREFIX, member)) {
+                errEnv("METHOD_NOT_FOUND", "No sync method '$member' in contract '$contractId': ${e.message}", contractId, member, scope)
+            } else {
+                errEnv("PROVIDER_ERROR", "Sync call failed: ${e.javaClass.simpleName}: ${e.message}", contractId, member, scope)
+            }
         }
     }
 
@@ -545,12 +549,26 @@ internal class Router(
             errEnv("TIMEOUT", "Call to '$member' on '$contractId' timed out after ${callTimeoutMs}ms", contractId, member, scope)
         } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {
             errEnv("VALIDATION_FAILED", "Decode failed for '$member' on '$contractId': ${e.message}", contractId, member, scope)
-        } catch (e: IllegalArgumentException) {
-            errEnv("METHOD_NOT_FOUND", "Unknown member '$member' on '$contractId': ${e.message}", contractId, member, scope)
-        } catch (e: Exception) {
-            errEnv("PROVIDER_ERROR", "${e.javaClass.simpleName}: ${e.message}", contractId, member, scope)
+        } catch (e: Throwable) {
+            // Throwable, not Exception: an Error from the provider (e.g. TODO() →
+            // NotImplementedError) used to escape, kill this coroutine and leave `complete`
+            // uncalled, so the JS promise hung until its own timeout.
+            if (isUnknownMember(e, UNKNOWN_MEMBER_PREFIX, member)) {
+                errEnv("METHOD_NOT_FOUND", "Unknown member '$member' on '$contractId': ${e.message}", contractId, member, scope)
+            } else {
+                errEnv("PROVIDER_ERROR", "${e.javaClass.simpleName}: ${e.message}", contractId, member, scope)
+            }
         }
     }
+
+    /**
+     * True only for the generated adapter's unknown-member signal: its `else ->` branch
+     * throws `IllegalArgumentException("Unknown member: $member")` (or
+     * `"Unknown sync member: $member"`). Any other IllegalArgumentException — a provider's
+     * `require()` included — is a provider failure, not a missing member.
+     */
+    private fun isUnknownMember(e: Throwable, prefix: String, member: String): Boolean =
+        e is IllegalArgumentException && e.message == "$prefix$member"
 
     private fun buildNativeStateSnapshot(): List<Map<String, Any?>> {
         synchronized(lock) {
@@ -676,6 +694,11 @@ internal class Router(
 
     internal companion object {
         const val STREAM_BUFFER_CAPACITY = 64
+
+        // Messages of the generated InboundContractAdapter's `else ->` branches
+        // (packages/cli/src/emit/assemble.ts). Generated API V1: frozen.
+        private const val UNKNOWN_MEMBER_PREFIX = "Unknown member: "
+        private const val UNKNOWN_SYNC_MEMBER_PREFIX = "Unknown sync member: "
 
         fun okEnv(value: Any?): Map<String, Any?> = mapOf("ok" to true, "value" to value)
 
