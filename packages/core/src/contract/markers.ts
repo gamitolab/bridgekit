@@ -14,6 +14,8 @@
 // construction.
 // ---------------------------------------------------------------------------
 
+import type { BridgeKitJs } from '../runtime/bridgekit';
+import type { MirrorStatus } from '../runtime/stateMirror';
 import type {
   FireDescriptor,
   FireWithParamsDescriptor,
@@ -157,7 +159,14 @@ export interface BridgeStreamSource<T> {
 
 // State handle (Zustand-ish slice)
 export interface StateHandle<V> {
+  /** Current mirrored value (the descriptor initial until a provider pushes one). */
   get(): V;
+  /** Current mirror status, read synchronously; same value `useBridgeState` exposes. */
+  status(): MirrorStatus;
+  /**
+   * Called with the current value whenever the value or the status changes
+   * (a status-only change still delivers the unchanged value).
+   */
   subscribe(cb: (v: V) => void): () => void;
 }
 
@@ -204,10 +213,22 @@ type MethodDescriptorLike = FireDescriptor | QueryDescriptor | QuerySyncDescript
 type StreamDescriptorLike = StreamDescriptor;
 type StateDescriptorLike = StateDescriptor;
 
-// ---- DerivedConsumer -------------------------------------------------------
-// Merges method fns + stream fns + state handles.
+// ---- Reserved consumer member names -----------------------------------------
+// The consumer object carries `state` (state handles) and `isProvided()` next to the
+// contract's methods and streams, so neither name may be a method or stream.
+// defineContract rejects them at runtime too (both overloads, and casts).
 
-export type DerivedConsumer<T extends MarkerContractInput> = (T['methods'] extends Record<
+export type ReservedConsumerMember = 'isProvided' | 'state';
+
+/** Type-level guard: a methods/streams record must not declare a reserved name. */
+export type NoReservedMembers = { [K in ReservedConsumerMember]?: never };
+
+// ---- ConsumerMembers / DerivedConsumer ---------------------------------------
+// ConsumerMembers: method fns + stream fns + state handles (the contract's own
+// members; also the TShape a provider implements and `bk.bridge()` returns).
+// DerivedConsumer: ConsumerMembers + the consumer-only `isProvided()`.
+
+export type ConsumerMembers<T extends MarkerContractInput> = (T['methods'] extends Record<
   string,
   MethodDescriptorLike
 >
@@ -226,6 +247,11 @@ export type DerivedConsumer<T extends MarkerContractInput> = (T['methods'] exten
       }
     : Record<never, never>);
 
+export type DerivedConsumer<T extends MarkerContractInput> = ConsumerMembers<T> & {
+  /** True when this contract has a provider now (native or JS) in the consumer's scope. */
+  isProvided(): boolean;
+};
+
 // ---- ScopeArg for .scoped() ------------------------------------------------
 
 export interface ScopeArg {
@@ -240,9 +266,14 @@ export interface ContractHook<T extends MarkerContractInput> {
   (): DerivedConsumer<T>;
   <U>(selector: (consumer: DerivedConsumer<T>) => U): U;
 
-  getState(): DerivedConsumer<T>;
+  /**
+   * Imperative (non-React) consumer. Uses `bridgekit` when given, otherwise the
+   * default instance; every method, stream, state handle and `isProvided()` on the
+   * returned object goes through that instance.
+   */
+  getState(bridgekit?: BridgeKitJs): DerivedConsumer<T>;
   scoped(scope: ScopeArg | import('./protocol').BridgeScope): ContractHook<T>;
-  useProvide(impl: Partial<DerivedConsumer<T>>): void;
+  useProvide(impl: Partial<ConsumerMembers<T>>): void;
 
   readonly id: string;
   readonly hash: string;

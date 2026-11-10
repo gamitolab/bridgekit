@@ -1,11 +1,12 @@
 // buildContractHook — creates the ContractHook wrapper for any BridgeContract.
 // Callable as a React hook (full snapshot) or hook(selector) for a slice.
-// Statics: getState(), scoped(), useProvide(), id, hash, descriptor, $descriptor, $contract.
+// Statics: getState(bridgekit?), scoped(), useProvide(), id, hash, descriptor, $descriptor, $contract.
 
 import type { BridgeKitJs } from '../runtime/bridgekit';
 import { getDefaultBridgeKit } from '../runtime/defaultInstance';
 import type { BridgeContract } from './contract';
 import type {
+  ConsumerMembers,
   ContractHook,
   DerivedConsumer,
   MarkerContractInput,
@@ -22,22 +23,57 @@ function createNullProtoRecord<T>(): Record<string, T> {
   return Object.create(null) as Record<string, T>;
 }
 
-function buildSnapshot<T extends MarkerContractInput>(
+// A state handle resolves its mirror on every read instead of binding one at build
+// time: bk.state() returns a LocalStateMirror while a JS provider is registered and the
+// transport mirror otherwise, so a handle taken before the provider registers must
+// still see it. subscribe() re-binds on readiness changes, the way the hooks re-resolve
+// on their readiness signal, and calls cb with the value after re-binding.
+function buildStateHandle(
+  bk: BridgeKitJs,
+  contract: BridgeContract<unknown>,
+  key: string,
+  scope: BridgeScope,
+): StateHandle<unknown> {
+  const resolve = () => bk.state(contract, key, scope);
+  return {
+    // readThrough(): cached snapshot while observed; one sync stateRead otherwise.
+    get: () => resolve().readThrough().value,
+    status: () => resolve().readThrough().status,
+    subscribe: (cb: (v: unknown) => void) => {
+      let mirror = resolve();
+      let unsubMirror = mirror.subscribe((mv) => cb(mv.value));
+      let active = true;
+      const unsubReadiness = bk.subscribeReadiness(contract, scope, () => {
+        if (!active) return;
+        const next = resolve();
+        if (next === mirror) return;
+        unsubMirror();
+        mirror = next;
+        unsubMirror = mirror.subscribe((mv) => cb(mv.value));
+        cb(mirror.get().value);
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        unsubReadiness();
+        unsubMirror();
+      };
+    },
+  };
+}
+
+function buildConsumer<T extends MarkerContractInput>(
   bk: BridgeKitJs,
   contract: BridgeContract<unknown>,
   scope: BridgeScope,
+  proxy: Record<string, unknown>,
 ): DerivedConsumer<T> {
-  const proxy = bk.bridge(contract, { scope }) as Record<string, unknown>;
   const desc = contract.descriptor;
 
   const stateHandles = createNullProtoRecord<StateHandle<unknown>>();
   for (const key of Object.keys(desc.state)) {
     if (!isSafeMemberKey(key)) continue;
-    const mirror = bk.state(contract, key, scope);
-    stateHandles[key] = {
-      get: () => mirror.get().value,
-      subscribe: (cb: (v: unknown) => void) => mirror.subscribe((mv) => cb(mv.value)),
-    };
+    stateHandles[key] = buildStateHandle(bk, contract, key, scope);
   }
 
   const snap = createNullProtoRecord<unknown>();
@@ -49,7 +85,9 @@ function buildSnapshot<T extends MarkerContractInput>(
     if (!isSafeMemberKey(key)) continue;
     snap[key] = proxy[key];
   }
+  // Reserved names: defineContract rejects methods/streams called `state` or `isProvided`.
   snap.state = stateHandles;
+  snap.isProvided = (): boolean => bk.isProvided(contract, { scope });
 
   return snap as unknown as DerivedConsumer<T>;
 }
@@ -135,35 +173,12 @@ export function buildContractHook<T extends MarkerContractInput>(
         return cache.snap;
       }
 
-      const desc = contract.descriptor;
-      const stateHandles = createNullProtoRecord<StateHandle<unknown>>();
-      for (const key of Object.keys(desc.state)) {
-        if (!isSafeMemberKey(key)) continue;
-        const mirror = mirrors[key];
-        if (!mirror) continue;
-        stateHandles[key] = {
-          get: () => mirror.get().value,
-          subscribe: (cb: (v: unknown) => void) => mirror.subscribe((mv) => cb(mv.value)),
-        };
-      }
-
-      const snap = createNullProtoRecord<unknown>();
-      for (const key of Object.keys(desc.methods)) {
-        if (!isSafeMemberKey(key)) continue;
-        snap[key] = proxy[key];
-      }
-      for (const key of Object.keys(desc.streams)) {
-        if (!isSafeMemberKey(key)) continue;
-        snap[key] = proxy[key];
-      }
-      snap.state = stateHandles;
-
-      const built = snap as unknown as DerivedConsumer<T>;
+      const built = buildConsumer<T>(bk, contract, scope, proxy);
       cache.snap = built;
       cache.deps = depsKey;
       cache.dirty = false;
       return built;
-    }, [proxy, mirrors]);
+    }, [bk, scope, proxy, mirrors]);
 
     const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     if (selector === undefined) return snap;
@@ -172,10 +187,11 @@ export function buildContractHook<T extends MarkerContractInput>(
 
   // ---- getState (imperative, non-React) ------------------------------------
   Object.defineProperty(hook, 'getState', {
-    value: (): DerivedConsumer<T> => {
-      const bk = getDefaultBridgeKit();
+    value: (bridgekit?: BridgeKitJs): DerivedConsumer<T> => {
+      const bk = bridgekit ?? getDefaultBridgeKit();
       const scope = _getScopeImperative();
-      return buildSnapshot<T>(bk, contract, scope);
+      const proxy = bk.bridge(contract, { scope }) as Record<string, unknown>;
+      return buildConsumer<T>(bk, contract, scope, proxy);
     },
     enumerable: false,
     writable: false,
@@ -203,7 +219,7 @@ export function buildContractHook<T extends MarkerContractInput>(
 
   // ---- useProvide ----------------------------------------------------------
   Object.defineProperty(hook, 'useProvide', {
-    value: (impl: Partial<DerivedConsumer<T>>): void => {
+    value: (impl: Partial<ConsumerMembers<T>>): void => {
       // Dynamic import keeps contract layer pure in non-React environments.
       // Pass scopeOverride only when .scoped() set it; otherwise let useProvideBridge
       // honour the ScopeContext scope.

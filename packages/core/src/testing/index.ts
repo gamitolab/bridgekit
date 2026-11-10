@@ -66,20 +66,17 @@ export function testProviders(): {
   wrapper: React.ComponentType<{ children: React.ReactNode }>;
   bridgekit: BridgeKitJs;
 } {
-  // Dynamic import to avoid pulling in React in non-React test environments
+  // Lazy requires keep React out of non-React test environments.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const React = require('react') as typeof import('react');
-  const { bridgekit, transport: _t } = createTestBridge();
+  const { bridgekit } = createTestBridge();
 
-  // Access the internal context (re-exported from react layer for testing)
-  // We create a minimal wrapper component here
+  const { BridgeKitProvider } = require('../react/hooks') as typeof import('../react/hooks');
+
+  // Provides this bridgekit to every hook below it (Contract(), useBridge,
+  // useBridgeState, useBridgeReady, useProvideBridge, BridgeScopeProvider).
   function BridgeKitTestProvider({ children }: { children: React.ReactNode }): React.ReactElement {
-    return React.createElement(
-      // Use default context value override — simplest path
-      React.Fragment,
-      null,
-      children,
-    );
+    return React.createElement(BridgeKitProvider, { bridgeKit: bridgekit, children });
   }
 
   return { wrapper: BridgeKitTestProvider, bridgekit };

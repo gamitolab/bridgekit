@@ -2,9 +2,18 @@
 
 import { validate } from './codec';
 import { stableHash } from './hash';
-import type { ContractHook, DerivedConsumer, MarkerContractInput } from './markers';
+import type {
+  ConsumerMembers,
+  ContractHook,
+  MarkerContractInput,
+  NoReservedMembers,
+  ReservedConsumerMember,
+} from './markers';
 import type { AnySchema, Infer, ObjectSchema } from './schema';
 import { t } from './schema';
+
+// Names the consumer object (Contract() / Contract.getState()) defines itself.
+const RESERVED_CONSUMER_MEMBERS: readonly ReservedConsumerMember[] = ['isProvided', 'state'];
 
 // ---- method descriptors ---------------------------------------------------
 
@@ -287,15 +296,23 @@ function validateContractId(id: string): void {
  * @throws (via t.union) if any union variant declares its discriminant key.
  */
 // Overload A: marker-style input → ContractHook (also BridgeContract-compatible).
-export function defineContract<const T extends MarkerContractInput>(
-  id: string,
-  shape: T,
-): ContractHook<T> & BridgeContract<DerivedConsumer<T>>;
+export function defineContract<
+  const T extends MarkerContractInput & {
+    methods?: NoReservedMembers;
+    streams?: NoReservedMembers;
+  },
+>(id: string, shape: T): ContractHook<T> & BridgeContract<ConsumerMembers<T>>;
 
 // Overload B: t.* style input → BridgeContract (also callable as ContractHook)
 export function defineContract<
-  TMethods extends Record<string, MethodDescriptor> = Record<never, MethodDescriptor>,
-  TStreams extends Record<string, StreamDescriptor> = Record<never, StreamDescriptor>,
+  TMethods extends Record<string, MethodDescriptor> & NoReservedMembers = Record<
+    never,
+    MethodDescriptor
+  >,
+  TStreams extends Record<string, StreamDescriptor> & NoReservedMembers = Record<
+    never,
+    StreamDescriptor
+  >,
   TState extends Record<string, StateDescriptor> = Record<never, StateDescriptor>,
 >(
   id: string,
@@ -320,6 +337,21 @@ export function defineContract(
   const methods = shape.methods ?? {};
   const streams = shape.streams ?? {};
   const state = shape.state ?? {};
+
+  for (const [section, members] of [
+    ['methods', methods],
+    ['streams', streams],
+  ] as const) {
+    for (const name of RESERVED_CONSUMER_MEMBERS) {
+      if (Object.hasOwn(members, name)) {
+        throw new Error(
+          `[bridgekit] defineContract("${id}"): ${section}.${name} uses a reserved name. ` +
+            `The contract consumer already exposes ${RESERVED_CONSUMER_MEMBERS.map((n) => `"${n}"`).join(' and ')}; ` +
+            'rename this member.',
+        );
+      }
+    }
+  }
 
   for (const [key, stateDescriptor] of Object.entries(state)) {
     const result = validate(stateDescriptor.value, stateDescriptor.initial);
