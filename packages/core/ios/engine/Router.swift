@@ -543,10 +543,30 @@ internal final class Router {
             replacedStreams = prev.takeStreamJobs()
         }
 
-        // Seed state store with initial values.
+        // Seed state store with the declared initial values. A BridgeState source
+        // overwrites its key just below with the value the host holds right now.
         for (stateKey, initial) in entry.adapter.stateInitials {
             stateStore.seedNativeState(contractId: entry.contractId, scope: entry.scope, stateKey: stateKey, initial: initial)
         }
+        lock.unlock()
+
+        // Attach BridgeState sources OUTSIDE the engine lock (lock order is
+        // state → engine). attach() delivers the current value synchronously and
+        // atomically with registration, so an assignment made before or during
+        // provide() is never lost, and every later assignment is written here,
+        // inside the setter, in order. Done before the readiness delta goes out,
+        // so JS never sees the binding with the declared initial instead.
+        for (stateKey, source) in entry.adapter.stateSources() {
+            let token = source.attach { [weak self, weak entry] value in
+                guard let self, let entry else { return }
+                self.publishNativeState(entry: entry, stateKey: stateKey, value: value)
+            }
+            lock.lock()
+            _ = entry.addStateSinkToken(token)
+            lock.unlock()
+        }
+
+        lock.lock()
         parkBuffer.unparkProvided(contractId: entry.contractId, providedScope: entry.scope)
         let callbacks = jsCallbacks
         let delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
@@ -578,6 +598,23 @@ internal final class Router {
             lock.unlock()
         }
 
+    }
+
+    /// Write one BridgeState publish into the store and notify observers. Runs on
+    /// the assigning thread with the state's lock held (so publishes are totally
+    /// ordered); takes the engine lock only for the write and the snapshot.
+    /// A binding that closed or was replaced no longer writes.
+    private func publishNativeState(entry: BindingEntry, stateKey: String, value: Any?) {
+        lock.lock()
+        let key = bindingKey(contractId: entry.contractId, scope: entry.scope)
+        guard entry.isLive, bindings[key] === entry else {
+            lock.unlock()
+            return
+        }
+        stateStore.setNativeValueUnderLock(contractId: entry.contractId, scope: entry.scope, stateKey: stateKey, value: value)
+        let snapshot = stateStore.snapshotObserversInternal(contractId: entry.contractId, stateKey: stateKey, scope: entry.scope)
+        lock.unlock()
+        for cb in snapshot { cb(["v": value]) }
     }
 
     /// Resolve binding with instance→feature→global fallback. Called under lock.

@@ -63,6 +63,15 @@ public protocol InboundContractAdapter: AnyObject {
 
     /// All provider state streams keyed by state member name.
     func stateStreams() -> [String: AsyncStream<Any?>]
+
+    /// Provider `BridgeState` members keyed by state member name. Each source is
+    /// attached when the binding is registered and publishes synchronously.
+    func stateSources() -> [String: BridgeStateSource]
+}
+
+public extension InboundContractAdapter {
+    func stateStreams() -> [String: AsyncStream<Any?>] { [:] }
+    func stateSources() -> [String: BridgeStateSource] { [:] }
 }
 
 // MARK: - BindingEntry
@@ -91,6 +100,10 @@ internal final class BindingEntry {
 
     // State stream observation tasks (collect provider → stateStore).
     private var stateObservationTasks: [Task<Void, Never>] = []
+
+    // BridgeState sinks attached for this binding. Cancelling a token never takes
+    // the state's lock, so it is safe under the engine lock.
+    private var stateSinkTokens: [BridgeStateSinkToken] = []
 
     internal init(
         definition: AnyBridgeContractDefinition,
@@ -141,5 +154,18 @@ internal final class BindingEntry {
     internal func cancelStateObservations() {
         for task in stateObservationTasks { task.cancel() }
         stateObservationTasks.removeAll()
+        for token in stateSinkTokens { token.cancel() }
+        stateSinkTokens.removeAll()
+    }
+
+    /// Keep a sink token. Returns false (and cancels it) if the binding already
+    /// closed. Called under the engine lock.
+    internal func addStateSinkToken(_ token: BridgeStateSinkToken) -> Bool {
+        guard _isLive else {
+            token.cancel()
+            return false
+        }
+        stateSinkTokens.append(token)
+        return true
     }
 }
