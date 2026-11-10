@@ -44,6 +44,13 @@ internal final class StreamHub {
         let paramsHash: Int64
     }
 
+    /// Keeps one consumer task suspended until its consumer is detached or receives
+    /// its terminal. Guarded by the engine lock.
+    private final class ConsumerLife {
+        var released = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+
     /// State for one upstream. All fields are guarded by the engine lock.
     private final class HubEntry {
         let key: HubKey
@@ -52,6 +59,7 @@ internal final class StreamHub {
         /// onNext receives the raw value (Any?); terminal delivery is separate.
         var consumers: [UUID: (Any?) -> Void] = [:]
         var onEndCallbacks: [UUID: ([String: Any?]) -> Void] = [:]
+        var lives: [UUID: ConsumerLife] = [:]
 
         var upstreamTask: Task<Void, Never>? = nil
 
@@ -126,6 +134,8 @@ internal final class StreamHub {
             }
         }
         entry.onEndCallbacks[consumerID] = onEnd
+        let life = ConsumerLife()
+        entry.lives[consumerID] = life
 
         // replay=1: deliver last known value to late subscriber.
         if (latestOnly || sticky) && entry.hasReplay {
@@ -151,13 +161,17 @@ internal final class StreamHub {
             }
         }
 
-        // Return a Task that represents this consumer's lifetime.
-        // Cancelling this Task detaches the consumer.
+        // Return a Task that represents this consumer's lifetime. Cancelling it
+        // detaches the consumer; it also finishes on its own once the consumer has
+        // received its terminal.
         let consumerTask = Task<Void, Never> {
             await withTaskCancellationHandler {
-                try? await Task.sleep(nanoseconds: .max)
+                await withCheckedContinuation { continuation in
+                    self.park(life, continuation)
+                }
             } onCancel: {
                 self.removeConsumer(consumerID, from: entry)
+                self.release([life])
             }
         }
 
@@ -249,14 +263,17 @@ internal final class StreamHub {
             hubs.removeValue(forKey: entry.key)
         }
         let endCallbacks = Array(entry.onEndCallbacks.values)
+        let lives = Array(entry.lives.values)
         entry.consumers.removeAll()
         entry.onEndCallbacks.removeAll()
+        entry.lives.removeAll()
         lock.unlock()
 
         let env = Self.terminalEnv(terminal, contractId: contractId, member: member, scope: scope)
         for cb in endCallbacks {
             cb(env)
         }
+        release(lives)
     }
 
     /// Detach one consumer. The last consumer leaving closes the entry and cancels
@@ -265,6 +282,7 @@ internal final class StreamHub {
         lock.lock()
         entry.consumers.removeValue(forKey: consumerID)
         entry.onEndCallbacks.removeValue(forKey: consumerID)
+        entry.lives.removeValue(forKey: consumerID)
         var upstream: Task<Void, Never>? = nil
         if !entry.closed && entry.consumers.isEmpty {
             entry.closed = true
@@ -275,6 +293,35 @@ internal final class StreamHub {
         }
         lock.unlock()
         upstream?.cancel()
+    }
+
+    /// Suspend a consumer task until `release`; resumes at once if already released.
+    private func park(_ life: ConsumerLife, _ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if life.released {
+            lock.unlock()
+            continuation.resume()
+            return
+        }
+        life.continuation = continuation
+        lock.unlock()
+    }
+
+    /// Let consumer tasks finish. Idempotent per consumer.
+    private func release(_ lives: [ConsumerLife]) {
+        lock.lock()
+        var continuations: [CheckedContinuation<Void, Never>] = []
+        for life in lives where !life.released {
+            life.released = true
+            if let c = life.continuation {
+                continuations.append(c)
+                life.continuation = nil
+            }
+        }
+        lock.unlock()
+        for c in continuations {
+            c.resume()
+        }
     }
 
     // MARK: - Helpers

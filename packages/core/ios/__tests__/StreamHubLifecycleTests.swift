@@ -288,4 +288,37 @@ final class StreamHubLifecycleTests: XCTestCase {
             XCTAssertEqual(end?["code"] as? String, "PROVIDER_ERROR")
         }
     }
+
+    // MARK: - B-09: consumer task release
+
+    func test_consumerTaskFinishesAfterANaturalEnd() {
+        let lock = NSRecursiveLock()
+        let hub = StreamHub(lock: lock)
+        let ended = expectation(description: "terminal delivered")
+        let released = expectation(description: "consumer task finished")
+
+        lock.lock()
+        let task = hub.attach(
+            contractId: Self.contractId,
+            member: "ticks",
+            scope: .global,
+            paramsHash: 0,
+            openStream: {
+                AsyncThrowingStream { continuation in
+                    continuation.yield(1)
+                    continuation.finish()
+                }
+            },
+            onNext: { _ in },
+            onEnd: { _ in ended.fulfill() }
+        )
+        lock.unlock()
+
+        Task {
+            await task.value
+            released.fulfill()
+        }
+
+        wait(for: [ended, released], timeout: 2.0)
+    }
 }
