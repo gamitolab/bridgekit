@@ -37,6 +37,18 @@ public protocol BridgeKitApi: AnyObject {
     func addJsConnectionListener(_ listener: @escaping (_ epoch: Int64) -> Void) -> Binding
 }
 
+public extension BridgeKitApi {
+    /// `provide` without `dispatch` (`.engine`), so calls written before the
+    /// dispatch option keep compiling through `any BridgeKitApi`.
+    func provide<P, C>(
+        _ definition: BridgeContractDefinition<P, C>,
+        scope: Scope,
+        factory: () -> P
+    ) -> Binding {
+        provide(definition, scope: scope, dispatch: .engine, factory: factory)
+    }
+}
+
 // MARK: - BridgeKitRuntime
 //
 // Named BridgeKitRuntime (not BridgeKit) to avoid a C++ namespace collision in
@@ -148,6 +160,8 @@ public final class BridgeKitRuntime: BridgeKitApi {
     ///   main thread; hop yourself if you need one. Listeners are called in epoch
     ///   order; a listener that blocks delays the listeners after it, never the
     ///   connection itself.
+    /// - Asynchronous: the listener may run before or after JS has received the
+    ///   connection result, so do not assume JS-side state is ready inside it.
     /// - Not retroactive: a listener added after a connection is not called for it.
     /// - `close()` on the returned `Binding` removes the listener; it is not called
     ///   again, even for a connection already in flight.

@@ -779,8 +779,10 @@ internal final class Router {
                     case .engine:
                         return try await adapter.invoke(member: member, payload: payload)
                     case .main:
-                        // Entered from the main actor; fire calls inside hop via
-                        // bridgeKitDispatch (a nonisolated async body does not stay here).
+                        // Entered from the main actor. This keeps async methods on
+                        // main only for hosts compiled with nonisolated(nonsending) by
+                        // default (or @MainActor witnesses); a plain nonisolated async
+                        // body leaves main (SE-0338). Fire calls hop via bridgeKitDispatch.
                         return try await bridgeKitOnMainActor { @MainActor in
                             try await adapter.invoke(member: member, payload: payload)
                         }

@@ -40,6 +40,14 @@ final class BridgeStateTests: XCTestCase {
 
     private struct Opaque { let n: Int }  // deliberately not Equatable
 
+    private final class TestProvider {}
+    private final class TestContract: BridgeContractDefinition<TestProvider, Void> {
+        init() { super.init(id: "bridgekit.test-api-provide", contractHash: "h", memberHashes: [:]) }
+        override func inbound(_ impl: TestProvider) -> InboundContractAdapter {
+            StateAdapter(sources: [:], initials: [:])
+        }
+    }
+
     private let contractId = "bridgekit.test-bridge-state"
     private let key = "profile"
 
@@ -269,6 +277,28 @@ final class BridgeStateTests: XCTestCase {
     }
 
     // MARK: - Existing behaviour kept
+
+    func test_closingABridgeStateBindingNotifiesObserversGone() {
+        let router = Router()
+        let state = BridgeState("a")
+        let entry = provide(router, state)
+        var envs: [[String: Any?]] = []
+        _ = router.stateObserve(env: ["contractId": contractId, "member": key]) { envs.append($0) }
+        entry.close(reason: .final_)
+        router.removeBinding(entry)
+        XCTAssertEqual(envs.count, 2)
+        XCTAssertEqual(envs.last?["status"] as? String, "gone")
+        XCTAssertFalse(envs.last?.keys.contains("v") ?? true)
+    }
+
+    func test_providingThroughTheApiProtocolWithoutDispatchStillCompiles() {
+        // Source compatibility: calls through `any BridgeKitApi` with the old
+        // three-argument shape keep compiling (dispatch defaults to .engine).
+        let api: any BridgeKitApi = BridgeKitRuntime()
+        let binding = api.provide(TestContract(), scope: .global) { TestProvider() }
+        XCTAssertTrue(binding.isLive)
+        binding.close()
+    }
 
     func test_lateObserverGetsTheLatestValueReplayed() {
         let router = Router()

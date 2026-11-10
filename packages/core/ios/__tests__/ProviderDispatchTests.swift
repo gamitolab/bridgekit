@@ -114,6 +114,9 @@ final class ProviderDispatchTests: XCTestCase {
         XCTAssertEqual(adapter.seen["streamFactory"], true)
     }
 
+    /// Proves only that a `@MainActor` async witness works under `.main` without
+    /// deadlocking; it would also pass under `.engine`. Whether a plain async body
+    /// stays on main depends on the host's isolation, not on the engine (SE-0338).
     @MainActor
     func test_mainRunsMainActorAsyncMethodsWithoutDeadlock() {
         let router = Router()
