@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 // Deterministic params hash for StreamHub keying.
@@ -84,7 +85,14 @@ internal class Router(
 
     // ---- stream pump tracking (native-provided → JS) ----------------------------
 
-    private val streamPumpJobs = ConcurrentHashMap<String, Pair<Long, Job>>() // streamId → (epoch, job)
+    /**
+     * One open native→JS stream. [ended] is the stream's once-gate for its JS terminal:
+     * whoever claims it first (the hub terminal, a binding close, a JS closeStream or an
+     * epoch swap) decides whether JS gets an `onEnd`, and nothing reaches JS after it.
+     */
+    private class StreamPump(val epoch: Long, val job: Job, val ended: AtomicBoolean)
+
+    private val streamPumpJobs = ConcurrentHashMap<String, StreamPump>() // streamId → pump
 
     private var streamHub = StreamHub(engineScope)
 
@@ -163,9 +171,13 @@ internal class Router(
         synchronized(lock) {
             newEpoch = epochCounter.incrementAndGet()
             // 1. Cancel prior-epoch stream pump jobs + StreamHub
-            val priorEpochJobs = streamPumpJobs.values.filter { it.first < newEpoch }
-            for ((_, job) in priorEpochJobs) job.cancel("Epoch swap: prior epoch $newEpoch")
-            streamPumpJobs.entries.removeIf { it.value.first < newEpoch }
+            // The prior dispatcher is gone: claim each gate silently (no terminal to JS).
+            val priorEpochJobs = streamPumpJobs.values.filter { it.epoch < newEpoch }
+            for (pump in priorEpochJobs) {
+                pump.ended.set(true)
+                pump.job.cancel("Epoch swap: prior epoch $newEpoch")
+            }
+            streamPumpJobs.entries.removeIf { it.value.epoch < newEpoch }
             streamHub.cancelAll()
             // Recreate streamHub with the current engineScope for the new epoch
             streamHub = StreamHub(engineScope)
@@ -247,6 +259,7 @@ internal class Router(
         // Multiplex consumers of the same provider+params through StreamHub.
         val pHash = paramsHash(payload)
         val streamId = "${contractId}_${member}_${pHash}_${System.nanoTime()}"
+        val ended = AtomicBoolean(false)
 
         val job = streamHub.attach(
             contractId = contractId,
@@ -263,23 +276,40 @@ internal class Router(
             // declarable in a contract and silently inert end to end.
             latestOnly = env["latestOnly"] as? Boolean ?: false,
             sticky = env["sticky"] as? Boolean ?: false,
-            onNext = onNext,
+            onNext = { value -> if (!ended.get()) onNext(value) },
             onEnd = { endEnv ->
-                streamPumpJobs.remove(streamId)
-                onEnd(endEnv)
+                if (ended.compareAndSet(false, true)) {
+                    streamPumpJobs.remove(streamId)
+                    onEnd(endEnv)
+                }
             },
         )
 
-        streamPumpJobs[streamId] = Pair(streamEpoch, job)
-        binding.registerStreamJob(streamId, job)
+        streamPumpJobs[streamId] = StreamPump(streamEpoch, job, ended)
+        // B-16: closing the binding (final or replacing) ends this stream for JS with one
+        // CONTRACT_NOT_PROVIDED terminal; without it the JS consumer waits forever.
+        binding.registerStreamJob(streamId, job) {
+            if (ended.compareAndSet(false, true)) {
+                streamPumpJobs.remove(streamId)
+                onEnd(
+                    errEnv(
+                        "CONTRACT_NOT_PROVIDED",
+                        "Contract '$contractId' not provided: binding closed",
+                        contractId, member, scope,
+                    ),
+                )
+            }
+        }
 
         diagnostics.trace("openStream", contractId, member, scope.serialize(), epoch = streamEpoch)
         return streamId
     }
 
     override fun closeStream(streamId: String) {
-        val (_, job) = streamPumpJobs.remove(streamId) ?: return
-        job.cancel("closeStream by JS")
+        val pump = streamPumpJobs.remove(streamId) ?: return
+        // JS asked for the close: claim the gate silently, JS expects no terminal.
+        pump.ended.set(true)
+        pump.job.cancel("closeStream by JS")
         diagnostics.trace("closeStream", streamId)
     }
 
@@ -386,12 +416,15 @@ internal class Router(
     internal fun registerBinding(entry: BindingEntry) {
         val delta: Map<String, Any?>
         val callbacks: JsDispatcherCallbacks?
+        var replacedStreamTerminators: List<() -> Unit> = emptyList()
         synchronized(lock) {
             val key = bindingKey(entry.contractId, entry.scope)
             finalClosedBindings.remove(key)
             val previous = bindings.put(key, entry)
             if (previous != null && previous.isLive) {
                 previous.close(CloseReason.Replacing)
+                // The replaced provider's open streams end too (same terminal as a close).
+                replacedStreamTerminators = previous.cancelAllStreamJobs()
                 // Unpark waiters after a brief grace (handled by consumers via retry after replace)
             }
             // Seed state store with initial values
@@ -412,6 +445,7 @@ internal class Router(
             }
             entry.bindingScope.coroutineContext[Job]?.invokeOnCompletion { collectJob.cancel() }
         }
+        for (terminate in replacedStreamTerminators) terminate()
         callbacks?.onStateWrite(delta)
         diagnostics.trace("provide", entry.contractId, scope = entry.scope.serialize(), epoch = epoch)
     }
@@ -435,17 +469,20 @@ internal class Router(
     internal fun removeBinding(entry: BindingEntry) {
         val delta: Map<String, Any?>?
         val callbacks: JsDispatcherCallbacks?
+        val streamTerminators: List<() -> Unit>
         synchronized(lock) {
             val key = bindingKey(entry.contractId, entry.scope)
             val removed = bindings.remove(key, entry)
             stateStore.markUnprovided(entry.contractId, entry.scope)
-            entry.cancelAllStreamJobs()
+            streamTerminators = entry.cancelAllStreamJobs()
             if (removed && entry.closeReason == CloseReason.Final) {
                 finalClosedBindings.add(key)
             }
             callbacks = jsCallbacks
             delta = if (removed) readinessDeltaLocked("unprovide", entry.contractId, entry.scope, epoch) else null
         }
+        // Terminals call into JS: deliver them outside the engine lock.
+        for (terminate in streamTerminators) terminate()
         if (delta != null) callbacks?.onStateWrite(delta)
     }
 
