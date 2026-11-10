@@ -45,10 +45,34 @@ internal final class StreamHub {
     }
 
     /// Keeps one consumer task suspended until its consumer is detached or receives
-    /// its terminal. Guarded by the engine lock.
+    /// its terminal. Has its own lock: the consumer task must not touch the borrowed
+    /// engine lock just to wait, since that lock dies with its Router (audit B-08).
     private final class ConsumerLife {
-        var released = false
-        var continuation: CheckedContinuation<Void, Never>?
+        private let lock = NSLock()
+        private var released = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        /// Suspend until `release`; resumes at once if already released.
+        func park(_ continuation: CheckedContinuation<Void, Never>) {
+            lock.lock()
+            if released {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        /// Let the consumer task finish. Idempotent.
+        func release() {
+            lock.lock()
+            released = true
+            let c = continuation
+            continuation = nil
+            lock.unlock()
+            c?.resume()
+        }
     }
 
     /// State for one upstream. All fields are guarded by the engine lock.
@@ -167,11 +191,11 @@ internal final class StreamHub {
         let consumerTask = Task<Void, Never> {
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    self.park(life, continuation)
+                    life.park(continuation)
                 }
             } onCancel: {
                 self.removeConsumer(consumerID, from: entry)
-                self.release([life])
+                life.release()
             }
         }
 
@@ -273,7 +297,9 @@ internal final class StreamHub {
         for cb in endCallbacks {
             cb(env)
         }
-        release(lives)
+        for life in lives {
+            life.release()
+        }
     }
 
     /// Detach one consumer. The last consumer leaving closes the entry and cancels
@@ -293,35 +319,6 @@ internal final class StreamHub {
         }
         lock.unlock()
         upstream?.cancel()
-    }
-
-    /// Suspend a consumer task until `release`; resumes at once if already released.
-    private func park(_ life: ConsumerLife, _ continuation: CheckedContinuation<Void, Never>) {
-        lock.lock()
-        if life.released {
-            lock.unlock()
-            continuation.resume()
-            return
-        }
-        life.continuation = continuation
-        lock.unlock()
-    }
-
-    /// Let consumer tasks finish. Idempotent per consumer.
-    private func release(_ lives: [ConsumerLife]) {
-        lock.lock()
-        var continuations: [CheckedContinuation<Void, Never>] = []
-        for life in lives where !life.released {
-            life.released = true
-            if let c = life.continuation {
-                continuations.append(c)
-                life.continuation = nil
-            }
-        }
-        lock.unlock()
-        for c in continuations {
-            c.resume()
-        }
     }
 
     // MARK: - Helpers
