@@ -1,7 +1,7 @@
 // swift-interface-format-version: 1.0
-// swift-compiler-version: Apple Swift version 6.3.2 effective-5.10 (swiftlang-6.3.2.1.108 clang-2100.1.1.101)
-// swift-module-flags: -target arm64-apple-ios15.1 -enable-objc-interop -enable-library-evolution -swift-version 5 -O -enable-experimental-feature DebugDescriptionMacro -enable-bare-slash-regex -module-name BridgeKit
-// swift-module-flags-ignorable: -no-verify-emitted-module-interface -formal-cxx-interoperability-mode=swift-6 -interface-compiler-version 6.3.2
+// swift-compiler-version: Apple Swift version 6.4.2 effective-5.10 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+// swift-module-flags: -target arm64-apple-ios15.1 -enable-objc-interop -enable-library-evolution -language-mode 5 -O -enable-experimental-feature DebugDescriptionMacro -enable-bare-slash-regex -module-name BridgeKit
+// swift-module-flags-ignorable:  -formal-cxx-interoperability-mode=swift-6 -interface-compiler-version 6.4.2
 @_exported import BridgeKit
 import Foundation
 import Swift
@@ -11,120 +11,158 @@ import _SwiftConcurrencyShims
 public enum CloseReason {
   case replacing
   case final_
-  public static func == (a: BridgeKit.CloseReason, b: BridgeKit.CloseReason) -> Swift.Bool
-  public func hash(into hasher: inout Swift.Hasher)
-  public var hashValue: Swift.Int {
+  public static func == (a: BridgeKit::CloseReason, b: BridgeKit::CloseReason) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
     get
   }
 }
 public protocol Binding : AnyObject {
-  var contractId: Swift.String { get }
-  var scope: BridgeKit.Scope { get }
-  var isLive: Swift.Bool { get }
-  func close(reason: BridgeKit.CloseReason)
+  var contractId: Swift::String { get }
+  var scope: BridgeKit::Scope { get }
+  var isLive: Swift::Bool { get }
+  func close(reason: BridgeKit::CloseReason)
 }
-extension BridgeKit.Binding {
+extension BridgeKit::Binding {
   public func close()
 }
 public protocol InboundContractAdapter : AnyObject {
-  var stateInitials: [Swift.String : Any?] { get }
-  func invoke(member: Swift.String, payload: [Swift.String : Any?]?) async throws -> Any?
-  func invokeSync(member: Swift.String, payload: [Swift.String : Any?]?) throws -> Any?
-  func openStream(member: Swift.String, payload: [Swift.String : Any?]?) -> _Concurrency.AsyncThrowingStream<Any?, any Swift.Error>
-  func stateStreams() -> [Swift.String : _Concurrency.AsyncStream<Any?>]
+  var stateInitials: [Swift::String : Any?] { get }
+  func invoke(member: Swift::String, payload: [Swift::String : Any?]?) async throws -> Any?
+  func invokeSync(member: Swift::String, payload: [Swift::String : Any?]?) throws -> Any?
+  func openStream(member: Swift::String, payload: [Swift::String : Any?]?) -> _Concurrency::AsyncThrowingStream<Any?, any Swift::Error>
+  func stateSources() -> [Swift::String : BridgeKit::BridgeStateSource]
+}
+extension BridgeKit::InboundContractAdapter {
+  public func stateSources() -> [Swift::String : BridgeKit::BridgeStateSource]
 }
 public protocol OutboundCaller : AnyObject {
-  func invoke(member: Swift.String, payload: [Swift.String : Any?]?) async throws -> Any?
-  func invokeSync(member: Swift.String, payload: [Swift.String : Any?]?) throws -> Any?
-  func fire(member: Swift.String, payload: [Swift.String : Any?]?)
-  func stream(member: Swift.String, payload: [Swift.String : Any?]?) -> _Concurrency.AsyncThrowingStream<Any?, any Swift.Error>
-  func state(member: Swift.String) -> _Concurrency.AsyncStream<BridgeKit.BridgeValue<Any?>>
+  func invoke(member: Swift::String, payload: [Swift::String : Any?]?) async throws -> Any?
+  func invokeSync(member: Swift::String, payload: [Swift::String : Any?]?) throws -> Any?
+  func fire(member: Swift::String, payload: [Swift::String : Any?]?)
+  func stream(member: Swift::String, payload: [Swift::String : Any?]?) -> _Concurrency::AsyncThrowingStream<Any?, any Swift::Error>
+  func state(member: Swift::String) -> _Concurrency::AsyncStream<BridgeKit::BridgeValue<Any?>>
 }
 open class BridgeContractDefinition<P, C> {
-  final public let id: Swift.String
-  final public let contractHash: Swift.String
-  final public let memberHashes: [Swift.String : Swift.String]
-  public init(id: Swift.String, contractHash: Swift.String, memberHashes: [Swift.String : Swift.String])
-  open func inbound(_ impl: P) -> any BridgeKit.InboundContractAdapter
-  open func outbound(_ caller: any BridgeKit.OutboundCaller) -> C
+  final public let id: Swift::String
+  final public let contractHash: Swift::String
+  final public let memberHashes: [Swift::String : Swift::String]
+  public init(id: Swift::String, contractHash: Swift::String, memberHashes: [Swift::String : Swift::String])
+  open func inbound(_ impl: P) -> any BridgeKit::InboundContractAdapter
+  open func outbound(_ caller: any BridgeKit::OutboundCaller) -> C
   @objc deinit
 }
-public protocol BridgeKitApi : AnyObject {
-  func provide<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope, factory: () -> P) -> any BridgeKit.Binding
-  func consume<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope) -> C
-  func isProvided<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope) -> Swift.Bool
-}
-final public class BridgeKitRuntime : BridgeKit.BridgeKitApi {
-  public static let `default`: BridgeKit.BridgeKitRuntime
-  public init(readinessTimeoutMs: Swift.UInt64 = 5_000, callTimeoutMs: Swift.UInt64 = 30_000)
-  final public func provide<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope = .global, factory: () -> P) -> any BridgeKit.Binding
-  final public func consume<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope = .global) -> C
-  final public func isProvided<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope = .global) -> Swift.Bool
-  final public func awaitProvided<P, C>(_ definition: BridgeKit.BridgeContractDefinition<P, C>, scope: BridgeKit.Scope = .global, timeoutMs: Swift.UInt64 = 30_000) async -> Swift.Bool
-  final public func dump() -> Swift.String
-  @objc deinit
-}
-public struct BridgeKitError : Swift.Error, Swift.CustomStringConvertible {
-  public let code: Swift.String
-  public let message: Swift.String
-  public let contractId: Swift.String?
-  public let member: Swift.String?
-  public init(code: Swift.String, message: Swift.String, contractId: Swift.String? = nil, member: Swift.String? = nil)
-  public var description: Swift.String {
+public enum BridgeDispatch : Swift::Sendable {
+  case engine
+  case main
+  public static func == (a: BridgeKit::BridgeDispatch, b: BridgeKit::BridgeDispatch) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
     get
   }
 }
-extension _Concurrency.AsyncStream {
-  public func map<T>(_ transform: @escaping (Element) async -> T) -> _Concurrency.AsyncStream<T>
+public func bridgeKitDispatch<T>(_ body: () throws -> T) async throws -> T
+public protocol BridgeKitApi : AnyObject {
+  func provide<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope, dispatch: BridgeKit::BridgeDispatch, factory: () -> P) -> any BridgeKit::Binding
+  func consume<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope) -> C
+  func isProvided<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope) -> Swift::Bool
+  func addJsConnectionListener(_ listener: @escaping (_ epoch: Swift::Int64) -> Swift::Void) -> any BridgeKit::Binding
 }
-extension _Concurrency.AsyncThrowingStream {
-  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> _Concurrency.AsyncThrowingStream<T, any Swift.Error>
+extension BridgeKit::BridgeKitApi {
+  public func provide<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope, factory: () -> P) -> any BridgeKit::Binding
 }
-@_inheritsConvenienceInitializers @objc(BKBridgeKitRuntime) final public class BridgeKitObjC : ObjectiveC.NSObject {
+final public class BridgeKitRuntime : BridgeKit::BridgeKitApi {
+  public static let `default`: BridgeKit::BridgeKitRuntime
+  public init(readinessTimeoutMs: Swift::UInt64 = 5_000, callTimeoutMs: Swift::UInt64 = 30_000)
+  final public func provide<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope = .global, dispatch: BridgeKit::BridgeDispatch = .engine, factory: () -> P) -> any BridgeKit::Binding
+  final public func consume<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope = .global) -> C
+  final public func isProvided<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope = .global) -> Swift::Bool
+  final public func awaitProvided<P, C>(_ definition: BridgeKit::BridgeContractDefinition<P, C>, scope: BridgeKit::Scope = .global, timeoutMs: Swift::UInt64 = 30_000) async -> Swift::Bool
+  final public func addJsConnectionListener(_ listener: @escaping (_ epoch: Swift::Int64) -> Swift::Void) -> any BridgeKit::Binding
+  final public func dump() -> Swift::String
+  @objc deinit
+}
+final public class BridgeState<Value> {
+  public init(_ initial: Value)
+  final public var value: Value {
+    get
+    set
+  }
+  final public func update(_ change: (inout Value) -> Swift::Void)
+  final public var values: _Concurrency::AsyncStream<Value> {
+    get
+  }
+  @objc deinit
+}
+extension BridgeKit::BridgeState : @unchecked Swift::Sendable where Value : Swift::Sendable {
+}
+final public class BridgeStateSource {
+  public init<Value>(_ state: BridgeKit::BridgeState<Value>, encode: @escaping (Value) -> Any?)
+  @objc deinit
+}
+public struct BridgeKitError : Swift::Error, Swift::CustomStringConvertible {
+  public let code: Swift::String
+  public let message: Swift::String
+  public let contractId: Swift::String?
+  public let member: Swift::String?
+  public init(code: Swift::String, message: Swift::String, contractId: Swift::String? = nil, member: Swift::String? = nil)
+  public var description: Swift::String {
+    get
+  }
+}
+extension _Concurrency::AsyncStream {
+  public func map<T>(_ transform: @escaping (Element) async -> T) -> _Concurrency::AsyncStream<T>
+}
+extension _Concurrency::AsyncThrowingStream {
+  public func map<T>(_ transform: @escaping (Element) async throws -> T) -> _Concurrency::AsyncThrowingStream<T, any Swift::Error>
+}
+@_inheritsConvenienceInitializers @objc(BKBridgeKitRuntime) final public class BridgeKitObjC : ObjectiveC::NSObject {
   @objc(configureDefault) public static func configureDefault()
-  @objc(dump) public static func dump() -> Foundation.NSString
-  @objc(invokeContractWithContractId:scope:member:payload:completion:) public static func invokeContract(contractId: Foundation.NSString, scope: Foundation.NSString?, member: Foundation.NSString, payload: Foundation.NSDictionary?, completion: @escaping (Any?, Foundation.NSString?) -> Swift.Void)
-  @objc(startStreamWithContractId:scope:member:payload:onValue:) public static func startStream(contractId: Foundation.NSString, scope: Foundation.NSString?, member: Foundation.NSString, payload: Foundation.NSDictionary?, onValue: @escaping (Any?, Foundation.NSString?) -> Swift.Void) -> Foundation.NSString
-  @objc(stopStreamWithId:) public static func stopStream(id: Foundation.NSString)
+  @objc(dump) public static func dump() -> Foundation::NSString
+  @objc(invokeContractWithContractId:scope:member:payload:completion:) public static func invokeContract(contractId: Foundation::NSString, scope: Foundation::NSString?, member: Foundation::NSString, payload: Foundation::NSDictionary?, completion: @escaping (Any?, Foundation::NSString?) -> Swift::Void)
+  @objc(startStreamWithContractId:scope:member:payload:onValue:) public static func startStream(contractId: Foundation::NSString, scope: Foundation::NSString?, member: Foundation::NSString, payload: Foundation::NSDictionary?, onValue: @escaping (Any?, Foundation::NSString?) -> Swift::Void) -> Foundation::NSString
+  @objc(stopStreamWithId:) public static func stopStream(id: Foundation::NSString)
   @objc(stopAllStreams) public static func stopAllStreams()
   @objc override dynamic public init()
   @objc deinit
 }
-public struct BridgeKitDecodeError : Swift.Error, Swift.CustomStringConvertible {
-  public let path: Swift.String
-  public let field: Swift.String
-  public let expectedType: Swift.String
-  public let actualType: Swift.String
-  public init(field: Swift.String, expectedType: Swift.String)
-  public init(path: Swift.String, expectedType: Swift.String, actualValue: Any?)
-  public var description: Swift.String {
+public struct BridgeKitDecodeError : Swift::Error, Swift::CustomStringConvertible {
+  public let path: Swift::String
+  public let field: Swift::String
+  public let expectedType: Swift::String
+  public let actualType: Swift::String
+  public init(field: Swift::String, expectedType: Swift::String)
+  public init(path: Swift::String, expectedType: Swift::String, actualValue: Any?)
+  public var description: Swift::String {
     get
   }
 }
-@inline(__always) public func bridgeKitThrow<T>(field: Swift.String, expectedType: Swift.String) throws -> T
-@inline(__always) public func bridgeKitThrow<T>(path: Swift.String, expectedType: Swift.String, actualValue: Any?) throws -> T
-public func bridgeKitReportDecodeError(_ error: any Swift.Error, context: Swift.String)
+@inline(__always) public func bridgeKitThrow<T>(field: Swift::String, expectedType: Swift::String) throws -> T
+@inline(__always) public func bridgeKitThrow<T>(path: Swift::String, expectedType: Swift::String, actualValue: Any?) throws -> T
+public func bridgeKitReportDecodeError(_ error: any Swift::Error, context: Swift::String)
 public enum BridgeValue<T> {
   case available(T)
   case initial(T)
   case replacing(T?)
   case unprovided(T?)
   public func valueOrNil() -> T?
-  public func remap<U>(_ transform: (T) -> U?) -> BridgeKit.BridgeValue<U>
+  public func remap<U>(_ transform: (T) -> U?) -> BridgeKit::BridgeValue<U>
 }
-public func paramsHash(_ payload: [Swift.String : Any?]?) -> Swift.Int64
-public enum Scope : Swift.Hashable {
+public func paramsHash(_ payload: [Swift::String : Any?]?) -> Swift::Int64
+public enum Scope : Swift::Hashable {
   case global
-  case feature(Swift.String)
-  case instance(feature: Swift.String, tag: Swift.String)
-  public func serialized() -> Swift.String
-  public static func deserialize(_ s: Swift.String) -> BridgeKit.Scope
-  public static func from(envelopeMap map: [Swift.String : Any?]) -> BridgeKit.Scope
-  public static func == (a: BridgeKit.Scope, b: BridgeKit.Scope) -> Swift.Bool
-  public func hash(into hasher: inout Swift.Hasher)
-  public var hashValue: Swift.Int {
+  case feature(Swift::String)
+  case instance(feature: Swift::String, tag: Swift::String)
+  public func serialized() -> Swift::String
+  public static func deserialize(_ s: Swift::String) -> BridgeKit::Scope
+  public static func from(envelopeMap map: [Swift::String : Any?]) -> BridgeKit::Scope
+  public static func == (a: BridgeKit::Scope, b: BridgeKit::Scope) -> Swift::Bool
+  public func hash(into hasher: inout Swift::Hasher)
+  public var hashValue: Swift::Int {
     get
   }
 }
-extension BridgeKit.CloseReason : Swift.Equatable {}
-extension BridgeKit.CloseReason : Swift.Hashable {}
+extension BridgeKit::CloseReason : Swift::Equatable {}
+extension BridgeKit::CloseReason : Swift::Hashable {}
+extension BridgeKit::BridgeDispatch : Swift::Equatable {}
+extension BridgeKit::BridgeDispatch : Swift::Hashable {}

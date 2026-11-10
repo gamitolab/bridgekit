@@ -8,10 +8,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Swift `BridgeState<Value>`: a thread-safe state holder (`value`, `update`,
+  `values`) that publishes to the engine synchronously, in assignment order.
+  It is the Swift counterpart of Kotlin's `MutableStateFlow`.
+- `addJsConnectionListener` on both native runtimes: called once per JS
+  dispatcher connection, the first and every reload, with the new epoch. Not
+  retroactive; closing the returned handle removes the listener.
+- `dispatch` option on native `provide()`: `BridgeDispatch.Main` / `.main`
+  runs the provider's fire methods and stream factories on the main thread.
+  Kotlin also keeps suspend bodies on Main; in Swift an async body stays on
+  main only when the provider is `@MainActor`. `Sync` members are never
+  hopped. The default keeps the previous behaviour.
+- JS contract handle: `state.<key>.status()`, `isProvided()` and
+  `Contract.getState(bridgekit)` to bind a consumer to a given instance, for
+  example one from `createTestBridge()`.
+- An Expo config plugin (`@gamitolab/bridgekit` in `plugins`) that sets
+  host-provides-runtime mode and fails loudly when it cannot apply.
+- `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests` with NitroModules
+  linked, and `scripts/ios-seam-retention-check.sh` proves the seam symbols
+  survive dead-strip and strip.
+
 ### Changed
+
+- **Breaking (iOS hosts):** generated Swift provider protocols expose State as
+  `BridgeState<T>` instead of `AsyncStream<T>`. Regenerate bindings and hold
+  each state in a `BridgeState`.
 
 ### Fixed
 
+- A JS state handle read with no subscriber returns the live native value and
+  status through one synchronous read. Before, `get()` returned the contract's
+  initial value until something subscribed.
+- `testProviders()` returns a wrapper that provides its bridge; before it
+  rendered a bare fragment.
+- A host linking `BridgeKit` in host-provides-runtime mode no longer needs a
+  symbol list, a keep-alive file, `-Wl,-u` flags or strip settings: the 13
+  `BKTransport*` functions are retained by the library itself.
 - JS accepts `epoch` and `seq` from native as a BigInt (Kotlin `Long`, Swift
   `Int64`) as well as a number. Before, a BigInt epoch was discarded, the JS
   epoch stayed at the pre-connection sentinel `0`, the native stale-epoch

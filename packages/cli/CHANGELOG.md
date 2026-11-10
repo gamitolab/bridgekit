@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking (iOS hosts):** the Swift emitter generates `BridgeState<T>` for
+  provider state and adapters that attach to it synchronously. Hosts must
+  regenerate and replace their `AsyncStream` state members.
+
 ### Fixed
 
 - Generated Swift codecs decode an explicit `null` as nil for nullable and

@@ -119,6 +119,24 @@ tool this repository does not own, or has no fix:
 
 ## Resolved, not yet published
 
+### BF-IOS-02 — hosts had to keep the `BKTransport*` symbols alive by hand
+
+In host-provides-runtime mode the host references only `BKTransportInstall`, so
+`ld -dead_strip` and the archive-time `strip` removed the other functions and
+the app crashed on its first bridge call in store builds only.
+
+- **Fix:** each seam function is a dead-strip root with default visibility and
+  carries `REFERENCED_DYNAMICALLY`, the flag `strip` honours.
+- **Watch:** ld reports that flag as deprecated; it is still honoured on
+  Xcode 27.2. `scripts/ios-seam-retention-check.sh` fails if that changes.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
+### RT-JS-01 — unsubscribed state reads returned the initial value
+
+- **Fix:** `get()` and `status()` read through to native when the mirror has
+  no subscriber.
+- **Ships in:** the next `@gamitolab/bridgekit` release.
+
 ### WIRE-01 — 64-bit integers reached JS as BigInt and were discarded
 
 Native engines hold `epoch` and `seq` as 64-bit integers, which Nitro delivers
@@ -141,9 +159,8 @@ sent by JS.
 
 - **Fix:** the Nitro layer converts nulls and containers itself, and generated
   decoders treat absent, nil and `NSNull` alike. Hosts regenerate bindings.
-- **Not proven by execution:** `ios/nitro/AnyMapCodec.swift` is type-checked
-  only. `AnyMapCodecTests.swift` needs a build with NitroModules linked, which
-  no CI job or local command runs today.
+- **Execution:** `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests.swift`
+  with NitroModules linked. No CI job runs it yet.
 - **Ships in:** the next `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli`
   releases.
 
