@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from '@jest/globals';
 import { act, render, renderHook } from '@testing-library/react';
 import { createElement, type ReactNode, useSyncExternalStore } from 'react';
 import { BridgeKitProvider, useBridgeState } from '../../react/hooks';
-import type { BridgeKitJs } from '../../runtime/bridgekit';
+import { BridgeKitJs } from '../../runtime/bridgekit';
 import { getDefaultBridgeKit } from '../../runtime/defaultInstance';
 import { LoopbackTransport } from '../../runtime/loopbackTransport';
 import type { Binding } from '../../runtime/registry';
@@ -15,6 +15,7 @@ import type { ConnectResult, JsDispatcher } from '../../runtime/transport';
 import { createTestBridge } from '../../testing';
 import { type BridgeContract, defineContract, t } from '../contract';
 import { Async, State, Stream, Void } from '../markers';
+import type { CallEnvelope } from '../protocol';
 
 // Same shape as the production host contract consumed imperatively by the app.
 const HostContract = defineContract('contract-handle.host.test', {
@@ -146,6 +147,60 @@ describe('StateHandle.status()', () => {
     expect(statuses.at(-1)).not.toBe('provided');
   });
 
+  test('after the provider closes, the handle reads the same status as useBridgeState', () => {
+    const { bridgekit } = createTestBridge();
+    const handle = HostContract.getState(bridgekit).state.session;
+    const { result } = renderHook(() => useBridgeState(asContract, 'session'), {
+      wrapper: withBridgeKit(bridgekit),
+    });
+    let binding: Binding | null = null;
+    act(() => {
+      binding = bridgekit.provide(asContract, {});
+    });
+    act(() => {
+      binding?.close('final');
+    });
+    expect(HostContract.getState(bridgekit).isProvided()).toBe(false);
+    expect(handle.status()).toBe(result.current.status);
+    expect(handle.get()).toEqual(result.current.value);
+  });
+
+  test('native-backed mirror: provided -> stale fires subscribe with the unchanged value', () => {
+    const observers: Array<(v: unknown) => void> = [];
+    class NativeStateTransport extends LoopbackTransport {
+      override connect(dispatcher: JsDispatcher): ConnectResult {
+        const result = super.connect(dispatcher);
+        return {
+          ...result,
+          nativeProvided: [{ contractId: HostContract.id, scope: { kind: 'global' } }],
+        };
+      }
+      override stateObserve(env: CallEnvelope, onChange: (value: unknown) => void): string {
+        if (env.member === 'language') {
+          observers.push(onChange);
+          onChange('es');
+        }
+        return `obs-${observers.length}`;
+      }
+    }
+    const bridgekit = new BridgeKitJs(new NativeStateTransport());
+    bridgekit.connect();
+    const handle = HostContract.getState(bridgekit).state.language;
+    const seen: unknown[] = [];
+    const unsub = handle.subscribe((v) => seen.push(v));
+    expect(handle.status()).toBe('provided');
+    expect(handle.get()).toBe('es');
+    const before = seen.length;
+
+    for (const notify of observers) notify(undefined);
+
+    expect(handle.status()).toBe('stale');
+    expect(handle.get()).toBe('es');
+    expect(seen.length).toBe(before + 1);
+    expect(seen.at(-1)).toBe('es');
+    unsub();
+  });
+
   test('unsubscribe stops further callbacks', () => {
     const { bridgekit } = createTestBridge();
     const handle = HostContract.getState(bridgekit).state.language;
@@ -192,8 +247,6 @@ describe('ContractHandle.isProvided()', () => {
         };
       }
     }
-    const { BridgeKitJs } =
-      require('../../runtime/bridgekit') as typeof import('../../runtime/bridgekit');
     const bridgekit = new BridgeKitJs(new NativeProvidedTransport());
     bridgekit.connect();
 
