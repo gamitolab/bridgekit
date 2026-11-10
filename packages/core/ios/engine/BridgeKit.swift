@@ -20,6 +20,7 @@ public protocol BridgeKitApi: AnyObject {
     func provide<P, C>(
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope,
+        dispatch: BridgeDispatch,
         factory: () -> P
     ) -> Binding
 
@@ -76,16 +77,22 @@ public final class BridgeKitRuntime: BridgeKitApi {
     /// Returns a Binding handle; call binding.close() to de-register.
     /// If a binding already exists for (contract, scope), it is closed with
     /// .replacing and replaced.
+    ///
+    /// `dispatch` chooses where the provider's members run: `.engine` (default,
+    /// unchanged behaviour) or `.main` (fire methods and stream factories on the
+    /// main thread, async methods called from the main actor). `Sync` members and
+    /// state are never hopped. See `BridgeDispatch`.
     public func provide<P, C>(
         _ definition: BridgeContractDefinition<P, C>,
         scope: Scope = .global,
+        dispatch: BridgeDispatch = .engine,
         factory: () -> P
     ) -> Binding {
         let impl = factory()
         let adapter = definition.inbound(impl)
 
         let anyDef = definition as AnyBridgeContractDefinition
-        let entry = BindingEntry(definition: anyDef, scope: scope, adapter: adapter)
+        let entry = BindingEntry(definition: anyDef, scope: scope, adapter: adapter, dispatch: dispatch)
         router.registerBinding(entry)
 
         let handle = BindingHandle(entry: entry, router: router)

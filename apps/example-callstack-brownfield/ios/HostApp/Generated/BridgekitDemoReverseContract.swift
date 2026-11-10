@@ -208,7 +208,7 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
             return try await impl.greetFromJs(decoded)
         case "onNativeEvent":
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
-            impl.onNativeEvent(decoded)
+            try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }
@@ -223,9 +223,10 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
         case "jsCounter":
+            nonisolated(unsafe) let src = self.impl.jsCounter()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.jsCounter() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -256,7 +257,7 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
             return try await impl.greetFromJs(decoded)
         case "onNativeEvent":
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
-            impl.onNativeEvent(decoded)
+            try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }

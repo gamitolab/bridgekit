@@ -185,6 +185,21 @@ const decodeErrorSourcePath = path.join(
 // build `BridgeStateSource`, so the harness must run the shipped semantics.
 const bridgeStateSourcePath = path.join(repoRoot, 'packages/core/ios/engine/BridgeState.swift');
 
+const bridgeDispatchSourcePath = path.join(
+  repoRoot,
+  'packages/core/ios/engine/BridgeDispatch.swift',
+);
+
+function swift6NonisolatedBridgeDispatch(src: string): string {
+  return src
+    .replace('\npublic enum BridgeDispatch: Sendable {', '\nnonisolated public enum BridgeDispatch: Sendable {')
+    .replace('\ninternal enum BridgeDispatchContext', '\nnonisolated internal enum BridgeDispatchContext')
+    .replace('\npublic func bridgeKitDispatch<', '\nnonisolated public func bridgeKitDispatch<')
+    .replace('\ninternal func bridgeKitRunOnMain<', '\nnonisolated internal func bridgeKitRunOnMain<')
+    .replace('\ninternal func bridgeKitIsMainThread', '\nnonisolated internal func bridgeKitIsMainThread')
+    .replace('\ninternal struct BridgeDispatchBox', '\nnonisolated internal struct BridgeDispatchBox');
+}
+
 function swift6NonisolatedBridgeState(src: string): string {
   return src
     .replace('\npublic final class BridgeState<', '\nnonisolated public final class BridgeState<')
@@ -212,6 +227,10 @@ function swiftBridgeKitStubs(): string {
     /^import Foundation\n/m,
     '',
   );
+  const bridgeDispatchSource = readFileSync(bridgeDispatchSourcePath, 'utf8').replace(
+    /^import Foundation\n/m,
+    '',
+  );
   return `
 import Foundation
 
@@ -223,8 +242,10 @@ ${decodeErrorSource}
 
 #if swift(>=6.0)
 ${swift6NonisolatedBridgeState(bridgeStateSource)}
+${swift6NonisolatedBridgeDispatch(bridgeDispatchSource)}
 #else
 ${bridgeStateSource}
+${bridgeDispatchSource}
 #endif
 
 #if swift(>=6.0)
@@ -658,7 +679,8 @@ function swiftBridgeStateRunMain(): string {
 final class SessionProvider: CompileStateRun {
     let session = BridgeState(Session(user: "initial", count: 0))
     let ready = BridgeState(false)
-    func ping() {}
+    var pingOnMain: [Bool] = []
+    func ping() { pingOnMain.append(Thread.isMainThread) }
 }
 
 func fail(_ message: String) -> Never {
@@ -672,6 +694,18 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) {
 
 final class Wires {
     var all: [Any?] = []
+}
+
+/// Engine stand-in: calls the adapter from a nonisolated context with the
+/// dispatch the engine would set for the binding.
+final class Pinger: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    nonisolated func ping(_ dispatch: BridgeDispatch) async throws {
+        _ = try await BridgeDispatchContext.$current.withValue(dispatch) {
+            try await adapter.invoke(member: "ping", payload: nil)
+        }
+    }
 }
 
 func user(_ wire: Any?) -> String? { (wire as? [String: Any?])?["user"] as? String }
@@ -708,6 +742,17 @@ struct StateRunMain {
         token.cancel()
         provider.session.value = Session(user: "after-cancel", count: 0)
         require(wires.all.count == 3, "a cancelled sink must not receive values")
+
+        // Generated fire calls go through bridgeKitDispatch: inline for .engine,
+        // on the main thread when the engine marks the call as .main.
+        do {
+            let pinger = Pinger(adapter)
+            try await pinger.ping(.engine)
+            try await pinger.ping(.main)
+        } catch {
+            fail("ping threw \\(error)")
+        }
+        require(provider.pingOnMain == [false, true], "fire dispatch: got \\(provider.pingOnMain)")
 
         var iterator = provider.session.values.makeAsyncIterator()
         let current = await iterator.next()

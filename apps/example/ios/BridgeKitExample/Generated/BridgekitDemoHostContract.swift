@@ -234,7 +234,7 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
             return try await impl.increment()
         case "say":
             let decoded = try BridgekitDemoHostCodecs.decodeSayParams(payload ?? [:])
-            impl.say(decoded)
+            try await bridgeKitDispatch { self.impl.say(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }
@@ -249,9 +249,10 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
         case "ticker":
+            nonisolated(unsafe) let src = self.impl.ticker()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.ticker() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -259,9 +260,10 @@ nonisolated private final class BridgekitDemoHostInboundAdapter: InboundContract
             continuation.onTermination = { _ in pump.cancel() }
             return stream
         case "echoes":
+            nonisolated(unsafe) let src = self.impl.echoes()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.echoes() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()
@@ -294,7 +296,7 @@ private class BridgekitDemoHostInboundAdapter: InboundContractAdapter {
             return try await impl.increment()
         case "say":
             let decoded = try BridgekitDemoHostCodecs.decodeSayParams(payload ?? [:])
-            impl.say(decoded)
+            try await bridgeKitDispatch { self.impl.say(decoded) }
             return nil
         default: throw BridgeKitDecodeError(field: "member", expectedType: member)
         }

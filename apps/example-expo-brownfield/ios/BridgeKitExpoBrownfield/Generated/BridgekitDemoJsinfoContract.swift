@@ -176,9 +176,10 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
         case "clockTicks":
+            nonisolated(unsafe) let src = self.impl.clockTicks()
             let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()
             let pump = Task {
-                for await item in self.impl.clockTicks() {
+                for await item in src {
                     bridgeKitYieldThrowingSending(continuation, item)
                 }
                 continuation.finish()

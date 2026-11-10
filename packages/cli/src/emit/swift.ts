@@ -519,19 +519,24 @@ export function emitSwiftContract(
       providerMethods.push(`    func ${swiftName}(${paramSig})`);
       clientMethods.push(`    func ${swiftName}(${paramSig})`);
 
-      // inbound
+      // inbound: fire calls go through bridgeKitDispatch, which runs them on the
+      // main thread for `provide(..., dispatch: .main)` and inline otherwise.
       if (paramsType) {
         inboundImpls.push(
           [
             `case ${swiftStringLiteral(memberName)}:`,
             `    let decoded = try ${className}Codecs.decode${paramsType}(payload ?? [:])`,
-            `    impl.${swiftName}(decoded)`,
+            `    try await bridgeKitDispatch { self.impl.${swiftName}(decoded) }`,
             `    return nil`,
           ].join('\n'),
         );
       } else {
         inboundImpls.push(
-          `case ${swiftStringLiteral(memberName)}: impl.${swiftName}(); return nil`,
+          [
+            `case ${swiftStringLiteral(memberName)}:`,
+            `    try await bridgeKitDispatch { self.impl.${swiftName}() }`,
+            `    return nil`,
+          ].join('\n'),
         );
       }
 
@@ -735,10 +740,13 @@ export function emitSwiftContract(
     if (streamParamsType) {
       swift6StreamCase.push(`    let decoded = ${decodeParamsExpr}`);
     }
+    // The factory is called synchronously inside openStream (not inside the
+    // pump Task) so a `.main` binding runs it on the main thread.
     swift6StreamCase.push(
+      `    nonisolated(unsafe) let src = ${swift6CallExpr}`,
       `    let (stream, continuation) = AsyncThrowingStream<Any?, Error>.makeStream()`,
       `    let pump = Task {`,
-      `        for await item in ${swift6CallExpr} {`,
+      `        for await item in src {`,
       `            bridgeKitYieldThrowingSending(continuation, ${encodeItem})`,
       `        }`,
       `        continuation.finish()`,

@@ -423,6 +423,7 @@ internal final class Router {
             scope: scope,
             paramsHash: pHash,
             openStream: { adapter.openStream(member: member, payload: payload) },
+            openOnMain: binding.dispatch == .main,
             latestOnly: latestOnly,
             sticky: sticky,
             onNext: onNext,
@@ -770,8 +771,21 @@ internal final class Router {
         }
 
         do {
+            let adapter = b.adapter
+            let dispatch = b.dispatch
             let result = try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
-                try await b.adapter.invoke(member: member, payload: payload)
+                try await BridgeDispatchContext.$current.withValue(dispatch) {
+                    switch dispatch {
+                    case .engine:
+                        return try await adapter.invoke(member: member, payload: payload)
+                    case .main:
+                        // Entered from the main actor; fire calls inside hop via
+                        // bridgeKitDispatch (a nonisolated async body does not stay here).
+                        return try await bridgeKitOnMainActor { @MainActor in
+                            try await adapter.invoke(member: member, payload: payload)
+                        }
+                    }
+                }
             }
             return Self.okEnv(result)
         } catch let e as BridgeKitDecodeError {

@@ -79,6 +79,8 @@ internal final class BindingEntry {
     let scope: Scope
     let adapter: InboundContractAdapter
     let contractId: String
+    /// Where the provider's async/fire members and stream factories are invoked.
+    let dispatch: BridgeDispatch
 
     // Guarded by the engine NSRecursiveLock (all reads/writes happen inside Router paths).
     private var _isLive: Bool = true
@@ -101,12 +103,14 @@ internal final class BindingEntry {
     internal init(
         definition: AnyBridgeContractDefinition,
         scope: Scope,
-        adapter: InboundContractAdapter
+        adapter: InboundContractAdapter,
+        dispatch: BridgeDispatch = .engine
     ) {
         self.definition = definition
         self.scope = scope
         self.adapter = adapter
         self.contractId = definition.id
+        self.dispatch = dispatch
     }
 
     // MARK: - Lifecycle
