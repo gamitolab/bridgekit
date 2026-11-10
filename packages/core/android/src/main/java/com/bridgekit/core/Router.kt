@@ -460,6 +460,12 @@ internal class Router(
             withTimeout(timeoutMs) { deferred.await() }
         } catch (_: TimeoutCancellationException) {
             false
+        } finally {
+            // Release the park slot whatever ended the wait (timeout, caller cancellation).
+            // ParkBuffer.park prunes only completed waiters, so a waiter left pending here
+            // would hold one of the MAX_PARKED slots forever. No-op if a provide already
+            // completed it with true.
+            deferred.complete(false)
         }
     }
 
