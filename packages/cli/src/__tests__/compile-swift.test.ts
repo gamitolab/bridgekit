@@ -192,23 +192,44 @@ const bridgeDispatchSourcePath = path.join(
 
 function swift6NonisolatedBridgeDispatch(src: string): string {
   return src
-    .replace('\npublic enum BridgeDispatch: Sendable {', '\nnonisolated public enum BridgeDispatch: Sendable {')
-    .replace('\ninternal enum BridgeDispatchContext', '\nnonisolated internal enum BridgeDispatchContext')
+    .replace(
+      '\npublic enum BridgeDispatch: Sendable {',
+      '\nnonisolated public enum BridgeDispatch: Sendable {',
+    )
+    .replace(
+      '\ninternal enum BridgeDispatchContext',
+      '\nnonisolated internal enum BridgeDispatchContext',
+    )
     .replace('\npublic func bridgeKitDispatch<', '\nnonisolated public func bridgeKitDispatch<')
-    .replace('\ninternal func bridgeKitRunOnMain<', '\nnonisolated internal func bridgeKitRunOnMain<')
-    .replace('\ninternal func bridgeKitIsMainThread', '\nnonisolated internal func bridgeKitIsMainThread')
-    .replace('\ninternal struct BridgeDispatchBox', '\nnonisolated internal struct BridgeDispatchBox');
+    .replace(
+      '\ninternal func bridgeKitRunOnMain<',
+      '\nnonisolated internal func bridgeKitRunOnMain<',
+    )
+    .replace(
+      '\ninternal func bridgeKitIsMainThread',
+      '\nnonisolated internal func bridgeKitIsMainThread',
+    )
+    .replace(
+      '\ninternal struct BridgeDispatchBox',
+      '\nnonisolated internal struct BridgeDispatchBox',
+    );
 }
 
 function swift6NonisolatedBridgeState(src: string): string {
   return src
     .replace('\npublic final class BridgeState<', '\nnonisolated public final class BridgeState<')
-    .replace('\nprivate final class BridgeStateCore<', '\nnonisolated private final class BridgeStateCore<')
+    .replace(
+      '\nprivate final class BridgeStateCore<',
+      '\nnonisolated private final class BridgeStateCore<',
+    )
     .replace(
       '\ninternal final class BridgeStateSinkToken',
       '\nnonisolated internal final class BridgeStateSinkToken',
     )
-    .replace('\npublic final class BridgeStateSource', '\nnonisolated public final class BridgeStateSource');
+    .replace(
+      '\npublic final class BridgeStateSource',
+      '\nnonisolated public final class BridgeStateSource',
+    );
 }
 
 function swift6NonisolatedRuntimeHelpers(src: string): string {
@@ -921,7 +942,9 @@ export const StateRun = defineContract('compile.state-run', {
     writeGeneratedWithRuntimeStubs(swiftFile as string, combined);
     const gate = swiftcCompileSwift6MainActor(combined);
     if (gate.status !== 0) {
-      throw new Error(`Swift 6 + MainActor compile failed (${gate.status}):\n${gate.stdout}\n${gate.stderr}`);
+      throw new Error(
+        `Swift 6 + MainActor compile failed (${gate.status}):\n${gate.stdout}\n${gate.stderr}`,
+      );
     }
 
     const workspace = makeWorkspace('state-run-runtime');
@@ -940,7 +963,9 @@ export const StateRun = defineContract('compile.state-run', {
         { cwd: repoRoot, encoding: 'utf8' },
       );
       if (compile.status !== 0) {
-        throw new Error(`Swift ${swiftVersion} BridgeState program failed to compile:\n${compile.stderr}`);
+        throw new Error(
+          `Swift ${swiftVersion} BridgeState program failed to compile:\n${compile.stderr}`,
+        );
       }
       const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8' });
       if (run.status !== 0) {
