@@ -12,6 +12,7 @@ interface BridgeKitApi {
         definition: BridgeContractDefinition<P, C>,
         scope: Scope = Scope.Global,
         eager: Boolean = false,
+        dispatch: BridgeDispatch = BridgeDispatch.Engine,
         factory: () -> P,
     ): Binding
 
