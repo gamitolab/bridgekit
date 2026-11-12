@@ -415,78 +415,179 @@ describe('Contract() hook form', () => {
 });
 
 // ---- Unobserved reads go through transport.stateRead ---------------------------
-// LoopbackTransport.notifyStateChange is the loopback's native-held state store (what a
-// native provider's pushes land in). Loopback cannot announce native readiness, so
-// isProvided() stays false in these tests; only the state read path is exercised.
+// A loopback that behaves like a native host: the contract is announced as native-provided
+// at connect (nativeProvided) and its state lives in the loopback store, which answers
+// stateRead the way native does (bare value, null when nothing stored, last known after
+// the provider left). Status comes from readiness, never from the read.
 
-describe('unobserved handle reads (native-held state)', () => {
-  const GLOBAL = { kind: 'global' } as const;
+const RtContract = defineContract('contract-handle.read-through.loopback.test', {
+  state: {
+    session: State(t.object({ loggedIn: t.boolean() }), { loggedIn: false }),
+    language: State(t.literals('ca', 'es'), 'ca'),
+    blob: State(t.json(), null),
+    note: State(t.nullable(t.string()), 'none'),
+  },
+});
+const RT_GLOBAL = { kind: 'global' } as const;
 
-  test('an unobserved read returns the latest native value and provided', () => {
-    const { bridgekit, transport } = createTestBridge();
-    const handle = HostContract.getState(bridgekit).state.session;
+class NativeHostLoopback extends LoopbackTransport {
+  dispatcher: JsDispatcher | null = null;
+  constructor(private readonly provided: boolean) {
+    super();
+  }
+  override connect(dispatcher: JsDispatcher): ConnectResult {
+    this.dispatcher = dispatcher;
+    const result = super.connect(dispatcher);
+    return {
+      ...result,
+      nativeProvided: this.provided ? [{ contractId: RtContract.id, scope: RT_GLOBAL }] : [],
+    };
+  }
+  setNative(key: string, value: unknown): void {
+    this.notifyStateChange(RtContract.id, RT_GLOBAL, key, value);
+  }
+  unprovideNative(): void {
+    for (const key of Object.keys(RtContract.descriptor.state)) {
+      this.notifyStateChange(RtContract.id, RT_GLOBAL, key, undefined);
+    }
+    this.dispatcher?.onStateWrite({
+      op: 'unprovide',
+      contractId: RtContract.id,
+      member: '',
+      scope: RT_GLOBAL,
+      correlationId: '',
+      epoch: this.currentEpoch,
+      seq: 2,
+    });
+  }
+}
 
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
+function nativeHost(provided = true) {
+  const transport = new NativeHostLoopback(provided);
+  const bridgekit = new BridgeKitJs(transport);
+  bridgekit.connect();
+  return { bridgekit, transport };
+}
+
+describe('LoopbackTransport.stateRead answers like native', () => {
+  const env = (member: string) => ({
+    op: 'stateRead' as const,
+    contractId: RtContract.id,
+    member,
+    scope: RT_GLOBAL,
+    correlationId: 'c',
+    epoch: 0,
+  });
+
+  test('null when nothing stored, the value when stored, last known after unprovide', () => {
+    const { transport } = nativeHost();
+    expect(transport.stateRead(env('language'))).toEqual({ ok: true, value: null });
+    transport.setNative('language', 'es');
+    expect(transport.stateRead(env('language'))).toEqual({ ok: true, value: 'es' });
+    transport.unprovideNative();
+    expect(transport.stateRead(env('language'))).toEqual({ ok: true, value: 'es' });
+  });
+});
+
+describe('unobserved handle reads through a native-like loopback', () => {
+  test('object state with a live value', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('session', { loggedIn: true });
+    const handle = RtContract.getState(bridgekit).state.session;
     expect(handle.get()).toEqual({ loggedIn: true });
     expect(handle.status()).toBe('provided');
-
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    transport.setNative('session', { loggedIn: false });
     expect(handle.get()).toEqual({ loggedIn: false });
   });
 
-  test('agrees with useBridgeState on the same value', () => {
-    const { bridgekit, transport } = createTestBridge();
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'language', 'es');
-    const handle = HostContract.getState(bridgekit).state.language;
+  test('primitive state', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('language', 'es');
+    const handle = RtContract.getState(bridgekit).state.language;
     expect(handle.get()).toBe('es');
     expect(handle.status()).toBe('provided');
+  });
 
-    const { result } = renderHook(() => useBridgeState(asContract, 'language'), {
-      wrapper: withBridgeKit(createTestBridgeWithState('language', 'es')),
-    });
+  test('t.json() state returns the bare value', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('blob', { a: [1, 2] });
+    const handle = RtContract.getState(bridgekit).state.blob;
+    expect(handle.get()).toEqual({ a: [1, 2] });
+    expect(handle.status()).toBe('provided');
+  });
+
+  test('nullable state holding null is a real value', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('note', null);
+    const handle = RtContract.getState(bridgekit).state.note;
+    expect(handle.get()).toBeNull();
+    expect(handle.status()).toBe('provided');
+  });
+
+  test('no provider: initial value, unprovided, no stateRead', () => {
+    const { bridgekit, transport } = nativeHost(false);
+    const read = jest.spyOn(transport, 'stateRead');
+    transport.setNative('language', 'es');
+    const handle = RtContract.getState(bridgekit).state.language;
+    expect(handle.get()).toBe('ca');
+    expect(handle.status()).toBe('unprovided');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test('after unprovide: the mirror value with unprovided, not the last known native value', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('language', 'es');
+    const host = RtContract.getState(bridgekit);
+    expect(host.state.language.get()).toBe('es');
+    transport.unprovideNative();
+    expect(host.isProvided()).toBe(false);
+    expect(host.state.language.status()).toBe('unprovided');
+    expect(host.state.language.get()).toBe('ca');
+  });
+
+  test('agrees with useBridgeState on a provided value', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('language', 'es');
+    expect(RtContract.getState(bridgekit).state.language.get()).toBe('es');
+    const other = nativeHost();
+    other.transport.setNative('language', 'es');
+    const { result } = renderHook(
+      () => useBridgeState(RtContract as unknown as BridgeContract<unknown>, 'language'),
+      { wrapper: withBridgeKit(other.bridgekit) },
+    );
     expect(result.current).toEqual({ value: 'es', status: 'provided' });
   });
 
-  test('an unobserved read on an unprovided contract returns the initial and unprovided', () => {
-    const { bridgekit } = createTestBridge();
-    const handle = HostContract.getState(bridgekit).state.session;
-    expect(handle.get()).toEqual({ loggedIn: false });
-    expect(handle.status()).toBe('unprovided');
-  });
-
-  test('repeated unobserved reads are referentially stable until the native value changes', () => {
-    const { bridgekit, transport } = createTestBridge();
-    const handle = HostContract.getState(bridgekit).state.session;
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
+  test('repeated reads are referentially stable until the native value changes', () => {
+    const { bridgekit, transport } = nativeHost();
+    transport.setNative('session', { loggedIn: true });
+    const handle = RtContract.getState(bridgekit).state.session;
     const first = handle.get();
     expect(handle.get()).toBe(first);
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    transport.setNative('session', { loggedIn: false });
     expect(handle.get()).not.toBe(first);
   });
 
   test('a read never starts an observation', () => {
-    const { bridgekit, transport } = createTestBridge();
+    const { bridgekit, transport } = nativeHost();
     const observe = jest.spyOn(transport, 'stateObserve');
-    const handle = HostContract.getState(bridgekit).state.session;
+    const handle = RtContract.getState(bridgekit).state.session;
     handle.get();
     handle.status();
     expect(observe).not.toHaveBeenCalled();
   });
 
   test('observed path is unchanged: no stateRead, cached snapshot, stable between pushes', () => {
-    const { bridgekit, transport } = createTestBridge();
+    const { bridgekit, transport } = nativeHost();
     const read = jest.spyOn(transport, 'stateRead');
-    const handle = HostContract.getState(bridgekit).state.session;
+    const handle = RtContract.getState(bridgekit).state.session;
     const unsub = handle.subscribe(() => {});
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: true });
-
+    transport.setNative('session', { loggedIn: true });
     const first = handle.get();
     expect(first).toEqual({ loggedIn: true });
     expect(handle.get()).toBe(first);
     expect(handle.status()).toBe('provided');
-    expect(read).not.toHaveBeenCalled();
-
-    transport.notifyStateChange(HostContract.id, GLOBAL, 'session', { loggedIn: false });
+    transport.setNative('session', { loggedIn: false });
     expect(handle.get()).toEqual({ loggedIn: false });
     expect(read).not.toHaveBeenCalled();
     unsub();
@@ -514,19 +615,17 @@ describe('unobserved handle reads (native-held state)', () => {
       'returns an error',
       () => ({ ok: false as const, code: 'PROVIDER_ERROR' as const, message: 'x' }),
     ],
-    ['returns an undecodable value', () => ({ ok: true as const, value: { loggedIn: 'nope' } })],
+    [
+      'returns a value that fails validation',
+      () => ({ ok: true as const, value: { loggedIn: 'nope' } }),
+    ],
+    ['returns null for a non-nullable schema', () => ({ ok: true as const, value: null })],
   ])('a stateRead that %s falls back to the mirror snapshot', (_name, impl) => {
-    const { bridgekit, transport } = createTestBridge();
-    const handle = HostContract.getState(bridgekit).state.session;
+    const { bridgekit, transport } = nativeHost();
+    const handle = RtContract.getState(bridgekit).state.session;
     jest.spyOn(transport, 'stateRead').mockImplementation(impl as never);
     expect(() => handle.get()).not.toThrow();
     expect(handle.get()).toEqual({ loggedIn: false });
     expect(handle.status()).toBe('initial');
   });
 });
-
-function createTestBridgeWithState(key: string, value: unknown): BridgeKitJs {
-  const { bridgekit, transport } = createTestBridge();
-  transport.notifyStateChange(HostContract.id, { kind: 'global' }, key, value);
-  return bridgekit;
-}

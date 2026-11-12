@@ -305,7 +305,16 @@ export class NitroBridgeTransport implements BridgeTransport {
     const tagged = { ...env, epoch: this._epoch };
     try {
       const raw = this._getState().read(envelopeToMap(tagged) as unknown as AnyMap);
-      return mapToResult(raw as unknown as Record<string, unknown>);
+      const result = mapToResult(raw as unknown as Record<string, unknown>);
+      if (!result.ok) return result;
+      // Native answers {ok:true, value:{v:<value>}} (Router.kt / Router.swift stateRead:
+      // okEnv(["v": value.valueOrNull()])). Unwrap v here so BridgeTransport.stateRead is
+      // the bare encoded value, like stateObserve's onChange. A missing v (a nil dropped
+      // by the iOS NSDictionary seam) is native's null.
+      const wrapped = result.value as { v?: unknown } | null | undefined;
+      const value =
+        wrapped !== null && typeof wrapped === 'object' && 'v' in wrapped ? wrapped.v : null;
+      return { ok: true, value: value === undefined ? null : value };
     } catch (err) {
       return {
         ok: false,
