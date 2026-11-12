@@ -102,8 +102,12 @@ The workflow refuses to publish unless all of the following hold:
   Swift job: compiler harness, iOS engine typecheck, `swift test`, seam
   linkage and symbol retention). New PR gates belong in `ci-baseline.yml`;
 - for `core-v*` also: `iOS Nitro` (builds the BridgeKitNitro pod in
-  `apps/example` and runs its XCTests), which is path-filtered on pull
-  requests.
+  `apps/example` and runs its XCTests) and `iOS Brownfield Package`
+  (Release-packages `apps/example-callstack-brownfield` with
+  `brownfield package:ios`, device + simulator, then builds its Node-free
+  native host against the XCFrameworks). Both are path-filtered on pull
+  requests and unconditional for a core release. The package job takes
+  roughly 35-60 minutes.
 
 It then publishes with npm provenance under the dist-tag derived above.
 
