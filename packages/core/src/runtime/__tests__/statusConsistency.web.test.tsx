@@ -183,14 +183,19 @@ function fakeNative() {
       lastKnown.set(member, v);
       notify(member, { v });
     },
-    /** Native provider closes: StateStore.markUnprovided (one gone) + readiness delta. */
-    unprovide() {
+    /**
+     * Native provider closes: StateStore.markUnprovided (one gone) then the readiness
+     * delta, as Router.kt:498-508 / Router.swift:798-808 send them; `delta-first`
+     * reverses the order.
+     */
+    unprovide(order: 'gone-first' | 'delta-first' = 'gone-first') {
       provided = false;
+      if (order === 'delta-first') delta('unprovide');
       for (const member of Array.from(stored.keys())) {
         stored.delete(member);
         notify(member, { status: 'gone' });
       }
-      delta('unprovide');
+      if (order === 'gone-first') delta('unprovide');
     },
     /** A gone signal with no readiness change (Replacing grace expiry). */
     gone(member: string) {
@@ -303,7 +308,7 @@ describe('status consistency through a Nitro fake', () => {
     expect(unobservedRead(unobserved)).toEqual({ status: 'provided', value: 'ca' });
   });
 
-  test('native provider goes away: stale with the last value everywhere', () => {
+  test('native provider goes away: unprovided with the descriptor initial everywhere', () => {
     const { native, observed, unobserved } = nitroPair();
     native.preProvide({ language: 'es' });
     observed.connect();
@@ -317,11 +322,42 @@ describe('status consistency through a Nitro fake', () => {
       native.unprovide();
     });
 
-    expectAll(paths.reads(), { status: 'stale', value: 'es' });
-    expect(unobservedRead(unobserved)).toEqual({ status: 'stale', value: 'es' });
+    expectAll(paths.reads(), { status: 'unprovided', value: 'ca' });
+    expect(unobservedRead(unobserved)).toEqual({ status: 'unprovided', value: 'ca' });
+    // A runtime that connects (and takes its handle) after the close agrees.
+    const late = new BridgeKitJs(new NitroBridgeTransport());
+    late.connect();
+    expect(unobservedRead(late)).toEqual({ status: 'unprovided', value: 'ca' });
   });
 
-  test('native provider goes away before anyone read it: stale with native last known', () => {
+  test('a mirror hydrated from the connect snapshot and first read after the close: descriptor initial', () => {
+    const { native, unobserved } = nitroPair();
+    native.preProvide({ language: 'es' });
+    unobserved.connect();
+
+    native.unprovide();
+
+    expect(unobservedRead(unobserved)).toEqual({ status: 'unprovided', value: 'ca' });
+  });
+
+  test('native provider goes away, readiness delta before the gone: same result', () => {
+    const { native, observed, unobserved } = nitroPair();
+    native.preProvide({ language: 'es' });
+    observed.connect();
+    unobserved.connect();
+    expect(unobservedRead(unobserved)).toEqual({ status: 'provided', value: 'es' });
+    const paths = observe(observed);
+    mounted.push(paths);
+
+    act(() => {
+      native.unprovide('delta-first');
+    });
+
+    expectAll(paths.reads(), { status: 'unprovided', value: 'ca' });
+    expect(unobservedRead(unobserved)).toEqual({ status: 'unprovided', value: 'ca' });
+  });
+
+  test('native provider goes away before anyone read it: unprovided with the descriptor initial', () => {
     const { native, observed, unobserved } = nitroPair();
     native.preProvide({ language: 'es' });
     observed.connect();
@@ -335,22 +371,27 @@ describe('status consistency through a Nitro fake', () => {
       native.unprovide();
     });
 
-    expectAll(paths.reads(), { status: 'stale', value: 'es' });
+    expectAll(paths.reads(), { status: 'unprovided', value: 'ca' });
     expect({ status: handle.status(), value: handle.get() }).toEqual({
-      status: 'stale',
-      value: 'es',
+      status: 'unprovided',
+      value: 'ca',
     });
   });
 
-  test('observed: a second gone (grace expiry) moves stale to unprovided, value kept', () => {
+  test('observed: a gone with no readiness loss is stale; a second gone (grace expiry) moves it to unprovided, value kept', () => {
+    // The JS-provided Replacing path (epoch swap or JS unprovide): native pushed the
+    // value with no native readiness, then gone, 250 ms, gone, and no readiness delta.
     const { native, observed } = nitroPair();
-    native.preProvide({ language: 'es' });
     observed.connect();
     const paths = observe(observed);
     mounted.push(paths);
+    act(() => {
+      native.set('language', 'es');
+    });
+    expectAll(paths.reads(), { status: 'provided', value: 'es' });
 
     act(() => {
-      native.unprovide();
+      native.gone('language');
     });
     expectAll(paths.reads(), { status: 'stale', value: 'es' });
 
@@ -358,6 +399,24 @@ describe('status consistency through a Nitro fake', () => {
       native.gone('language');
     });
     expectAll(paths.reads(), { status: 'unprovided', value: 'es' });
+  });
+
+  test('close then re-provide before the value push: provided with the descriptor initial', () => {
+    const { native, observed, unobserved } = nitroPair();
+    native.preProvide({ language: 'es' });
+    observed.connect();
+    unobserved.connect();
+    const paths = observe(observed);
+    mounted.push(paths);
+    act(() => {
+      native.unprovide();
+    });
+
+    act(() => {
+      native.provide();
+    });
+
+    expectAll(paths.reads(), { status: 'provided', value: 'ca' });
   });
 
   test('a native provider that returns is provided again everywhere', () => {
@@ -502,6 +561,6 @@ describe('useSyncExternalStore snapshot stability', () => {
       native.unprovide();
     });
     expect(result.current).not.toBe(before);
-    expect(result.current).toEqual({ status: 'stale', value: 'es' });
+    expect(result.current).toEqual({ status: 'unprovided', value: 'ca' });
   });
 });

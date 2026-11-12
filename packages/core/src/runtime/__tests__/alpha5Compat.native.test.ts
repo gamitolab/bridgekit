@@ -173,9 +173,15 @@ class Alpha5Native {
     for (const o of this.observers) if (o.member === member) o.onChange({ v: value });
   }
 
-  /** Native provider binding closes: readiness delta, {status:'gone'}, no stream terminal. */
-  closeBinding(): void {
+  /**
+   * Native provider binding closes: readiness delta and {status:'gone'}, no stream
+   * terminal. The engines send the gone first (StateStore.markUnprovided inside
+   * Router.removeBinding, then the delta: Router.kt:498-508, Router.swift:798-808);
+   * the default `delta-first` sends them the other way round.
+   */
+  closeBinding(order: 'gone-first' | 'delta-first' = 'delta-first'): void {
     this.provided = false;
+    if (order === 'gone-first') this.gone();
     this.seq += BigInt(1);
     for (const cb of this.stateWriteCallbacks) {
       cb({
@@ -188,8 +194,13 @@ class Alpha5Native {
         correlationId: '',
       });
     }
-    for (const o of this.observers) o.onChange({ status: 'gone' });
+    if (order === 'delta-first') this.gone();
     // Router.kt:438 cancelAllStreamJobs(): consumers get nothing.
+  }
+
+  /** A gone with no readiness change (a Replacing transition). */
+  gone(): void {
+    for (const o of this.observers) o.onChange({ status: 'gone' });
   }
 }
 
@@ -259,12 +270,35 @@ describe('alpha.5 host: (c) state read and observe', () => {
     unsub();
   });
 
-  it('{status:"gone"} on provider loss marks the observed value stale, value kept', () => {
+  it.each([
+    ['gone-first', 'observed'],
+    ['delta-first', 'observed'],
+    ['gone-first', 'unobserved'],
+    ['delta-first', 'unobserved'],
+  ] as const)('binding close (%s), %s handle: unprovided with the descriptor initial', (order, mode) => {
+    native.store.set('language', 'es');
+    const bk = connectJs();
+    const handle = NativeHost.getState(bk).state.language;
+    const seen: string[] = [];
+    const unsub = mode === 'observed' ? handle.subscribe((v) => seen.push(v)) : () => {};
+    expect(handle.get()).toBe('es');
+
+    native.closeBinding(order);
+
+    expect({ status: handle.status(), value: handle.get() }).toEqual({
+      status: 'unprovided',
+      value: 'ca',
+    });
+    if (mode === 'observed') expect(seen.at(-1)).toBe('ca');
+    unsub();
+  });
+
+  it('{status:"gone"} with no readiness loss marks the observed value stale, value kept', () => {
     native.store.set('language', 'es');
     const bk = connectJs();
     const handle = NativeHost.getState(bk).state.language;
     const unsub = handle.subscribe(() => {});
-    native.closeBinding();
+    native.gone();
     expect(handle.get()).toBe('es');
     expect(handle.status()).toBe('stale');
     unsub();
