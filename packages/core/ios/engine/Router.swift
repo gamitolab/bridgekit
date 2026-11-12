@@ -296,7 +296,8 @@ internal final class Router {
         } catch let e as BridgeKitError where e.code == "METHOD_NOT_FOUND" {
             return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.message)", contractId, member, scope)
         } catch let e as BridgeUnknownMemberError {
-            return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.description)", contractId, member, scope)
+            // Same tail as Android's generated sync sentinel: "Unknown sync member: <m>".
+            return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': Unknown sync member: \(e.member)", contractId, member, scope)
         } catch {
             return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(type(of: error)): \(bridgeKitErrorText(error))", contractId, member, scope)
         }

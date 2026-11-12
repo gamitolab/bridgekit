@@ -57,7 +57,8 @@ final class UnknownMemberTests: XCTestCase {
     func test_invokeSyncOfAnUnknownMemberIsMethodNotFound() {
         let result = makeRouter().invokeSync(env: env)
         XCTAssertEqual(result["code"] as? String, "METHOD_NOT_FOUND")
-        XCTAssertEqual(result["message"] as? String, "No sync method 'nope' in contract '\(Self.contractId)': Unknown member: nope")
+        // Exact Android text (Router.kt + the generated "Unknown sync member: <m>" sentinel).
+        XCTAssertEqual(result["message"] as? String, "No sync method 'nope' in contract '\(Self.contractId)': Unknown sync member: nope")
     }
 
     func test_streamOfAnUnknownMemberEndsWithMethodNotFound() {
