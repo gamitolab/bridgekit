@@ -107,47 +107,31 @@ internal final class OutboundCallerImpl: OutboundCaller {
                 }
 
                 let streamId = "js_\(self.contractId)_\(member)_\(OutboundCallerImpl.nextStreamId())"
+                let contractId = self.contractId
 
-                // AsyncStream.makeStream() is iOS 16+; use the closure-based init for iOS 15.1 compat.
-                var valCont: AsyncStream<[String: Any?]>.Continuation!
-                let valStream = AsyncStream<[String: Any?]> { cont in valCont = cont }
-
-                var endCont: AsyncStream<[String: Any?]>.Continuation!
-                let endStream = AsyncStream<[String: Any?]> { cont in endCont = cont }
-
-                self.router.lock.lock()
-                self.router.jsStreamChannels[streamId] = (valStream, valCont!)
-                self.router.jsStreamEndContinuations[streamId] = endCont!
-                self.router.lock.unlock()
-
-                let valuePump = Task {
-                    for await valueMap in valStream {
-                        continuation.yield(valueMap["v"])
-                    }
-                }
-
-                let endPump = Task {
-                    for await end in endStream {
-                        valuePump.cancel()
+                // emitFromJs / endFromJs write straight into `continuation`, in the
+                // order JS sends them: every value arrives before the terminal.
+                let sink = JsStreamSink(
+                    onValue: { value in continuation.yield(value) },
+                    onEnd: { end in
                         if end["ok"] as? Bool == true {
                             continuation.finish()
                         } else {
-                            continuation.finish(throwing: BridgeKitError.fromEnvelope(end, contractId: self.contractId))
+                            continuation.finish(throwing: BridgeKitError.fromEnvelope(end, contractId: contractId))
                         }
-                        return
                     }
-                }
+                )
+                self.router.lock.lock()
+                self.router.jsStreams[streamId] = sink
+                self.router.lock.unlock()
 
                 var openEnv = self.buildEnvelope(op: "streamOpen", member: member, payload: payload)
                 openEnv["streamId"] = streamId
                 callbacks.onStreamOpen(openEnv)
 
                 continuation.onTermination = { _ in
-                    valuePump.cancel()
-                    endPump.cancel()
                     self.router.lock.lock()
-                    self.router.jsStreamChannels.removeValue(forKey: streamId)
-                    self.router.jsStreamEndContinuations.removeValue(forKey: streamId)
+                    self.router.jsStreams.removeValue(forKey: streamId)
                     self.router.lock.unlock()
                     let closeEnv: [String: Any?] = ["streamId": streamId, "reason": "native-close"]
                     callbacks.onStreamClose(closeEnv)

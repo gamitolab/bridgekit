@@ -36,13 +36,19 @@ final class JsDispatcherCallbacks {
     }
 }
 
-// MARK: - JS stream channel types
+// MARK: - JS stream sink
 
-/// Bidirectional async pipe for one JS→native stream.
-typealias JsStreamChannel = (
-    stream: AsyncStream<[String: Any?]>,
-    continuation: AsyncStream<[String: Any?]>.Continuation
-)
+/// Receiving end of one JS→native stream. Values and the end are written straight
+/// into the native consumer's stream in the order JS sends them (B-14: there used
+/// to be two independent pumps, so values emitted just before the end were lost).
+internal final class JsStreamSink {
+    let onValue: (Any?) -> Void
+    let onEnd: ([String: Any?]) -> Void
+    init(onValue: @escaping (Any?) -> Void, onEnd: @escaping ([String: Any?]) -> Void) {
+        self.onValue = onValue
+        self.onEnd = onEnd
+    }
+}
 
 // MARK: - Router
 
@@ -90,9 +96,8 @@ internal final class Router {
 
     // MARK: JS-consume stream tracking
 
-    // Value is (AsyncStream, its continuation) so emitFromJs can push values.
-    internal var jsStreamChannels: [String: JsStreamChannel] = [:]
-    internal var jsStreamEndContinuations: [String: AsyncStream<[String: Any?]>.Continuation] = [:]
+    // streamId → sink of an open JS→native stream. Guarded by lock.
+    internal var jsStreams: [String: JsStreamSink] = [:]
 
     // MARK: Native→JS stream pump tracking
 
@@ -278,16 +283,10 @@ internal final class Router {
         streamHub.cancelAll()
         streamHub = StreamHub(lock: lock)
 
-        // Close all JS→native stream channels (atomic with epoch increment, both inside lock).
-        for (_, channel) in jsStreamChannels {
-            channel.continuation.finish()
-        }
-        jsStreamChannels.removeAll()
-        for (_, endCont) in jsStreamEndContinuations {
-            endCont.yield(["ok": false, "code": "BRIDGE_NOT_READY", "message": "Epoch swap: prior stream invalidated"])
-            endCont.finish()
-        }
-        jsStreamEndContinuations.removeAll()
+        // Take all JS→native streams (atomic with the epoch increment); they are
+        // ended outside the lock below.
+        let staleJsStreams = Array(jsStreams.values)
+        jsStreams.removeAll()
 
         parkBuffer.failAllPending()
 
@@ -303,6 +302,9 @@ internal final class Router {
 
         // Notify observers OUTSIDE lock.
         stateStore.notifyGoneSnapshots(goneSnapshots)
+        for sink in staleJsStreams {
+            sink.onEnd(["ok": false, "code": "BRIDGE_NOT_READY", "message": "Epoch swap: prior stream invalidated"])
+        }
 
         notifyConnectionListeners(epoch: newEpoch)
 
@@ -475,20 +477,19 @@ internal final class Router {
 
     func emitFromJs(streamId: String, value: [String: Any?]) {
         lock.lock()
-        let channel = jsStreamChannels[streamId]
+        let sink = jsStreams[streamId]
         lock.unlock()
-        // AsyncStream yields are non-blocking; if the consumer cancelled, this is a no-op.
-        channel?.continuation.yield(value)
+        // Non-blocking yield into the consumer's stream; no-op once it ended.
+        sink?.onValue(value["v"] ?? nil)
     }
 
     // MARK: endFromJs
 
     func endFromJs(streamId: String, end: [String: Any?]) {
         lock.lock()
-        let endCont = jsStreamEndContinuations[streamId]
+        let sink = jsStreams.removeValue(forKey: streamId)
         lock.unlock()
-        endCont?.yield(end)
-        endCont?.finish()
+        sink?.onEnd(end)
     }
 
     // MARK: stateRead
