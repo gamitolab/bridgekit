@@ -103,10 +103,6 @@ function swift6YieldHelpers(): string[] {
   ];
 }
 
-function swiftPumpStem(memberName: string): string {
-  return `bk${toPascalCase(memberName)}`;
-}
-
 /** Unwrap optional/nullable to the first structured/primitive inner node. */
 function unwrapWrappers(node: SchemaNode): SchemaNode {
   let inner = node;
