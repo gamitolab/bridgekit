@@ -294,12 +294,17 @@ export function assembleSwiftContractFile(parts: {
   hashLines.push(`        super.init(`);
   hashLines.push(`            id: ${swiftStringLiteral(id)},`);
   hashLines.push(`            contractHash: ${swiftStringLiteral(hash)},`);
-  hashLines.push(`            memberHashes: [`);
-  for (let i = 0; i < memberHashPairs.length; i++) {
-    const comma = i < memberHashPairs.length - 1 ? ',' : '';
-    hashLines.push(`                ${memberHashPairs[i]}${comma}`);
+  if (memberHashPairs.length === 0) {
+    // A contract with no members: `[ ]` would be an empty array literal.
+    hashLines.push(`            memberHashes: [:]`);
+  } else {
+    hashLines.push(`            memberHashes: [`);
+    for (let i = 0; i < memberHashPairs.length; i++) {
+      const comma = i < memberHashPairs.length - 1 ? ',' : '';
+      hashLines.push(`                ${memberHashPairs[i]}${comma}`);
+    }
+    hashLines.push(`            ]`);
   }
-  hashLines.push(`            ]`);
   hashLines.push(`        )`);
   const contractInner = [
     `    ${access}init() {`,

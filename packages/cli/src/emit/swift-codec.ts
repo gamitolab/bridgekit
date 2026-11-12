@@ -40,6 +40,20 @@ const NULL_HELPER_FN = `static func isBridgeNull(_ value: Any?) -> Bool {
     return isBridgeNull(wrapped.value)
 }`;
 
+// t.binary() travels as standard Base64. Every platform emits it padded and
+// accepts it padded or unpadded; Foundation's Data(base64Encoded:) rejects a
+// missing pad, so restore it first. Input that already carries '=' is passed
+// as is (the pad count must then be right), a length of 4n+1 is never valid,
+// and characters outside the alphabet still fail.
+const BASE64_HELPER_KEY = '#decodeBridgeBase64';
+const BASE64_HELPER_FN = `static func decodeBridgeBase64(_ string: String) -> Data? {
+    if string.contains("=") { return Data(base64Encoded: string) }
+    let remainder = string.utf8.count % 4
+    if remainder == 1 { return nil }
+    let padding = remainder == 0 ? "" : String(repeating: "=", count: 4 - remainder)
+    return Data(base64Encoded: string + padding)
+}`;
+
 export class SwiftCodecWalker {
   private readonly emitter: SwiftTypeEmitter;
   private readonly className: string;
@@ -65,6 +79,15 @@ export class SwiftCodecWalker {
       this.register(NULL_HELPER_FN);
     }
     return `${this.className}Codecs.isBridgeNull(${raw})`;
+  }
+
+  /** `Data?` from a Base64 string expression, padded or unpadded. */
+  private base64Data(stringExpr: string): string {
+    if (!this.registered.has(BASE64_HELPER_KEY)) {
+      this.registered.add(BASE64_HELPER_KEY);
+      this.register(BASE64_HELPER_FN);
+    }
+    return `${this.className}Codecs.decodeBridgeBase64(${stringExpr})`;
   }
 
   private typeName(node: SchemaNode, ctxName: string): string {
@@ -120,7 +143,7 @@ export class SwiftCodecWalker {
       case 'int64':
         return `try Int64((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Int64", actualValue: ${expr})) ?? bridgeKitThrow(path: "result", expectedType: "Int64", actualValue: ${expr})`;
       case 'binary':
-        return `try (Data(base64Encoded: try ((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`;
+        return `try (${this.base64Data(`try ((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`)} ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`;
       default:
         return this.decodeExpr(expr, node, ctxName, 'result');
     }
@@ -256,7 +279,7 @@ export class SwiftCodecWalker {
         return `try Date(timeIntervalSince1970: Double((${raw} as? Int64) ?? Int64(try ((${raw} as? Double) ?? ${decodeFailure('Date')}))) / 1000.0)`;
 
       case 'binary':
-        return `try (Data(base64Encoded: try ((${raw} as? String) ?? ${decodeFailure('Data')})) ?? ${decodeFailure('Data')})`;
+        return `try (${this.base64Data(`try ((${raw} as? String) ?? ${decodeFailure('Data')})`)} ?? ${decodeFailure('Data')})`;
 
       case 'enum': {
         const typeName = this.typeName(node, ctxName);
