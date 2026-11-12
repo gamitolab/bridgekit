@@ -54,6 +54,10 @@ internal final class JsStreamSink {
 
 internal final class Router {
 
+    /// Values a stream buffers for a slow consumer before dropping the oldest,
+    /// in each direction. Same as Android's Router.STREAM_BUFFER_CAPACITY.
+    internal static let STREAM_BUFFER_CAPACITY = 64
+
     // MARK: Engine lock
 
     /// All sync paths run fully inside this lock. Never hold it across an `await`.

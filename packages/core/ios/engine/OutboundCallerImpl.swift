@@ -139,7 +139,9 @@ internal final class OutboundCallerImpl: OutboundCaller {
     /// Router.jsStreamChannels holds the write-side continuation so emitFromJs/endFromJs
     /// can push values into it.
     public func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
-        return AsyncThrowingStream<Any?, Error> { continuation in
+        // Bounded like Android's consumer channel: a slow native consumer drops the
+        // oldest values (counted in BridgeKitDiagnostics), never an unbounded backlog.
+        return AsyncThrowingStream<Any?, Error>(bufferingPolicy: .bufferingNewest(Router.STREAM_BUFFER_CAPACITY)) { continuation in
             Task {
                 let callbacks: JsDispatcherCallbacks
                 do {
@@ -155,7 +157,11 @@ internal final class OutboundCallerImpl: OutboundCaller {
                 // emitFromJs / endFromJs write straight into `continuation`, in the
                 // order JS sends them: every value arrives before the terminal.
                 let sink = JsStreamSink(
-                    onValue: { value in continuation.yield(value) },
+                    onValue: { value in
+                        if case .dropped = continuation.yield(value) {
+                            BridgeKitDiagnostics.recordDrop()
+                        }
+                    },
                     onEnd: { end in
                         if end["ok"] as? Bool == true {
                             continuation.finish()

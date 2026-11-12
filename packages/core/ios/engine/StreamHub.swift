@@ -238,10 +238,10 @@ internal final class StreamHub {
     ) async {
         do {
             // `.main` bindings: the provider's stream factory runs on the main thread.
-            let stream = openOnMain
+            let provider = openOnMain
                 ? try await bridgeKitRunOnMain(openStream)
                 : openStream()
-            for try await value in stream {
+            for try await value in Self.bounded(provider) {
                 // Snapshot under the lock, fan out OUTSIDE it.
                 guard let snapshot = consumersForValue(value, of: entry, replay: replay) else {
                     return  // closed by its consumers or cancelAll: nothing to deliver
@@ -261,6 +261,29 @@ internal final class StreamHub {
             )
         } catch {
             finish(entry, .error(error.localizedDescription), contractId: contractId, member: member, scope: scope)
+        }
+    }
+
+    /// The provider stream behind a buffer of `Router.STREAM_BUFFER_CAPACITY` values:
+    /// a slow fan-out drops the oldest values (counted in BridgeKitDiagnostics)
+    /// instead of the provider's stream growing without bound. Same policy as
+    /// Android's hub (buffer 64, DROP_OLDEST). Errors and the end pass through;
+    /// cancelling the consumer of the buffer cancels the provider stream.
+    private static func bounded(_ provider: AsyncThrowingStream<Any?, Error>) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(Router.STREAM_BUFFER_CAPACITY)) { continuation in
+            let pump = Task {
+                do {
+                    for try await value in provider {
+                        if case .dropped = continuation.yield(value) {
+                            BridgeKitDiagnostics.recordDrop()
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in pump.cancel() }
         }
     }
 
