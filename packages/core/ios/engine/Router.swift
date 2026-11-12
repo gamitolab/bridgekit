@@ -237,6 +237,8 @@ internal final class Router {
             return Self.errEnv("VALIDATION_FAILED", "Decode failed for '\(member)' on '\(contractId)': \(e.description)", contractId, member, scope)
         } catch let e as BridgeKitError where e.code == "METHOD_NOT_FOUND" {
             return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.message)", contractId, member, scope)
+        } catch let e as BridgeUnknownMemberError {
+            return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.description)", contractId, member, scope)
         } catch {
             return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(error.localizedDescription)", contractId, member, scope)
         }
@@ -801,6 +803,8 @@ internal final class Router {
             return Self.errEnv("TIMEOUT", "Call to '\(member)' on '\(contractId)' timed out after \(callTimeoutMs)ms", contractId, member, scope)
         } catch let e as BridgeKitError where e.code == "METHOD_NOT_FOUND" {
             return Self.errEnv("METHOD_NOT_FOUND", "Unknown member '\(member)' on '\(contractId)': \(e.message)", contractId, member, scope)
+        } catch let e as BridgeUnknownMemberError {
+            return Self.errEnv("METHOD_NOT_FOUND", "Unknown member '\(member)' on '\(contractId)': \(e.description)", contractId, member, scope)
         } catch {
             return Self.errEnv("PROVIDER_ERROR", "\(type(of: error)): \(error.localizedDescription)", contractId, member, scope)
         }

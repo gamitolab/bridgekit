@@ -17,7 +17,10 @@ internal struct HubTerminalError {
 /// Union type for a hub terminal signal.
 internal enum HubTerminal {
     case ok
+    /// Provider failure: PROVIDER_ERROR with this message.
     case error(String)
+    /// Any other error code (e.g. METHOD_NOT_FOUND for an unknown stream member).
+    case failure(code: String, message: String)
 }
 
 // MARK: - StreamHub
@@ -258,6 +261,12 @@ internal final class StreamHub {
             finish(entry, .ok, contractId: contractId, member: member, scope: scope)
         } catch is CancellationError {
             // Cooperative cancel — no terminal emitted. Whoever cancelled closed the entry.
+        } catch let e as BridgeUnknownMemberError {
+            finish(
+                entry,
+                .failure(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)' on '\(contractId)': \(e.description)"),
+                contractId: contractId, member: member, scope: scope
+            )
         } catch {
             finish(entry, .error(error.localizedDescription), contractId: contractId, member: member, scope: scope)
         }
@@ -334,9 +343,11 @@ internal final class StreamHub {
         case .ok:
             return ["ok": true, "value": nil]
         case .error(let msg):
+            return terminalEnv(.failure(code: "PROVIDER_ERROR", message: msg), contractId: contractId, member: member, scope: scope)
+        case .failure(let code, let msg):
             return [
                 "ok": false,
-                "code": "PROVIDER_ERROR",
+                "code": code,
                 "message": msg,
                 "contractId": contractId,
                 "member": member,
