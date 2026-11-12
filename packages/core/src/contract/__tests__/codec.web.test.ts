@@ -149,12 +149,14 @@ describe('codec_web_optional_array_and_tuple_preserve_positions', () => {
     expect(decode(schema, wire)).toEqual(['left', undefined, 'right']);
   });
 
-  it('pins optional(nullable(T)) collection null/undefined collapse as native parity', () => {
+  it('pins optional(nullable(T)) collection null/undefined collapse to null as native parity', () => {
+    // Kotlin List<T?> / Swift [T?] hold one null: the slot cannot say "absent", so an
+    // explicit null and a gap both travel and decode as null (the item admits null).
     const schema = t.array(t.optional(t.nullable(t.number())));
     const wire = encode(schema, [null, undefined, 1]) as unknown[];
 
-    expect(wire).toEqual([null, null, 1]);
-    expect(decode(schema, wire)).toEqual([undefined, undefined, 1]);
+    expect(wire).toStrictEqual([null, null, 1]);
+    expect(decode(schema, wire)).toStrictEqual([null, null, 1]);
   });
 });
 

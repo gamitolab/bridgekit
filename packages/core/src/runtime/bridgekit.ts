@@ -1,7 +1,7 @@
 // BridgeKitJs — main JS-side bridge instance.
 // Wires transport + dispatcher + registry + mirrors + typed proxy.
 
-import { decode, encode, sanitizeAny, validate } from '../contract/codec';
+import { decode, decodeErrorPath, encode, sanitizeAny, validate } from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
 import { isMarkerDescriptor } from '../contract/contract';
 import type {
@@ -11,6 +11,7 @@ import type {
   ResultEnvelope,
 } from '../contract/protocol';
 import { createBridgeError, isBridgeError } from '../contract/protocol';
+import { registerAmbientScope } from '../contract/runtimeAccess';
 import type { AnySchema } from '../contract/schema';
 import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
@@ -70,23 +71,36 @@ function _encodePayload(
 }
 
 /**
- * Decode an inbound native payload against its schema, then validate it.
- * Validation runs on the inbound seam: wire skew is a production concern. A mismatch
- * throws VALIDATION_FAILED with the field path instead of silently coercing.
+ * Decode an inbound native method result against its schema, then validate it.
+ * Validation runs on the inbound seam: wire skew is a production concern. A value
+ * that fails to decode, or decodes but fails validate(), throws VALIDATION_FAILED
+ * with the field path instead of a raw TypeError or a silently coerced value.
  */
 function _decodeAndValidateInbound(
   schema: AnySchema,
   value: unknown,
   contractId: string,
   member: string,
+  scope: BridgeScope,
 ): unknown {
-  const decoded = decode(schema, value);
+  let decoded: unknown;
+  try {
+    decoded = decode(schema, value);
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    const path = decodeErrorPath(error) ?? '';
+    throw createBridgeError(
+      'VALIDATION_FAILED',
+      `[bridgekit] VALIDATION_FAILED: ${contractId}.${member} result decode failed at path "${path}": ${cause}`,
+      { contractId, member, scope, details: { path, cause } },
+    );
+  }
   const result = validate(schema, decoded);
   if (!result.ok) {
     throw createBridgeError(
       'VALIDATION_FAILED',
       `[bridgekit] VALIDATION_FAILED: ${contractId}.${member} result ${result.message} at path "${result.path}"`,
-      { contractId, member, details: { path: result.path } },
+      { contractId, member, scope, details: { path: result.path } },
     );
   }
   return decoded;
@@ -249,6 +263,10 @@ export function setAmbientScope(scope: BridgeScope): void {
 export function getAmbientScope(): BridgeScope {
   return _ambientScope;
 }
+
+// The contract layer reads the ambient scope through runtimeAccess (it never imports
+// the runtime), so getState() honours setAmbientScope in both module formats.
+registerAmbientScope(getAmbientScope);
 
 // ---- BridgeCallOpts -------------------------------------------------------
 
@@ -526,12 +544,11 @@ export class BridgeKitJs {
         }
         record.binding = null;
         this._providerRecords.delete(recordKey);
-        for (const key of Object.keys(contract.descriptor.state)) {
-          transport.pushProviderState(contract.descriptor.id, scope, key, undefined);
-        }
-        // Always send unprovide so native marks the contract gone even if stateless.
+        // "Provider gone" is the unprovide announcement alone: native moves the
+        // contract's state to Replacing (observers get gone, last known kept) and then
+        // Unprovided. No per-key write: `undefined` cannot cross a Nitro AnyMap.
         transport.announceUnprovided(contract.descriptor.id, scope);
-        // Transport mirrors unobserved during the pushes above still cache `provided`.
+        // Transport mirrors that cached `provided` while unobserved settle here, with no grace.
         this._mirrors.markUnprovided(contract as BridgeContract<unknown>, scope);
       };
 
@@ -667,7 +684,7 @@ export class BridgeKitJs {
                     `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
                   );
                 }
-                return _decodeAndValidateInbound(schema, result.value, desc.id, prop);
+                return _decodeAndValidateInbound(schema, result.value, desc.id, prop, scope);
               }
               if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                 if (result.value === undefined) {
@@ -825,7 +842,7 @@ export class BridgeKitJs {
                       `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
                     );
                   }
-                  return _decodeAndValidateInbound(schema, res.value, desc.id, prop);
+                  return _decodeAndValidateInbound(schema, res.value, desc.id, prop, scope);
                 }
                 if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                   if (res.value === undefined) {

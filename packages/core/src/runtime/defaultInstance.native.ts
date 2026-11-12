@@ -4,6 +4,7 @@
 // Metro resolves this file instead of defaultInstance.ts for RN bundles.
 // ---------------------------------------------------------------------------
 
+import { registerDefaultInstance } from '../contract/runtimeAccess';
 import { BridgeKitJs } from './bridgekit';
 import { isBridgeKitDev } from './env';
 import { NitroBridgeTransport } from './nitroTransport';
@@ -54,3 +55,7 @@ export function getDefaultBridgeKit(): BridgeKitJs {
   _default = instance;
   return _default;
 }
+
+// Contract.getState() without a bridgekit argument resolves this instance through
+// runtimeAccess: loading the runtime entry is what makes it available.
+registerDefaultInstance(getDefaultBridgeKit);

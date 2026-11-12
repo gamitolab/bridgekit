@@ -258,7 +258,7 @@ describe('connect hydrates native state and native providers', () => {
       transport.unprovideNative(NativeHost.id);
     });
     expect(bridgekit.isProvided(asNativeHost)).toBe(false);
-    expect(result.current).toEqual({ status: 'stale', value: 'ca' });
+    expect(result.current).toEqual({ status: 'unprovided', value: 'ca' });
   });
 
   test('reconnect hydrates native state again; JS-pushed state is not in the snapshot', () => {

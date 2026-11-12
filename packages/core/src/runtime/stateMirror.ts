@@ -81,7 +81,27 @@ export class StateMirror<T> {
     private readonly _isProvided: ProvidedProbe = () => false,
   ) {
     this._value = initial;
+    this._initial = initial;
     this._snapshot = { value: this._value, status: this._status };
+  }
+
+  // The descriptor initial `unprovided` falls back to. A mirror created from the connect
+  // snapshot (no descriptor yet) starts from the wire value; the descriptor's own initial
+  // replaces it once a typed consumer asks for the mirror (adoptDescriptorInitial).
+  private _initial: T;
+  private _initialFromDescriptor = false;
+  // Settled to `unprovided` before the descriptor initial was known.
+  private _settledWithoutInitial = false;
+
+  /** Records the descriptor initial; corrects a settle that had to use a wire value. */
+  adoptDescriptorInitial(initial: unknown): void {
+    if (this._initialFromDescriptor) return;
+    this._initial = initial as T;
+    this._initialFromDescriptor = true;
+    if (this._settledWithoutInitial && this._status === 'unprovided') {
+      this.markUnprovided(initial);
+    }
+    this._settledWithoutInitial = false;
   }
 
   /**
@@ -179,37 +199,18 @@ export class StateMirror<T> {
   }
 
   /**
-   * Readiness says the provider went away. An observed mirror gets native's own gone
-   * push; an unobserved one misses it, so it settles here to what an observer would
-   * hold: `stale` with native's last known value (stateRead answers it after unprovide),
-   * or with its own value when native has none. Only `provided`/`initial` move; `stale`
-   * and `unprovided` already reflect a gone signal.
+   * Native readiness says the provider is gone (an `unprovide` delta) and no provider
+   * serves this mirror's scope chain any more: `unprovided` with the descriptor initial,
+   * observed or not, like a JS provider close. A native provider has no grace window
+   * (StateStore.markUnprovided goes straight to Unprovided), so nothing is pending.
+   * The rule does not depend on order: a gone that arrived first (`stale`) settles
+   * here, and a gone that arrives after finds `unprovided` and keeps it (_applyRaw).
+   * A gone with no readiness loss (the JS-provided Replacing path) never reaches here.
    */
   settleGone(): void {
-    const transport = this._transport;
-    if (this._subscribers.size > 0 || transport === null || this._isProvided()) return;
-    if (this._status === 'stale' || this._status === 'unprovided') return;
-    let lastKnown: { value: T } | null = null;
-    try {
-      const result = transport.stateRead(this._readEnvelope());
-      if (result.ok && result.value !== null && result.value !== undefined) {
-        const decoded = this._schema ? decode(this._schema, result.value) : result.value;
-        if (!this._schema || validate(this._schema, decoded).ok) {
-          lastKnown = { value: decoded as T };
-        }
-      }
-    } catch {
-      // Keep the mirror's own value.
-    }
-    if (lastKnown !== null) {
-      this._value = lastKnown.value;
-      this._schemalessValue = !this._schema;
-    } else if (this._status !== 'provided') {
-      return; // nothing was ever provided: resolves to `unprovided`
-    }
-    this._status = 'stale';
-    this._updateSnapshot();
-    this._notify();
+    if (this._transport === null || this._isProvided()) return;
+    this.markUnprovided(this._initial);
+    this._settledWithoutInitial = !this._initialFromDescriptor;
   }
 
   /**
@@ -340,8 +341,11 @@ export class StateMirror<T> {
 
   private _applyRaw(raw: unknown, successStatus: MirrorStatus = 'provided'): void {
     if (raw === undefined) {
-      // Provider gone — if we had a value keep it as stale, else unprovided.
-      this._status = this._status === 'provided' ? 'stale' : 'unprovided';
+      // Provider gone: a provided value turns stale (a replacement may follow); a second
+      // gone (grace expiry) or a gone after readiness already settled it is unprovided.
+      const next: MirrorStatus = this._status === 'provided' ? 'stale' : 'unprovided';
+      if (next === this._status) return;
+      this._status = next;
       this._updateSnapshot();
       this._notify();
       return;
@@ -357,6 +361,7 @@ export class StateMirror<T> {
       }
       this._value = decoded as T;
       this._schemalessValue = !this._schema;
+      this._settledWithoutInitial = false;
       this._status = successStatus;
       this._error = undefined;
     } catch (error) {
@@ -661,6 +666,9 @@ export class MirrorRegistry {
     // JD2-002: pass the typed descriptor initial so a failed re-decode of a
     // schema-less hydrated wire value falls back to it instead of leaking raw.
     mirror.setSchema(schema, initial);
+    if (stateDesc !== undefined && 'initial' in stateDesc) {
+      mirror.adoptDescriptorInitial(stateDesc.initial);
+    }
     return mirror as unknown as StateMirror<T>;
   }
 
@@ -680,7 +688,7 @@ export class MirrorRegistry {
     return changed;
   }
 
-  /** Native readiness for `contractId` went away: settle its unobserved mirrors. */
+  /** Native readiness for `contractId` went away: settle its mirrors no provider serves. */
   settleGone(contractId: string): void {
     for (const [key, mirror] of this._mirrors) {
       if (key.startsWith(`${contractId}|`)) mirror.settleGone();

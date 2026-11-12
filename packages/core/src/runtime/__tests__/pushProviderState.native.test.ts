@@ -224,7 +224,7 @@ describe('A. pushProviderState: JS provider → Nitro-style transport.stateWrite
     expect((countCall!.payload as Record<string, unknown>).v).toBe(42);
   });
 
-  it('close() sends undefined-wrapped { v: undefined } for all state keys', () => {
+  it('close() sends only the unprovide announcement, no per-key { v: undefined } write', () => {
     const binding = bk.provide(
       ReverseContract as import('../../contract/contract').BridgeContract<unknown>,
       {},
@@ -234,12 +234,9 @@ describe('A. pushProviderState: JS provider → Nitro-style transport.stateWrite
     binding.close('final');
 
     const afterCalls = transport._stateWriteCalls.slice(beforeClose);
-    const statusClose = afterCalls.find((c) => c.member === 'status');
-    const countClose = afterCalls.find((c) => c.member === 'count');
-    expect(statusClose).toBeDefined();
-    expect(countClose).toBeDefined();
-    // Unprovide signal: { v: undefined }
-    expect((statusClose!.payload as Record<string, unknown>).v).toBeUndefined();
+    // `undefined` cannot cross a Nitro AnyMap: "provider gone" is {op:'unprovide'} alone.
+    expect(afterCalls.map((c) => c.op)).toEqual(['unprovide']);
+    expect(afterCalls[0]?.contractId).toBe(ReverseContract.id);
   });
 
   it('does NOT call transport.stateWrite when transport is a LoopbackTransport (legacy path intact)', () => {

@@ -1,6 +1,7 @@
 // Method / stream / state descriptors + defineContract.
 
 import { validate } from './codec';
+import { buildContractHook } from './contractHook';
 import { stableHash } from './hash';
 import type {
   ConsumerMembers,
@@ -385,12 +386,12 @@ export function defineContract(
 // Wraps a BridgeContract with the ContractHook callable interface.
 // Lazy: does not import runtime at module eval time.
 function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknown> {
-  // Dynamically import to avoid circular dep at module load time.
-  let _cachedHook: ReturnType<typeof import('./contractHook')['buildContractHook']> | null = null;
+  // Built on first use. contractHook only imports types from this module (no cycle) and
+  // never loads the runtime: it reaches it through the accessors in runtimeAccess.
+  let _cachedHook: ReturnType<typeof buildContractHook> | null = null;
 
   const getHook = () => {
     if (_cachedHook) return _cachedHook;
-    const { buildContractHook } = require('./contractHook') as typeof import('./contractHook');
     _cachedHook = buildContractHook(contract);
     return _cachedHook;
   };

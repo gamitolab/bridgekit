@@ -557,15 +557,15 @@ describe('unobserved handle reads through a native-like loopback', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  test('after unprovide: stale with the last known native value, like an observer', () => {
+  test('after unprovide: unprovided with the descriptor initial, like an observer', () => {
     const { bridgekit, transport } = nativeHost();
     transport.setNative('language', 'es');
     const host = RtContract.getState(bridgekit);
     expect(host.state.language.get()).toBe('es');
     transport.unprovideNative();
     expect(host.isProvided()).toBe(false);
-    expect(host.state.language.status()).toBe('stale');
-    expect(host.state.language.get()).toBe('es');
+    expect(host.state.language.status()).toBe('unprovided');
+    expect(host.state.language.get()).toBe('ca');
   });
 
   test('agrees with useBridgeState on a provided value', () => {
