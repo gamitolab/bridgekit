@@ -414,6 +414,56 @@ struct BlobsMain {
 }
 `;
 
+// ---- A contract with no members -------------------------------------------------
+
+const EMPTY_CONTRACT = `import { defineContract } from '@gamitolab/bridgekit/contract';
+export const Empty = defineContract('compile.empty', {});
+`;
+
+const EMPTY_MAIN = `${SWIFT_PROGRAM_PRELUDE}
+final class Provider: CompileEmpty {}
+
+final class Runner: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    nonisolated func invoke() async -> Error? {
+        do { _ = try await adapter.invoke(member: "x", payload: nil); return nil } catch { return error }
+    }
+    nonisolated func stream() async -> Error? {
+        do { for try await _ in adapter.openStream(member: "x", payload: nil) {}; return nil } catch { return error }
+    }
+}
+
+@main
+struct EmptyMain {
+    static func main() async {
+        let definition = CompileEmptyContract()
+        require(definition.memberHashes.isEmpty, "memberHashes \\(definition.memberHashes)")
+        let adapter = definition.inbound(Provider())
+        require(adapter.stateInitials.isEmpty, "stateInitials")
+        require(adapter.stateSources().isEmpty, "stateSources")
+        let invokeError = await Runner(adapter).invoke()
+        require(invokeError is BridgeUnknownMemberError, "invoke")
+        let streamError = await Runner(adapter).stream()
+        require(streamError is BridgeUnknownMemberError, "openStream")
+        var syncError: Error? = nil
+        do { _ = try adapter.invokeSync(member: "x", payload: nil) } catch { syncError = error }
+        require(syncError is BridgeUnknownMemberError, "invokeSync")
+        _ = definition.outbound(NoCaller())
+    }
+}
+
+final class NoCaller: OutboundCaller, @unchecked Sendable {
+    func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { nil }
+    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { nil }
+    func fire(member: String, payload: [String: Any?]?) {}
+    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func state(member: String) -> AsyncStream<BridgeValue<Any?>> { AsyncStream { $0.finish() } }
+}
+`;
+
 describeOnMac('Swift generator shapes', () => {
   it('B-31: stream params are decoded for the provider and encoded by the client (Swift 5 and 6)', () => {
     const outDir = generateSwift(
@@ -497,5 +547,14 @@ describeOnMac('Swift generator shapes', () => {
     expect(swiftFile).toBeDefined();
     expectSwift5AndSwift6MainActor(swiftFile as string);
     expectGeneratedProgramRuns('Blobs', [swiftFile as string], BINARY_MAIN);
+  });
+
+  it('a contract with no members compiles and runs in Swift 5 and 6 (empty maps are [:])', () => {
+    const outDir = generateSwift({ 'empty.contract.ts': EMPTY_CONTRACT }, 'empty');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    expect(readFileSync(swiftFile as string, 'utf8')).toMatch(/memberHashes: \[:\]/);
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('Empty', [swiftFile as string], EMPTY_MAIN);
   });
 });
