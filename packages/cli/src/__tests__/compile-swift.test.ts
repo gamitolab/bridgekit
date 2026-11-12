@@ -18,7 +18,7 @@ import {
   swiftcExecutable,
   swiftcTypecheck,
   writeGeneratedWithRuntimeStubs,
-} from './swift-harness';
+} from './swift-harness.js';
 
 function swiftStateRoundTripMain(): string {
   return `
@@ -809,7 +809,7 @@ export const StateRun = defineContract('compile.state-run', {
     const looseSource = readFileSync(looseFile as string, 'utf8');
     expect(source).toContain('struct Profile: Sendable, Equatable {');
     expect(source).toContain('enum ProfileStatus: Sendable, Equatable {');
-    expect(looseSource).toContain('struct Loose: Sendable {');
+    expect(looseSource).toContain('struct Loose: @unchecked Sendable {');
     expect(`${source}${looseSource}`).not.toMatch(/static func ==/);
 
     expectSwift5AndSwift6MainActor(swiftFile as string);
@@ -846,9 +846,8 @@ export const StateRun = defineContract('compile.state-run', {
       expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
     }
 
-    // json types: Swift 5 only. A struct holding Any? cannot be Sendable under
-    // Swift 6 (pre-existing, independent of Equatable), so no Swift 6 gate here.
-    expectHostLikeTypecheck(looseFile as string, ['5']);
+    // json types: a struct holding Any? is @unchecked Sendable (B-32).
+    expectSwift5AndSwift6MainActor(looseFile as string);
     const loosePath = path.join(workspace, 'StateLoose.swift');
     writeFileSync(
       loosePath,

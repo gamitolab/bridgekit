@@ -10,7 +10,7 @@ import {
   generatedSwiftFiles,
   generateSwift,
   SWIFT_PROGRAM_PRELUDE,
-} from './swift-harness';
+} from './swift-harness.js';
 
 // ---- B-31: stream params -----------------------------------------------------
 
@@ -106,6 +106,68 @@ struct StreamParamsMain {
 }
 `;
 
+// ---- B-32: t.json() inside generated types ------------------------------------
+
+const JSON_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const JsonShapes = defineContract('compile.json-shapes', {
+  methods: {
+    echo: t.query(
+      t.object({ meta: t.json(), list: t.array(t.json()) }),
+      t.object({ meta: t.json(), nested: t.object({ extra: t.json() }) }),
+    ),
+  },
+  state: {
+    doc: t.state(t.object({ id: t.string(), extra: t.json() }), { id: 'declared', extra: null }),
+    raw: t.state(t.json(), null),
+  },
+});
+`;
+
+const JSON_MAIN = `${SWIFT_PROGRAM_PRELUDE}
+final class Provider: CompileJsonShapes, @unchecked Sendable {
+    let doc = BridgeState(Doc(id: "a", extra: ["k": 1.0] as [String: Any?]))
+    let raw = BridgeState<Any?>(nil)
+    func echo(_ params: EchoParams) async throws -> EchoResult {
+        EchoResult(meta: params.meta, nested: EchoResultNested(extra: params.list.first ?? nil))
+    }
+}
+
+final class Box { var wires: [Any?] = [] }
+
+/** Engine stand-in: calls the adapter from a nonisolated context. */
+final class Runner: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    nonisolated func echo() async throws -> Any? {
+        try await adapter.invoke(member: "echo", payload: ["meta": "m", "list": ["x", 1.0] as [Any?]])
+    }
+}
+
+@main
+struct JsonMain {
+    static func main() async {
+        let provider = Provider()
+        let adapter = CompileJsonShapesContract().inbound(provider)
+        let box = Box()
+        guard let doc = adapter.stateSources()["doc"] else { fail("doc source") }
+        let token = doc.attach { box.wires.append($0) }
+        defer { token.cancel() }
+        provider.doc.value = Doc(id: "b", extra: ["k": 2.0] as [String: Any?])
+        require(box.wires.count == 2, "json-holding state publishes every assignment")
+        let wire = box.wires[1] as? [String: Any?]
+        require(((wire?["extra"] ?? nil) as? [String: Any?])?["k"] as? Double == 2, "json field encoded \\(String(describing: wire))")
+
+        let result: Any?
+        do {
+            result = try await Runner(adapter).echo()
+        } catch { fail("echo threw \\(error)") }
+        let map = result as? [String: Any?]
+        require((map?["meta"] ?? nil) as? String == "m", "json result \\(String(describing: map))")
+        require(((map?["nested"] ?? nil) as? [String: Any?])?["extra"] as? String == "x", "nested json")
+    }
+}
+`;
+
 describeOnMac('Swift generator shapes', () => {
   it('B-31: stream params are decoded for the provider and encoded by the client (Swift 5 and 6)', () => {
     const outDir = generateSwift(
@@ -119,5 +181,13 @@ describeOnMac('Swift generator shapes', () => {
 
     expectSwift5AndSwift6MainActor(swiftFile as string);
     expectGeneratedProgramRuns('StreamParams', [swiftFile as string], STREAM_PARAMS_MAIN);
+  });
+
+  it('B-32: t.json() inside objects, arrays and state compiles in Swift 5 and Swift 6 and round-trips', () => {
+    const outDir = generateSwift({ 'json-shapes.contract.ts': JSON_CONTRACT }, 'json-shapes');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('JsonShapes', [swiftFile as string], JSON_MAIN);
   });
 });

@@ -157,9 +157,31 @@ interface TypeResult {
    * hand-written.
    */
   equatable: boolean;
+  /**
+   * False when the Swift type holds a raw `Any?` (`t.json()`, possibly inside an
+   * array, dictionary or optional). A generated type storing such a member is
+   * declared `@unchecked Sendable`: JSON values reach it decoded from the bridge
+   * (strings, numbers, arrays, dictionaries, NSNull), which are not mutated
+   * after decoding, and plain `Sendable` is an error in Swift 6 (B-32). Generated
+   * types themselves are always Sendable, so the flag does not propagate past them.
+   */
+  sendable?: boolean;
 }
 
-function conformances(equatable: boolean): string {
+/**
+ * Join a type declaration. A `@unchecked Sendable` type is also `nonisolated` in
+ * Swift 6: with a MainActor default isolation, an unchecked-Sendable type would
+ * otherwise be inferred MainActor-isolated and unusable from the nonisolated
+ * generated adapters. Swift 5 keeps the plain declaration.
+ */
+function typeDecl(lines: string[]): string {
+  const decl = lines.join('\n');
+  if (!lines[0]?.includes('@unchecked Sendable')) return decl;
+  return ['#if swift(>=6.0)', `nonisolated ${decl}`, '#else', decl, '#endif'].join('\n');
+}
+
+function conformances(equatable: boolean, sendable = true): string {
+  if (!sendable) return '@unchecked Sendable';
   return equatable ? 'Sendable, Equatable' : 'Sendable';
 }
 
@@ -221,7 +243,7 @@ export class SwiftTypeEmitter {
       case 'void':
         return { typeName: 'Void', declarations: [], nullable: false, equatable: false };
       case 'json':
-        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false };
+        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false, sendable: false };
 
       case 'optional': {
         const inner = this.emit((node as OptionalNode).inner, contextName, true);
@@ -230,6 +252,7 @@ export class SwiftTypeEmitter {
           declarations: inner.declarations,
           nullable: true,
           equatable: inner.equatable,
+          sendable: inner.sendable,
         };
       }
 
@@ -240,6 +263,7 @@ export class SwiftTypeEmitter {
           declarations: inner.declarations,
           nullable: true,
           equatable: inner.equatable,
+          sendable: inner.sendable,
         };
       }
 
@@ -250,6 +274,7 @@ export class SwiftTypeEmitter {
           declarations: item.declarations,
           nullable,
           equatable: item.equatable,
+          sendable: item.sendable,
         };
       }
 
@@ -260,6 +285,7 @@ export class SwiftTypeEmitter {
           declarations: value.declarations,
           nullable,
           equatable: value.equatable,
+          sendable: value.sendable,
         };
       }
 
@@ -306,7 +332,7 @@ export class SwiftTypeEmitter {
         return this.emitOneOfNode(node as OneOfNode, contextName, nullable);
 
       default:
-        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false };
+        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false, sendable: false };
     }
   }
 
@@ -356,9 +382,11 @@ export class SwiftTypeEmitter {
     if (!this.declarations.has(structName)) {
       const fields: string[] = [];
       let equatable = true;
+      let sendable = true;
       for (const [fieldName, fieldSchema] of Object.entries(obj.fields)) {
         const fieldType = this.emit(fieldSchema, structName + toPascalCase(fieldName));
         equatable &&= fieldType.equatable;
+        sendable &&= fieldType.sendable !== false;
         const escapedName = escapeSwiftIdentifier(fieldName);
         const defaultPart = fieldType.nullable ? ' = nil' : '';
         fields.push(`    var ${escapedName}: ${fieldType.typeName}${defaultPart}`);
@@ -366,7 +394,7 @@ export class SwiftTypeEmitter {
       this.equatableDecls.set(structName, equatable);
       this.declarations.set(
         structName,
-        [`struct ${structName}: ${conformances(equatable)} {`, ...fields, `}`].join('\n'),
+        typeDecl([`struct ${structName}: ${conformances(equatable, sendable)} {`, ...fields, `}`]),
       );
     }
     return {
@@ -389,9 +417,11 @@ export class SwiftTypeEmitter {
         // Emit the associated value struct
         const fields: string[] = [];
         let variantEquatable = true;
+        let variantSendable = true;
         for (const [fieldName, fieldSchema] of Object.entries(variantSchema.fields)) {
           const fieldType = this.emit(fieldSchema, variantTypeName + toPascalCase(fieldName));
           variantEquatable &&= fieldType.equatable;
+          variantSendable &&= fieldType.sendable !== false;
           const escapedName = escapeSwiftIdentifier(fieldName);
           const defaultPart = fieldType.nullable ? ' = nil' : '';
           fields.push(`    var ${escapedName}: ${fieldType.typeName}${defaultPart}`);
@@ -399,9 +429,11 @@ export class SwiftTypeEmitter {
         if (fields.length > 0) {
           enumEquatable &&= variantEquatable;
           structs.push(
-            [`struct ${variantTypeName}: ${conformances(variantEquatable)} {`, ...fields, `}`].join(
-              '\n',
-            ),
+            typeDecl([
+              `struct ${variantTypeName}: ${conformances(variantEquatable, variantSendable)} {`,
+              ...fields,
+              `}`,
+            ]),
           );
           cases.push(`    case ${escapeSwiftIdentifier(variantName)}(${variantTypeName})`);
         } else {
@@ -430,15 +462,17 @@ export class SwiftTypeEmitter {
     if (!this.declarations.has(structName)) {
       const fields: string[] = [];
       let equatable = true;
+      let sendable = true;
       for (let i = 0; i < tupleNode.items.length; i++) {
         const itemType = this.emit(tupleNode.items[i], `${structName}V${i}`);
         equatable &&= itemType.equatable;
+        sendable &&= itemType.sendable !== false;
         fields.push(`    var v${i}: ${itemType.typeName}`);
       }
       this.equatableDecls.set(structName, equatable);
       this.declarations.set(
         structName,
-        [`struct ${structName}: ${conformances(equatable)} {`, ...fields, `}`].join('\n'),
+        typeDecl([`struct ${structName}: ${conformances(equatable, sendable)} {`, ...fields, `}`]),
       );
     }
     return {
@@ -454,15 +488,17 @@ export class SwiftTypeEmitter {
     if (!this.declarations.has(enumName)) {
       const cases: string[] = [];
       let equatable = true;
+      let sendable = true;
       for (let i = 0; i < oneOfNode.options.length; i++) {
         const optType = this.emit(oneOfNode.options[i], `${enumName}Opt${i}`);
         equatable &&= optType.equatable;
+        sendable &&= optType.sendable !== false;
         cases.push(`    case opt${i}(${optType.typeName})`);
       }
       this.equatableDecls.set(enumName, equatable);
       this.declarations.set(
         enumName,
-        [`enum ${enumName}: ${conformances(equatable)} {`, ...cases, `}`].join('\n'),
+        typeDecl([`enum ${enumName}: ${conformances(equatable, sendable)} {`, ...cases, `}`]),
       );
     }
     return {
