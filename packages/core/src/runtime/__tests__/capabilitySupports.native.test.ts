@@ -198,14 +198,15 @@ describe('supports(member) with connect nativeProvided', () => {
     expect(host.supports('greet')).toBeUndefined();
   });
 
-  // An empty map is member info declaring no members: every member is false. Hosts with
-  // no member info must omit the field instead of sending {}.
-  it('an empty memberHashes map is member info: every member is false', () => {
+  // An empty map carries no member info, exactly like a missing one: provided, unknown.
+  it('an empty memberHashes map is no member info: provided, undefined', () => {
     native.nativeProvided = [{ contractId: NativeHost.id, scope: GLOBAL, memberHashes: {} }];
     const host = NativeHost.getState(connectJs());
     expect(host.isProvided()).toBe(true);
-    expect(host.supports('greet')).toBe(false);
-    expect(host.supports('language')).toBe(false);
+    expect(host.supports('greet')).toBeUndefined();
+    expect(host.supports('language')).toBeUndefined();
+    expect(host.supports('ticks')).toBeUndefined();
+    expect(host.supports('missing')).toBeUndefined();
   });
 
   it('a name that is not a member of the local contract: false with member info, undefined without', () => {
@@ -306,10 +307,23 @@ describe('supports(member) with native readiness deltas', () => {
     expect(host.supports('greet')).toBeUndefined();
   });
 
-  it('a provide delta with an empty memberHashes map makes every member false', () => {
+  it('a provide delta with an empty memberHashes map is no member info: undefined', () => {
     const bk = connectJs();
     native.push({ op: 'provide', memberHashes: {} });
-    expect(NativeHost.getState(bk).supports('greet')).toBe(false);
+    const host = NativeHost.getState(bk);
+    expect(host.isProvided()).toBe(true);
+    expect(host.supports('greet')).toBeUndefined();
+    expect(host.supports('language')).toBeUndefined();
+  });
+
+  it('a provide delta with an empty memberHashes map replaces earlier member info', () => {
+    native.nativeProvided = [
+      { contractId: NativeHost.id, scope: GLOBAL, memberHashes: HOST_HASHES },
+    ];
+    const bk = connectJs();
+    expect(NativeHost.getState(bk).supports('greet')).toBe(true);
+    native.push({ op: 'provide', memberHashes: {} });
+    expect(NativeHost.getState(bk).supports('greet')).toBeUndefined();
   });
 
   it('a provide delta queued during connect hydration keeps its memberHashes', () => {

@@ -97,14 +97,18 @@ function resultToMap(res: ResultEnvelope): Record<string, unknown> {
 }
 
 /**
- * Read a host `memberHashes` map. Anything other than a plain object whose values are
- * all strings means "no member info" (undefined); never throws. The copy has a null
+ * Read a host `memberHashes` map. Anything other than a non-empty plain object whose
+ * values are all strings means "no member info" (undefined); never throws. An empty map
+ * is the same as a missing one: supports() can only ever answer about a member, and a
+ * host that declares none has told JS nothing about any of them. The copy has a null
  * prototype so keys like `constructor` or `__proto__` are plain data.
  */
 function parseMemberHashes(raw: unknown): MemberHashes | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
   const out = Object.create(null) as Record<string, string>;
-  for (const key of Object.keys(raw)) {
+  for (const key of keys) {
     const value = (raw as Record<string, unknown>)[key];
     if (typeof value !== 'string') return undefined;
     out[key] = value;
