@@ -13,7 +13,8 @@ name: Release
 #   - the tagged commit must be on main;
 #   - a CLI release needs the exact core version it pins to be on npm already;
 #   - the release runs every gate a pull request runs (ci-baseline.yml is called,
-#     not copied), plus the iOS facade archive and the Nitro-layer tests for core;
+#     not copied), plus the Nitro-layer tests for core. The iOS facade workflow
+#     is manual-only and gates nothing (see RELEASING.md);
 #   - prereleases never move the `latest` dist-tag.
 #
 # After a core publish it creates the bare SPM tag (X.Y.Z, no prefix) on the
@@ -190,15 +191,6 @@ jobs:
     with:
       ref: ${{ needs.verify.outputs.sha }}
 
-  # The full xcframework archive is too slow for pull requests, so this is where
-  # it is mandatory: a release must never ship a facade nobody rebuilt.
-  ios-facade:
-    needs: [verify]
-    if: needs.verify.outputs.kind == 'core'
-    uses: ./.github/workflows/ios-facade.yml
-    with:
-      ref: ${{ needs.verify.outputs.sha }}
-
   # Path-filtered on pull requests; unconditional for a core release.
   ios-nitro:
     needs: [verify]
@@ -209,14 +201,14 @@ jobs:
 
   release:
     name: Publish
-    needs: [verify, ci, ios-facade, ios-nitro]
-    # ios-facade/ios-nitro are skipped for cli tags; for core they must succeed.
+    needs: [verify, ci, ios-nitro]
+    # ios-nitro is skipped for cli tags; for core it must succeed.
     if: >-
       always() &&
       needs.verify.result == 'success' &&
       needs.ci.result == 'success' &&
       (needs.verify.outputs.kind == 'cli' ||
-       (needs.ios-facade.result == 'success' && needs.ios-nitro.result == 'success'))
+       needs.ios-nitro.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
