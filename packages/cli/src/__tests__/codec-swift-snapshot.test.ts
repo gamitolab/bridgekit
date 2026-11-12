@@ -175,8 +175,10 @@ describe('Swift codec snapshots', () => {
   it('reports stream decode failures instead of swallowing them', () => {
     const swift = emitRoundOneSkewContract();
 
-    expect(swift).toContain(
-      'catch { bridgeKitReportDecodeError(error, context: "stream.updates"); cont.finish() }',
+    // Swift 5 client: the error is reported, then the stream finishes (it also
+    // finishes after a normal upstream end, not only on error).
+    expect(swift).toMatch(
+      /catch \{\n\s+bridgeKitReportDecodeError\(error, context: "stream\.updates"\)\n\s+\}\n\s+cont\.finish\(\)/,
     );
     expect(swift).not.toContain('catch {}');
   });

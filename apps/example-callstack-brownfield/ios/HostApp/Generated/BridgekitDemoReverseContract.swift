@@ -22,10 +22,17 @@ struct GreetFromJsParams: Sendable, Equatable {
     var name: String
 }
 
-struct OnNativeEventParams: Sendable {
+#if swift(>=6.0)
+nonisolated struct OnNativeEventParams: @unchecked Sendable {
     var type: String
     var payload: Any? = nil
 }
+#else
+struct OnNativeEventParams: @unchecked Sendable {
+    var type: String
+    var payload: Any? = nil
+}
+#endif
 
 // ---- Provider protocol ------------------------------------------------------
 
@@ -211,13 +218,13 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
             try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
         }
     }
 
@@ -234,7 +241,7 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
             }
             continuation.onTermination = { _ in pump.cancel() }
             return stream
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)) }
         }
     }
 
@@ -260,13 +267,13 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
             try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
         }
     }
 
@@ -275,7 +282,7 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
         case "jsCounter":
             let src = impl.jsCounter()
             return AsyncThrowingStream { cont in Task { for await item in src { cont.yield(item) }; cont.finish() } }
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)) }
         }
     }
 
@@ -340,7 +347,17 @@ private class BridgekitDemoReverseOutboundClient: BridgekitDemoReverseClient {
     }
     func jsCounter() -> AsyncStream<Double> {
         let throwing = caller.stream(member: "jsCounter", payload: nil)
-        return AsyncStream { cont in Task { do { for try await item in throwing { cont.yield(try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: "jsCounter.value", expectedType: "Double", actualValue: item))))) } } catch { bridgeKitReportDecodeError(error, context: "stream.jsCounter"); cont.finish() } } }
+        return AsyncStream { cont in
+            let pump = Task {
+                do {
+                    for try await item in throwing { cont.yield(try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: "jsCounter.value", expectedType: "Double", actualValue: item))))) }
+                } catch {
+                    bridgeKitReportDecodeError(error, context: "stream.jsCounter")
+                }
+                cont.finish()
+            }
+            cont.onTermination = { _ in pump.cancel() }
+        }
     }
     var jsStatus: AsyncStream<BridgeValue<String>> {
         let source = caller.state(member: "jsStatus")
