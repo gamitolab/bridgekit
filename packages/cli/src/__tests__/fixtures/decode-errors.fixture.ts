@@ -4,8 +4,7 @@ import { defineContract, t } from '@gamitolab/bridgekit/contract';
 const item = t.object({
   id: t.int64(),
   at: t.date(),
-  // Optional: android.util.Base64 is a null-returning stub in JVM unit tests.
-  blob: t.optional(t.binary()),
+  blob: t.binary(),
   counts: t.record(t.int64()),
   pair: t.tuple([t.string(), t.int64()]),
 });

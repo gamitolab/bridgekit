@@ -44,10 +44,10 @@ describe('Kotlin decode failures', () => {
     expect(kotlin).toContain('v.toLongOrNull()');
   });
 
-  test('wrap Base64 decoding so malformed input is a decode failure', () => {
-    expect(kotlin).toMatch(
-      /catch \(e: IllegalArgumentException\) \{ throw BridgeKitDecodeException\(/,
-    );
+  test('decode Base64 through the strict helper, so malformed input is a decode failure', () => {
+    expect(kotlin).not.toContain('android.util.Base64');
+    expect(kotlin).toContain('Codecs.decodeBridgeBase64(raw["blob"] as? String ?: throw');
+    expect(kotlin).toContain('"ByteArray")) ?: throw BridgeKitDecodeException(');
   });
 
   test('codec decoders thread the value path', () => {
