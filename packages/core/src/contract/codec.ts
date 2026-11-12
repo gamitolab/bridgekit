@@ -240,8 +240,12 @@ function encodeCollectionItem(schema: AnySchema, value: unknown): unknown {
   return encoded;
 }
 
-function oneOfError(operation: 'encode' | 'decode', message: string): TypeError {
-  return new TypeError(`[bridgekit] oneOf ${operation}: ${message}`);
+function oneOfEncodeError(message: string): TypeError {
+  return new TypeError(`[bridgekit] oneOf encode: ${message}`);
+}
+
+function oneOfDecodeError(path: string, message: string): CodecDecodeError {
+  return new CodecDecodeError(path, `[bridgekit] oneOf decode: ${message}`);
 }
 
 // ---- encode ---------------------------------------------------------------
@@ -378,7 +382,7 @@ export function encode(schema: AnySchema, value: unknown): unknown {
           return { '@t': oneOfSchema.tags[i], '@v': encode(opt, value) };
         }
       }
-      throw oneOfError('encode', `value did not match any option (got ${typeof value})`);
+      throw oneOfEncodeError(`value did not match any option (got ${typeof value})`);
     }
 
     default:
@@ -397,6 +401,28 @@ export function encode(schema: AnySchema, value: unknown): unknown {
  * - literals decoded as-is (skew tolerance handled at higher layers).
  */
 export function decode(schema: AnySchema, value: unknown): unknown {
+  return decodeAt(schema, value, '');
+}
+
+/**
+ * A decode failure. Still a TypeError (existing callers match on it), plus the
+ * path of the failing slot in the same format as validate() (`items[1].id`).
+ */
+export class CodecDecodeError extends TypeError {
+  readonly path: string;
+  constructor(path: string, message: string) {
+    super(message);
+    this.name = 'TypeError';
+    this.path = path;
+  }
+}
+
+/** Path of a decode failure thrown by decode(), or undefined for other errors. */
+export function decodeErrorPath(error: unknown): string | undefined {
+  return error instanceof CodecDecodeError ? error.path : undefined;
+}
+
+function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
   switch (schema.kind) {
     case 'string':
     case 'number':
@@ -415,13 +441,13 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       // optional(nullable(T)) therefore decodes both wire null cases to undefined there.
       // Object keys keep the distinction (absent vs null): see the 'object' case.
       if (value === undefined || value === null) return undefined;
-      return decode((schema as OptionalSchema).inner, value);
+      return decodeAt((schema as OptionalSchema).inner, value, path);
     }
 
     case 'nullable': {
       if (value === null) return null;
       if (value === undefined) return null;
-      return decode((schema as NullableSchema).inner, value);
+      return decodeAt((schema as NullableSchema).inner, value, path);
     }
 
     case 'object': {
@@ -435,7 +461,7 @@ export function decode(schema: AnySchema, value: unknown): unknown {
           result[key] = null;
           continue;
         }
-        const decoded = decode(fieldSchema, fieldValue);
+        const decoded = decodeAt(fieldSchema, fieldValue, appendPath(path, key));
         if (decoded !== undefined) {
           result[key] = decoded;
         }
@@ -446,7 +472,9 @@ export function decode(schema: AnySchema, value: unknown): unknown {
     case 'array': {
       if (!Array.isArray(value)) return sanitizeDecodePassthrough(value);
       const arraySchema = schema as ArraySchema;
-      return (value as unknown[]).map((item) => decode(arraySchema.item, item));
+      return (value as unknown[]).map((item, i) =>
+        decodeAt(arraySchema.item, item, `${path}[${i}]`),
+      );
     }
 
     case 'record': {
@@ -455,7 +483,7 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       const result = createNullProtoRecord();
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         if (isReservedObjectKey(k)) continue;
-        result[k] = decode(recordSchema.value, v);
+        result[k] = decodeAt(recordSchema.value, v, appendPath(path, k));
       }
       return result;
     }
@@ -467,7 +495,7 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       if (typeof discriminantValue !== 'string') return sanitizeDecodePassthrough(value);
       const variantSchema = unionSchema.variants[discriminantValue];
       if (!variantSchema) return sanitizeDecodePassthrough(value);
-      const decoded = decode(variantSchema, value) as Record<string, unknown>;
+      const decoded = decodeAt(variantSchema, value, path) as Record<string, unknown>;
       if (isObject(decoded)) {
         return { [unionSchema.discriminant]: discriminantValue, ...decoded };
       }
@@ -476,13 +504,15 @@ export function decode(schema: AnySchema, value: unknown): unknown {
 
     case 'int64': {
       if (typeof value !== 'string') {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] int64 decode: expected decimal string, got ${typeof value}`,
         );
       }
       // JD2-003: BigInt('') and whitespace-only strings silently coerce to 0n.
       if (!/^-?\d+$/.test(value)) {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] int64 decode: expected decimal string, got ${describeValue(value)}`,
         );
       }
@@ -502,12 +532,17 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       if (value instanceof ArrayBuffer) return new Uint8Array(value);
       // JD2-003: a wrong-typed wire value must not silently decode to empty bytes.
       if (typeof value !== 'string') {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] binary decode: expected base64 string, Uint8Array, or ArrayBuffer, got ${typeof value}`,
         );
       }
       // D6: wire is base64 string — decode without Buffer (Hermes/JSC/RN safe)
-      return base64ToUint8Array(value);
+      try {
+        return base64ToUint8Array(value);
+      } catch (error) {
+        throw new CodecDecodeError(path, error instanceof Error ? error.message : String(error));
+      }
     }
 
     case 'enum': {
@@ -518,13 +553,15 @@ export function decode(schema: AnySchema, value: unknown): unknown {
     case 'tuple': {
       if (!Array.isArray(value)) return sanitizeDecodePassthrough(value);
       const tupleSchema = schema as TupleSchema;
-      return tupleSchema.items.map((itemSchema, i) => decode(itemSchema, (value as unknown[])[i]));
+      return tupleSchema.items.map((itemSchema, i) =>
+        decodeAt(itemSchema, (value as unknown[])[i], `${path}[${i}]`),
+      );
     }
 
     case 'oneOf': {
       if (!isObject(value)) {
-        throw oneOfError(
-          'decode',
+        throw oneOfDecodeError(
+          path,
           `expected @t/@v envelope, got ${Array.isArray(value) ? 'array' : typeof value}`,
         );
       }
@@ -532,27 +569,33 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       const envelope = value as Record<string, unknown>;
       const rawT = envelope['@t'];
       if (typeof rawT !== 'string') {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] oneOf decode: @t must be a string, got ${typeof rawT} (value: ${String(rawT)})`,
         );
       }
       // 5.1: @v must be present (the key must exist)
       if (!('@v' in envelope)) {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] oneOf decode: @v is missing from envelope (schema has ${oneOfSchema.options.length} option(s))`,
         );
       }
       const optionIndex = oneOfSchema.tags.indexOf(rawT);
       const opt = optionIndex >= 0 ? oneOfSchema.options[optionIndex] : undefined;
       if (opt === undefined) {
-        throw new TypeError(
+        throw new CodecDecodeError(
+          path,
           `[bridgekit] oneOf decode: unknown @t=${rawT} (schema has ${oneOfSchema.options.length} option(s))`,
         );
       }
-      const decoded = decode(opt, envelope['@v']);
-      const result = validateAt(opt, decoded, '');
+      const decoded = decodeAt(opt, envelope['@v'], path);
+      const result = validateAt(opt, decoded, path);
       if (!result.ok) {
-        throw oneOfError('decode', `@v did not match option @t=${rawT}: ${result.message}`);
+        throw oneOfDecodeError(
+          result.path,
+          `@v did not match option @t=${rawT}: ${result.message}`,
+        );
       }
       return decoded;
     }
