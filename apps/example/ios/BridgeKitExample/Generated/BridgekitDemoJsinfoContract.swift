@@ -164,13 +164,13 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
             return BridgekitDemoJsinfoCodecs.encodeGetUserLevelResult(try await impl.getUserLevel())
         case "getUserSegments":
             return try await impl.getUserSegments()
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)
         }
     }
 
@@ -187,7 +187,7 @@ nonisolated private final class BridgekitDemoJsinfoInboundAdapter: InboundContra
             }
             continuation.onTermination = { _ in pump.cancel() }
             return stream
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)) }
         }
     }
 
@@ -208,13 +208,13 @@ private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
             return BridgekitDemoJsinfoCodecs.encodeGetUserLevelResult(try await impl.getUserLevel())
         case "getUserSegments":
             return try await impl.getUserSegments()
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)
         }
     }
 
@@ -223,7 +223,7 @@ private class BridgekitDemoJsinfoInboundAdapter: InboundContractAdapter {
         case "clockTicks":
             let src = impl.clockTicks()
             return AsyncThrowingStream { cont in Task { for await item in src { cont.yield(item) }; cont.finish() } }
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-jsinfo", member: member)) }
         }
     }
 
@@ -282,7 +282,17 @@ private class BridgekitDemoJsinfoOutboundClient: BridgekitDemoJsinfoClient {
     }
     func clockTicks() -> AsyncStream<Double> {
         let throwing = caller.stream(member: "clockTicks", payload: nil)
-        return AsyncStream { cont in Task { do { for try await item in throwing { cont.yield(try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: "clockTicks.value", expectedType: "Double", actualValue: item))))) } } catch { bridgeKitReportDecodeError(error, context: "stream.clockTicks"); cont.finish() } } }
+        return AsyncStream { cont in
+            let pump = Task {
+                do {
+                    for try await item in throwing { cont.yield(try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: "clockTicks.value", expectedType: "Double", actualValue: item))))) }
+                } catch {
+                    bridgeKitReportDecodeError(error, context: "stream.clockTicks")
+                }
+                cont.finish()
+            }
+            cont.onTermination = { _ in pump.cancel() }
+        }
     }
 }
 #endif
