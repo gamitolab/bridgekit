@@ -50,8 +50,8 @@ private object BridgekitDemoReverseCodecs {
         return map
     }
 
-    fun decodeGreetFromJsParams(raw: Map<*, *>): GreetFromJsParams = GreetFromJsParams(
-        name = (raw["name"] as? String) ?: throw BridgeKitDecodeException("name", "String"),
+    fun decodeGreetFromJsParams(raw: Map<*, *>, path: String = ""): GreetFromJsParams = GreetFromJsParams(
+        name = (raw["name"] as? String) ?: throw BridgeKitDecodeException((if (path.isEmpty()) "name" else path + ".name"), "String"),
     )
 
     fun encodeOnNativeEventParams(value: OnNativeEventParams): Map<String, Any?> {
@@ -61,8 +61,8 @@ private object BridgekitDemoReverseCodecs {
         return map
     }
 
-    fun decodeOnNativeEventParams(raw: Map<*, *>): OnNativeEventParams = OnNativeEventParams(
-        type = (raw["type"] as? String) ?: throw BridgeKitDecodeException("type", "String"),
+    fun decodeOnNativeEventParams(raw: Map<*, *>, path: String = ""): OnNativeEventParams = OnNativeEventParams(
+        type = (raw["type"] as? String) ?: throw BridgeKitDecodeException((if (path.isEmpty()) "type" else path + ".type"), "String"),
         payload = if (raw["payload"] == null) null else raw["payload"],
     )
 
@@ -126,7 +126,7 @@ object BridgekitDemoReverseContract : BridgeContractDefinition<BridgekitDemoReve
                 override suspend fun greetFromJs(params: GreetFromJsParams): String {
                     val result = caller.invoke("greetFromJs", BridgekitDemoReverseCodecs.encodeGreetFromJsParams(params))
                     @Suppress("UNCHECKED_CAST")
-                    return result as? String ?: throw IllegalStateException("Unexpected null result for greetFromJs")
+                    return result as? String ?: throw BridgeKitDecodeException("result", "String")
                 }
                 override fun onNativeEvent(params: OnNativeEventParams) {
                     caller.fire("onNativeEvent", BridgekitDemoReverseCodecs.encodeOnNativeEventParams(params))

@@ -174,6 +174,130 @@ private class StateCaller(private val wire: Any?) : OutboundCaller {
   );
 }
 
+function writeKotlinDecodeErrorsRuntimeTest(fixturesDir: string): void {
+  const generated = readFileSync(path.join(fixturesDir, 'CompileDecodeErrorsContract.kt'), 'utf8');
+  const int64Tag = generated.match(/"(int64:[0-9a-f]+)" -> SaveParamsChoice\.Opt1/)?.[1];
+  if (!int64Tag) throw new Error('decode-errors fixture: int64 oneOf tag not found');
+  writeFileSync(
+    path.join(fixturesDir, 'CompileDecodeErrorsRuntimeTest.kt'),
+    `package com.bridgekit.generated.fixtures
+
+import com.bridgekit.runtime.BridgeKitDecodeException
+import com.bridgekit.runtime.BridgeValue
+import com.bridgekit.runtime.OutboundCaller
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class CompileDecodeErrorsRuntimeTest {
+    private val adapter = CompileDecodeErrorsContract.inbound(
+        object : CompileDecodeErrors {
+            override suspend fun save(params: SaveParams): String = "ok"
+            override suspend fun count(): Double = 1.0
+            override suspend fun maybeCount(): Double? = null
+            override suspend fun large(): Long = 1L
+            override suspend fun mode(): ModeResult = ModeResult.values()[0]
+            override suspend fun level(): LevelResult = LevelResult.values()[0]
+            override suspend fun shape(): ShapeResult = ShapeResult.Square(side = 1.0)
+            override suspend fun items(): List<ItemsResultItem> = emptyList()
+            override fun ticks(): Flow<Double> = emptyFlow()
+        }
+    )
+
+    private fun item(
+        id: Any? = "1",
+        blob: Any? = null,
+        counts: Any? = mapOf("a" to "1"),
+        pair: Any? = listOf("p", "2"),
+    ): Map<String, Any?> = mapOf("id" to id, "at" to 0.0, "blob" to blob, "counts" to counts, "pair" to pair)
+
+    private fun save(vararg overrides: Pair<String, Any?>): Map<String, Any?> = mapOf(
+        "items" to listOf(item()),
+        "grid" to listOf(listOf("1")),
+        "shape" to mapOf("kind" to "circle", "radius" to 1.0),
+        "mode" to "fast",
+        "level" to 0,
+        "choice" to mapOf("@t" to "${int64Tag}", "@v" to "5"),
+    ) + overrides
+
+    private fun inboundFailure(payload: Map<String, Any?>): BridgeKitDecodeException =
+        assertThrows(BridgeKitDecodeException::class.java) { runBlocking { adapter.invoke("save", payload) } }
+
+    private fun outboundFailure(member: String, wire: Any?): BridgeKitDecodeException {
+        val client = CompileDecodeErrorsContract.outbound(ResultCaller(wire))
+        return assertThrows(BridgeKitDecodeException::class.java) {
+            runBlocking {
+                when (member) {
+                    "count" -> client.count()
+                    "maybeCount" -> client.maybeCount()
+                    "large" -> client.large()
+                    "mode" -> client.mode()
+                    "level" -> client.level()
+                    "shape" -> client.shape()
+                    "items" -> client.items()
+                    else -> error(member)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun validPayloadDecodes() = runBlocking {
+        assertEquals("ok", adapter.invoke("save", save()))
+    }
+
+    @Test
+    fun inboundFailuresCarryTheFullValuePath() {
+        assertEquals("items[1].id", inboundFailure(save("items" to listOf(item(), item(id = "x")))).field)
+        assertEquals("items[0].id", inboundFailure(save("items" to listOf(item(id = 7.0)))).field)
+        assertEquals("grid[1][1]", inboundFailure(save("grid" to listOf(listOf("1"), listOf("2", 3.0)))).field)
+        assertEquals("shape.kind", inboundFailure(save("shape" to mapOf("kind" to "triangle"))).field)
+        assertEquals("items[0].blob", inboundFailure(save("items" to listOf(item(blob = 42.0)))).field)
+        assertEquals("items[0].counts.a", inboundFailure(save("items" to listOf(item(counts = mapOf("a" to "x"))))).field)
+        assertEquals("items[0].pair[1]", inboundFailure(save("items" to listOf(item(pair = listOf("p", "z"))))).field)
+        assertEquals("items[0].pair", inboundFailure(save("items" to listOf(item(pair = listOf("p"))))).field)
+        assertEquals("mode", inboundFailure(save("mode" to "medium")).field)
+        assertEquals("level", inboundFailure(save("level" to 7)).field)
+        assertEquals("choice.@t=bogus", inboundFailure(save("choice" to mapOf("@t" to "bogus"))).field)
+        assertEquals("choice.opt1", inboundFailure(save("choice" to mapOf("@t" to "${int64Tag}", "@v" to "q"))).field)
+        assertEquals("items", inboundFailure(save("items" to "nope")).field)
+        assertEquals("Long", inboundFailure(save("items" to listOf(item(id = "x")))).expectedType)
+    }
+
+    @Test
+    fun outboundResultFailuresCarryTheResultPath() {
+        assertEquals("result", outboundFailure("count", "x").field)
+        assertEquals("Double", outboundFailure("count", "x").expectedType)
+        assertEquals("result", outboundFailure("count", null).field)
+        assertEquals("result", outboundFailure("maybeCount", "x").field)
+        assertEquals("result", outboundFailure("large", "abc").field)
+        assertEquals("result", outboundFailure("mode", "medium").field)
+        assertEquals("result", outboundFailure("level", 9).field)
+        assertEquals("result", outboundFailure("shape", "not a map").field)
+        assertEquals("result.kind", outboundFailure("shape", mapOf("kind" to "hex")).field)
+        assertEquals("result[0].id", outboundFailure("items", listOf(item(id = "x"))).field)
+        assertNull(runBlocking { CompileDecodeErrorsContract.outbound(ResultCaller(null)).maybeCount() })
+    }
+}
+
+private class ResultCaller(private val wire: Any?) : OutboundCaller {
+    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? = wire
+    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = wire
+    override fun fire(member: String, payload: Map<String, Any?>?) = Unit
+    override fun stream(member: String, payload: Map<String, Any?>?): Flow<Any?> = emptyFlow()
+    override fun state(member: String): StateFlow<BridgeValue<Any?>> = MutableStateFlow(BridgeValue.Available(wire))
+}
+`,
+    'utf8',
+  );
+}
+
 function runGradleRuntimeTest(fixturesDir: string) {
   return spawnSync(
     './gradlew',
@@ -236,16 +360,21 @@ describe('Kotlin real compiler harness', () => {
     },
   );
 
-  it('runs CLI-02 Kotlin state provider encode and caller decode round-trip', () => {
+  it('runs CLI-02 Kotlin state round-trip and decode-error path runtime tests', () => {
     generateKotlin(
       {
         'state-compound.contract.ts': readFileSync(
           path.join(fixturesDir, 'state-compound.fixture.ts'),
           'utf8',
         ),
+        'decode-errors.contract.ts': readFileSync(
+          path.join(fixturesDir, 'decode-errors.fixture.ts'),
+          'utf8',
+        ),
       },
       stateRuntimeFixturesDir,
     );
+    writeKotlinDecodeErrorsRuntimeTest(stateRuntimeFixturesDir);
     writeKotlinStateRoundTripTest(stateRuntimeFixturesDir);
 
     const result = runGradleRuntimeTest(stateRuntimeFixturesDir);

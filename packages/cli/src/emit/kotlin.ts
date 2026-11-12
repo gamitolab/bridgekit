@@ -73,7 +73,6 @@ function buildOutboundReturnLines(
   resultSchema: SchemaNode | null,
   resultType: string,
   isNullable: boolean,
-  memberName: string,
   resultCtx: string,
   walker: CodecWalker,
 ): string[] {
@@ -84,16 +83,19 @@ function buildOutboundReturnLines(
   const isPlainCast = !schemaNeedsCodec(innerSchema);
 
   if (isPlainCast) {
+    // A wrong-typed result is a decode failure, never a silent null or an
+    // IllegalStateException: the engine maps BridgeKitDecodeException to VALIDATION_FAILED.
     const bareType = resultType.replace(/\?$/, '');
+    const fail = `throw BridgeKitDecodeException("result", ${kotlinStringLiteral(bareType)})`;
     if (isNullable) {
       return [
         `                @Suppress("UNCHECKED_CAST")`,
-        `                return result as? ${bareType}`,
+        `                return if (result == null) null else (result as? ${bareType} ?: ${fail})`,
       ];
     }
     return [
       `                @Suppress("UNCHECKED_CAST")`,
-      `                return result as? ${bareType} ?: throw IllegalStateException("Unexpected null result for ${memberName}")`,
+      `                return result as? ${bareType} ?: ${fail}`,
     ];
   }
 
@@ -265,7 +267,6 @@ export function emitKotlinContract(
         desc.result ?? null,
         resultType,
         isNullableResult,
-        memberName,
         resultCtx,
         walker,
       );
@@ -358,7 +359,12 @@ export function emitKotlinContract(
 
     const valueCtx = `${memberCtx}Value`;
     if (schemaNeedsCodec(desc.value)) {
-      const decodeItem = walker.decodeExpr('it', desc.value, valueCtx, `${kName}.value`);
+      const decodeItem = walker.decodeExpr(
+        'it',
+        desc.value,
+        valueCtx,
+        kotlinStringLiteral(`${memberName}.value`),
+      );
       outboundImpls.push(
         `            override fun ${kName}${paramSig}: ${flowType} =\n                caller.stream(${kotlinStringLiteral(memberName)}, ${encodeStreamParams}).map { @Suppress("UNCHECKED_CAST") ${decodeItem} }`,
       );
@@ -394,7 +400,7 @@ export function emitKotlinContract(
           desc.value,
           valueResult.typeName,
           memberCtx,
-          `${kName}.value`,
+          kotlinStringLiteral(`${memberName}.value`),
           walker,
         )}`,
       );
@@ -548,10 +554,12 @@ export function emitKotlinContract(
     }
     return false;
   }
+  // Every non-void query result decodes on the outbound side and throws on a
+  // wrong-typed value, primitives included.
   const needsBridgeKitDecodeException =
     Object.values(descriptor.methods).some((m) => {
       const d = m as MethodDescRaw;
-      return schemaUsesBoundaryDecodeThrow(d.result ?? null);
+      return d.kind !== 'fire' && d.result !== undefined && d.result.kind !== 'void';
     }) ||
     Object.values(descriptor.streams).some((s) =>
       schemaUsesBoundaryDecodeThrow((s as StreamDescRaw).value),

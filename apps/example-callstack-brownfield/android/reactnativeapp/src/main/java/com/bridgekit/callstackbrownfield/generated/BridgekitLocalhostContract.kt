@@ -43,8 +43,8 @@ private object BridgekitLocalhostCodecs {
         return map
     }
 
-    fun decodeGreetParams(raw: Map<*, *>): GreetParams = GreetParams(
-        name = (raw["name"] as? String) ?: throw BridgeKitDecodeException("name", "String"),
+    fun decodeGreetParams(raw: Map<*, *>, path: String = ""): GreetParams = GreetParams(
+        name = (raw["name"] as? String) ?: throw BridgeKitDecodeException((if (path.isEmpty()) "name" else path + ".name"), "String"),
     )
 
 }
@@ -106,12 +106,12 @@ object BridgekitLocalhostContract : BridgeContractDefinition<BridgekitLocalhost,
                 override fun getMotto(): String {
                     val result = caller.invokeSync("getMotto", null)
                     @Suppress("UNCHECKED_CAST")
-                    return result as? String ?: throw IllegalStateException("Unexpected null result for getMotto")
+                    return result as? String ?: throw BridgeKitDecodeException("result", "String")
                 }
                 override suspend fun greet(params: GreetParams): String {
                     val result = caller.invoke("greet", BridgekitLocalhostCodecs.encodeGreetParams(params))
                     @Suppress("UNCHECKED_CAST")
-                    return result as? String ?: throw IllegalStateException("Unexpected null result for greet")
+                    return result as? String ?: throw BridgeKitDecodeException("result", "String")
                 }
                 override val mood: kotlinx.coroutines.flow.StateFlow<com.bridgekit.runtime.BridgeValue<String>>
                     get() = @Suppress("UNCHECKED_CAST") caller.state("mood") as kotlinx.coroutines.flow.StateFlow<com.bridgekit.runtime.BridgeValue<String>>
