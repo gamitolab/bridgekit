@@ -72,13 +72,11 @@ the `beta` tag.
    (`packages/core/src/__tests__/package-version.web.test.ts` enforces it).
 2. Add a `## [X.Y.Z] - YYYY-MM-DD` section to each package `CHANGELOG.md`.
 3. Merge to `main` through a pull request, so `CI Baseline` has run on it.
-4. Recommended before tagging core: run the `iOS Facade` workflow on `main`
-   (Actions → iOS Facade → Run workflow). It takes about 30 minutes and is the
-   gate that has blocked core releases before; running it first keeps a
-   facade or toolchain problem from failing the release itself.
-5. Tag and push core: `git tag core-vX.Y.Z <sha-on-main> && git push origin core-vX.Y.Z`.
-6. Wait for the `Release` run to finish (publish and SPM tag).
-7. Tag and push the CLI on the same commit: `cli-vX.Y.Z`.
+4. Tag and push core: `git tag core-vX.Y.Z <sha-on-main> && git push origin core-vX.Y.Z`.
+5. Wait for the `Release` run to finish (publish and SPM tag).
+6. Tag and push the CLI on the same commit: `cli-vX.Y.Z`.
+
+The iOS facade is not part of this checklist; see [iOS facade](#ios-facade-not-maintained-by-ci).
 
 To check package contents locally, the authoritative assertions are the
 "Verify publish tarball contents" step in `.github/workflows/ci-baseline.yml`;
@@ -103,12 +101,40 @@ The workflow refuses to publish unless all of the following hold:
   gates, the CLI Jest suite with the Kotlin gate, the Gradle gates, and the
   Swift job: compiler harness, iOS engine typecheck, `swift test`, seam
   linkage and symbol retention). New PR gates belong in `ci-baseline.yml`;
-- for `core-v*` also: `iOS Facade` (full xcframework archive and facade API
-  comparison) and `iOS Nitro` (builds the BridgeKitNitro pod in
-  `apps/example` and runs its XCTests), both of which are path-filtered on
-  pull requests.
+- for `core-v*` also: `iOS Nitro` (builds the BridgeKitNitro pod in
+  `apps/example` and runs its XCTests), which is path-filtered on pull
+  requests.
 
 It then publishes with npm provenance under the dist-tag derived above.
+
+## iOS facade (not maintained by CI)
+
+`packages/core/ios-facade/` is a generated, C++-clean `BridgeKit.framework`
+skeleton (Swift interface, module map, headers, no binary). Nobody consumes it
+today, so CI does not maintain it: no pull request, push or release waits on
+it or can fail because of it, and it can drift from `packages/core/ios`. It
+still ships in the npm package; the files, `scripts/build-ios-xcframework.sh`
+and `.github/workflows/ios-facade.yml` are kept so it can be brought back if a
+consumer appears.
+
+To regenerate it (macOS with Xcode and CocoaPods, about 30 minutes):
+
+```sh
+pnpm install --frozen-lockfile
+packages/core/scripts/build-ios-xcframework.sh
+git add packages/core/ios-facade && git commit -m "chore: regenerate the iOS facade"
+```
+
+To check it, run the `iOS Facade` workflow by hand (Actions → iOS Facade → Run
+workflow, on the branch to check). It archives the xcframework, compares the
+committed facade's declarations with a fresh build, checks the interface is
+C++-clean, and runs the CLI's facade typechecks
+(`BRIDGEKIT_FACADE_TYPECHECK=1`, set only in that workflow). Locally:
+`BRIDGEKIT_FACADE_TYPECHECK=1 pnpm --filter @gamitolab/bridgekit-cli exec jest --config ./jest.config.cjs compile-swift.test.ts`.
+
+A facade generated with one Swift may not load in an older one: the current
+copy was printed by Swift 6.4.2 (Xcode 27.2) with module selectors
+(`Swift::Int64`). The workflow reports both toolchains first.
 
 ## SPM tag
 
