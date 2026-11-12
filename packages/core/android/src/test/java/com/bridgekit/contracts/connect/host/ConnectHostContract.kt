@@ -96,6 +96,12 @@ interface ConnectHostClient {
 // ---- Codecs -------------------------------------------------------------------
 
 private object ConnectHostCodecs {
+    fun encodeConnectivity(value: Connectivity): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>()
+        map["online"] = value.online
+        return map
+    }
+
     fun encodeInstallEsimParams(value: InstallEsimParams): Map<String, Any?> {
         val map = mutableMapOf<String, Any?>()
         map["url"] = value.url
@@ -211,7 +217,20 @@ object ConnectHostContract : BridgeContractDefinition<ConnectHost, ConnectHostCl
 
             override fun stateFlows(): Map<String, kotlinx.coroutines.flow.StateFlow<Any?>> =
                 mapOf(
-                    "connectivity" to @Suppress("UNCHECKED_CAST") impl.connectivity as kotlinx.coroutines.flow.StateFlow<Any?>
+                    "connectivity" to run {
+                        val source = impl.connectivity
+                        fun encodeStateValue(value: Connectivity): Any? = ConnectHostCodecs.encodeConnectivity(value)
+                        @OptIn(kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi::class)
+                        object : kotlinx.coroutines.flow.StateFlow<Any?> {
+                            override val replayCache: List<Any?>
+                                get() = source.replayCache.map { value -> encodeStateValue(value) }
+                            override val value: Any?
+                                get() = encodeStateValue(source.value)
+                            override suspend fun collect(collector: kotlinx.coroutines.flow.FlowCollector<Any?>): Nothing {
+                                source.collect { value -> collector.emit(encodeStateValue(value)) }
+                            }
+                        }
+                    }
                 )
         }
 
