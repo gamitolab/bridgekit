@@ -3,7 +3,6 @@
 // Statics: getState(bridgekit?), scoped(), useProvide(), id, hash, descriptor, $descriptor, $contract.
 
 import type { BridgeKitJs } from '../runtime/bridgekit';
-import { getDefaultBridgeKit } from '../runtime/defaultInstance';
 import type { BridgeContract } from './contract';
 import type {
   ConsumerMembers,
@@ -190,7 +189,12 @@ export function buildContractHook<T extends MarkerContractInput>(
   // ---- getState (imperative, non-React) ------------------------------------
   Object.defineProperty(hook, 'getState', {
     value: (bridgekit?: BridgeKitJs): DerivedConsumer<T> => {
-      const bk = bridgekit ?? getDefaultBridgeKit();
+      // Lazy require: importing the contract entry must not load the runtime (B-29).
+      const bk =
+        bridgekit ??
+        (
+          require('../runtime/defaultInstance') as typeof import('../runtime/defaultInstance')
+        ).getDefaultBridgeKit();
       const scope = _getScopeImperative();
       const proxy = bk.bridge(contract, { scope }) as Record<string, unknown>;
       return buildConsumer<T>(bk, contract, scope, proxy);

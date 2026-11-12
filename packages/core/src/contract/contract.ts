@@ -413,14 +413,26 @@ function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknow
     configurable: false,
   });
 
-  for (const prop of [
-    'getState',
-    'scoped',
-    'useProvide',
-    'id',
-    '$descriptor',
-    '$contract',
-  ] as const) {
+  // Pure statics come straight from the contract so reading them never loads the hook
+  // module (and with it the runtime). Same values and enumerability as buildContractHook.
+  Object.defineProperty(hook, 'id', {
+    get: () => contract.descriptor.id,
+    enumerable: true,
+    configurable: false,
+  });
+  Object.defineProperty(hook, '$descriptor', {
+    get: () => Object.freeze(contract.descriptor),
+    enumerable: false,
+    configurable: false,
+  });
+  Object.defineProperty(hook, '$contract', {
+    get: () => 'com.bridgekit.contract' as const,
+    enumerable: true,
+    configurable: false,
+  });
+
+  // Runtime-backed statics resolve the hook (and the runtime) only when used.
+  for (const prop of ['getState', 'scoped', 'useProvide'] as const) {
     Object.defineProperty(hook, prop, {
       get: () => {
         const h = getHook();
@@ -428,7 +440,7 @@ function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknow
         if (typeof val === 'function') return val.bind(h);
         return val;
       },
-      enumerable: prop === 'id' || prop === '$contract',
+      enumerable: false,
       configurable: false,
     });
   }
