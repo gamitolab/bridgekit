@@ -4,7 +4,7 @@ description: Typed, bidirectional communication between React Native and native 
 template: splash
 hero:
   title: 'One contract.<br /><span class="hero-accent">Both sides.</span>'
-  tagline: One contract in TypeScript drives everything — JS types, runtime metadata, and generated Kotlin and Swift. No bridge boilerplate, no event-emitter bugs, no render-gating dance.
+  tagline: One TypeScript contract drives the JS types, the runtime metadata, and the generated Kotlin and Swift bindings.
   actions:
     - text: Get started
       link: /start/introduction/
@@ -18,58 +18,58 @@ import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 ## One definition, both sides
 
-You write a **contract** once. BridgeKit gives you a typed proxy on the JS side, a typed
+You write a **contract** once. BridgeKit gives you a typed consumer on the JS side, a typed
 interface to implement on the native side — a Kotlin interface on Android, a Swift protocol
-on iOS — reactive streams, observable state, and the code generator keeps them in lockstep
-through a contract hash.
+on iOS — streams and observable state. The code generator's `--check` mode tells you when the
+committed native bindings no longer match the contracts.
 
 ```ts
 // app-host.contract.ts — provided by NATIVE, consumed by RN
-import { defineContract, t } from '@gamitolab/bridgekit/contract';
+import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
 
 export const AppHost = defineContract('app.host', {
   methods: {
-    showLogin: t.fire(),                                  // fire-and-forget
-    isLoggedIn: t.query(t.boolean()),                     // async request/response
-    saveFile: t.query(
+    showLogin: Void(),                                    // fire-and-forget
+    isLoggedIn: Async(t.boolean()),                       // async request/response
+    saveFile: Async(
       t.object({ url: t.string(), name: t.string() }),
       t.literals('success', 'already-exists', 'cancelled', 'error'),
-      { timeoutMs: null },                                // interactive: never times out
+      { timeoutMs: null },                                // interactive: no timeout
     ),
   },
   streams: {
-    notifications: t.stream(t.string()),                       // lossless buffered by default
+    notifications: Stream(t.string()),                    // buffered, not conflated
   },
   state: {
-    connectivity: t.state(t.object({ online: t.boolean() }), { online: false }),
+    connectivity: State(t.object({ online: t.boolean() }), { online: false }),
   },
 });
 ```
 
 <CardGrid>
 	<Card title="Bidirectional & typed" icon="random">
-		RN → native **and** native → RN. The same four markers — async, fire, stream, state —
-		work in both directions over one transport.
+		RN → native **and** native → RN. Async, fire, stream and state work in both
+		directions over one transport; sync reads go JS → native.
 	</Card>
 	<Card title="Contract-first codegen" icon="seti:typescript">
 		`bridgekit generate` reads your `.contract.ts` and emits committed, readable
 		**Kotlin and Swift** from the same source. Nitrogen never runs for feature code.
 	</Card>
 	<Card title="Reactive streams" icon="bars">
-		Lossless-by-default flows replace event emitters **and** polling. Backpressure,
-		sharing and cancellation are handled for you.
+		Typed, cancellable flows replace event emitters **and** polling. Sharing and
+		cancellation are handled for you.
 	</Card>
 	<Card title="Observable state" icon="setting">
-		Provider-owned, single-writer, synchronously readable. Initial values make every
-		read total — the render-gating dance dies here.
+		Provider-owned, single-writer, synchronously readable. The required initial value
+		means a read always returns a value, so render code does not gate on readiness.
 	</Card>
 	<Card title="Local-first resolution" icon="rocket">
-		A JS-provided contract resolves inside the runtime with zero native crossing —
-		web target, standalone mode and tests work without Kotlin.
+		A JS-provided contract resolves inside the runtime with no native crossing —
+		web, standalone mode and tests work without native code.
 	</Card>
 	<Card title="Testable & observable" icon="approve-check">
-		In-memory loopback transport for plain Jest. Every op carries a correlation id;
-		`BridgeKit.dump()` prints bindings, streams, state and epoch.
+		`createTestBridge()` gives plain Jest an in-memory loopback transport. `dump()`
+		on JS, Android and iOS shows bindings, streams, state and epoch.
 	</Card>
 </CardGrid>
 
@@ -82,8 +82,8 @@ export const AppHost = defineContract('app.host', {
 </CardGrid>
 
 :::note[Status]
-BridgeKit is **production-validated on Android (Kotlin) and iOS (Swift)**. Typed
-bidirectional contracts — async, fire, streams and state — are proven on-device on **both**
-platforms at parity, and the host app runs on BridgeKit over pure SPM. The
-remaining deferred target is the **web transport**; see [Limitations](/reference/limitations/).
+BridgeKit is **alpha**: the public API may still change before `1.0`. Android (Kotlin) and
+iOS (Swift) are supported over Nitro; web runs tests and pure-JS providers on an in-memory
+loopback, with no native code. The gaps that remain between the runtimes are listed in
+[Limitations](/reference/limitations/).
 :::

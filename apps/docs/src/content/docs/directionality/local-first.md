@@ -13,11 +13,11 @@ against the in-runtime registry. This is **local-first resolution**.
 
 ## Why it exists
 
-It enables pure-JS host providers without any native Kotlin counterpart:
+It enables pure-JS providers with no native counterpart:
 
-- **Web target** — there is no Kotlin side at all.
+- **Web target** — there is no native side at all.
 - **Standalone / dev mode** — run a feature in isolation with JS-mocked host capabilities.
-- **Tests** — feature logic runs in plain Jest with JS providers, no JSI.
+- **Tests** — feature logic runs in plain Jest with JS providers (`createTestBridge()`), no JSI.
 
 ## How it works
 
@@ -32,23 +32,26 @@ bridge(C).method()  ─┐
                      │        └─ miss → cross to native transport
 ```
 
-The four local fast-paths are `invokeLocalAsync`, `invokeLocalFire`, `invokeLocalSync`, and
-`openLocalStream`. State reads served from a JS provider come straight from the local mirror.
+The local paths are `invokeLocalAsync`, `invokeLocalFire`, `invokeLocalSync` and
+`openLocalStream` (`runtime/localInvoker.ts`). State served by a JS provider comes from a local
+mirror.
 
 ## The localhost demo
 
-The demo ships a contract that is **never registered in Kotlin**, yet `Sync`, `Async` and
-`State` all resolve correctly inside JS:
+The example app ships a contract that no native code provides, yet `Sync`, `Async` and `State`
+all resolve inside JS:
 
 ```ts
-// localhost.contract.ts — pure-JS, local-first
+// localhost.contract.ts — pure JS, local-first
+import { Async, defineContract, State, Sync, t } from '@gamitolab/bridgekit/contract';
+
 export const useLocalhost = defineContract('bridgekit.localhost', {
   methods: {
-    getMotto: Sync<string>(),
-    greet: Async<{ name: string }, string>(),
+    getMotto: Sync(t.string()),
+    greet: Async(t.object({ name: t.string() }), t.string()),
   },
   state: {
-    mood: State<string>('curious'),
+    mood: State(t.string(), 'happy'),
   },
 });
 ```
@@ -56,27 +59,39 @@ export const useLocalhost = defineContract('bridgekit.localhost', {
 ```ts
 // providers.ts
 export const localhostImpl = {
-  getMotto: () => 'bridge everything, trust nothing',
-  greet: ({ name }: { name: string }) => Promise.resolve(`hello, ${name}`),
+  getMotto: () => 'Bridge the gap. Own the contract.',
+  greet: async ({ name }: { name: string }) => `Hello, ${name}! Resolved entirely in JS.`,
 };
 ```
 
 ```ts
-// registerHostProviders.ts — registered once at the JS entry point
+// registerHostProviders.ts — imported once at the JS entry point
+import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+import { useLocalhost } from './localhost.contract';
+import { localhostImpl } from './providers';
+
 const bk = getDefaultBridgeKit();
 export const localhostBinding = bk.provide(useLocalhost, localhostImpl);
 ```
 
-Consuming it looks identical to consuming a native contract — the local-first path is
-invisible to the caller:
+Consuming it looks the same as consuming a native contract:
 
 ```tsx
-const { getMotto, greet, state } = useLocalhost();
-const motto = getMotto();            // resolved in-runtime, no bridge
+import { useLocalhost } from './localhost.contract';
+
+function Motto() {
+  const { getMotto, state } = useLocalhost();
+  const motto = getMotto();        // resolved in-runtime, no bridge
+  const mood = state.mood.get();   // read from the local mirror
+  return null;
+}
 ```
 
+Register the provider before the first consumer renders. The example app does it at module load
+so the first snapshot already resolves the local state mirror.
+
 :::tip[Same contract, both modes]
-A contract authored for native can be **provided by JS in standalone mode** and **by Kotlin
-on device** — the consumer code does not change. The registry decides per-resolution whether
-to stay local or cross the bridge.
+A contract authored for native can be **provided by JS in standalone mode or tests** and **by
+Kotlin or Swift on device** — the consumer code does not change. Each call checks the JS
+registry first and crosses the bridge only when no JS provider matches.
 :::

@@ -1,43 +1,89 @@
 ---
 title: Testing
-description: Typed mocks, the in-memory loopback transport for plain Jest, and faking the generated interface on the Kotlin and Swift sides.
+description: Test app code against an isolated in-memory bridge with createTestBridge, getState and testProviders, and fake the generated interfaces on Kotlin and Swift.
 sidebar:
   order: 2
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Because contracts are **runtime values**, testing needs no Proxy tricks and no native
-toolchain. Both sides fake cleanly.
+Test the code that **uses** a contract — an app adapter, a hook, a screen —
+against an isolated in-memory bridge. You do not need `jest.mock` of the
+contract module, a native toolchain or a device.
 
-## TypeScript: typed mocks
+1. `createTestBridge()` gives you a fresh `bridgekit` instance over an in-memory
+   loopback transport.
+2. Play the native side with `bridgekit.provide(Contract, impl)`; set state
+   through the returned binding.
+3. Hand your code the consumer bound to that instance:
+   `Contract.getState(bridgekit)`, or render components inside the wrapper
+   from `testProviders()`.
 
-`mockBridge` produces a fully-typed mock from a contract — you implement only the members the
-test touches.
+## An adapter, without React
 
 ```ts
-import { mockBridge } from '@gamitolab/bridgekit/test';
+// app-host.contract.ts
+import { Async, defineContract, State, t } from '@gamitolab/bridgekit/contract';
 
-const mock = mockBridge(AppHost, {
-  isLoggedIn: async () => true,
+export const AppHost = defineContract('app.host', {
+  methods: { isLoggedIn: Async(t.boolean()) },
+  state: { session: State(t.literals('signedOut', 'signedIn'), 'signedOut') },
 });
 ```
 
-## TypeScript: the loopback transport
-
-`createTestBridge()` gives you an isolated registry wired to an **in-memory loopback
-transport** — JS provides *and* JS consumes, with no native side. Feature logic, including
-streams and state, runs in plain Jest.
-
 ```ts
 import { createTestBridge } from '@gamitolab/bridgekit/test';
+import { AppHost } from './app-host.contract';
+
+// The code under test takes the consumer instead of importing a singleton.
+type Host = ReturnType<typeof AppHost.getState>;
+function sessionLabel(host: Host): string {
+  return host.state.session.get() === 'signedIn' ? 'Welcome' : 'Sign in';
+}
 
 const { bridgekit } = createTestBridge();
+const host = AppHost.getState(bridgekit);
+expect(sessionLabel(host)).toBe('Sign in');
+expect(host.isProvided()).toBe(false);
 
+const binding = bridgekit.provide(AppHost, { isLoggedIn: async () => true });
+binding.setState('session', 'signedIn');
+expect(sessionLabel(host)).toBe('Welcome');
+expect(host.state.session.status()).toBe('provided');
+expect(await host.isLoggedIn()).toBe(true);
+
+binding.close();
+expect(host.isProvided()).toBe(false);
+```
+
+Each `createTestBridge()` call is independent, so tests do not share state.
+
+## Components
+
+`testProviders()` returns a wrapper that provides its own `bridgekit` to every
+hook below it — `Contract()`, `useBridge`, `useBridgeState`, `useBridgeReady`,
+`useProvideBridge` and `BridgeScopeProvider`.
+
+```ts
+import { testProviders } from '@gamitolab/bridgekit/test';
+import { AppHost } from './app-host.contract';
+
+const { wrapper, bridgekit } = testProviders();
 bridgekit.provide(AppHost, { isLoggedIn: async () => true });
-const app = bridgekit.bridge(AppHost);
+// render(<Header />, { wrapper }) with @testing-library/react or react-native
+```
 
-expect(await app.isLoggedIn()).toBe(true);
+## Typed mocks
+
+`mockBridge` builds a typed implementation from a partial one; members you did
+not implement throw a clear error when called. Pass it to `bridgekit.provide`.
+
+```ts
+import { createTestBridge, mockBridge } from '@gamitolab/bridgekit/test';
+import { AppHost } from './app-host.contract';
+
+const { bridgekit } = createTestBridge();
+bridgekit.provide(AppHost, mockBridge(AppHost, { isLoggedIn: async () => true }));
 ```
 
 <Aside type="tip">
@@ -53,10 +99,7 @@ mocking framework required.
 ```kotlin
 val fake = object : AppHost {
   override suspend fun isLoggedIn(): Boolean = true
-  override suspend fun saveFile(params: SaveFileParams) = SaveFileResult.SUCCESS
-  override fun showLogin() {}
-  override fun notifications(): Flow<String> = flowOf("123456")
-  override val connectivity = MutableStateFlow(Connectivity(online = true))
+  override val session = MutableStateFlow(Session.SIGNED_OUT)
 }
 ```
 
@@ -67,30 +110,25 @@ against the interface, not through the runtime.
 
 ## Swift: fake the generated protocol
 
-The generated Swift provider is a plain `protocol` (`AnyObject`-bound, nothing BridgeKit-specific
-in the signatures). Conform a test double to it and inject that — no runtime, no Nitro, no
-simulator needed for the provider's own logic.
+The generated Swift provider is a plain `protocol` (`AnyObject`-bound). Conform a
+test double to it and drive your code against it — no runtime, no Nitro, no
+simulator. State members are `BridgeState`, so a double just holds one.
 
 ```swift
 final class FakeAppHost: AppHost {
-  func isLoggedIn() throws -> Bool { true }
-  func saveFile(_ params: SaveFileParams) async throws -> String { "success" }
-  func closeFeature() {}
-  func showWebpage(_ params: ShowWebpageParams) {}
-  // ...implement only the members the test exercises
+  func isLoggedIn() async throws -> Bool { true }
+  let session = BridgeState(Session.signedOut)
 }
 
-// Drive the unit under test directly against the fake.
-let host: any AppHost = FakeAppHost()
-XCTAssertTrue(try host.isLoggedIn())
+let host = FakeAppHost()
+host.session.value = .signedIn
+XCTAssertEqual(host.session.value, .signedIn)
 ```
 
-The JS consumer of that same contract is still tested in plain Jest with the loopback transport
-(`createTestBridge` / `mockBridge` above) — so both ends are covered without a device in the loop.
+## What is not covered by these tests
 
-## Why there are no parity tests
-
-You don't need to test that the two sides agree on the wire format. The **single source of
-truth** (one contract) plus the **contract hash** guarantee it — drift surfaces as a build
-failure (`--check`) or a structured runtime warning, not as a class of tests you maintain by
-hand. Codec round-trip tests can be generated alongside the Kotlin.
+These tests check your code against the contract's types and the JS runtime.
+They do not check that a native host binary matches the contract you test
+against: keep generated bindings current with `bridgekit generate --check` in
+CI, and see [Drift](/codegen/drift/) for what a mismatched host does at
+runtime. The contract hash is observed, not enforced.

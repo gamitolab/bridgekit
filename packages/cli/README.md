@@ -31,9 +31,24 @@ Emit native files from contract definitions.
 | `--contracts <glob>` | `**/*.contract.ts` | Glob for contract files |
 | `--out-dir <path>` | `bridgekit/generated` | Output directory |
 | `--platform <k\|s>` | `kotlin` | Target platform: `kotlin` or `swift` |
-| `--package <pkg>` | derived from contract id | Kotlin package override |
-| `--into <path>` | — | Mirror the generated output to a second path |
-| `--check` | — | Diff against `out-dir` instead of writing; exits `1` on drift |
+| `--package <pkg>` | derived from contract id | Kotlin package override (ignored for Swift) |
+| `--module <Name>` | `BridgeKit` | Swift only: the module the generated files `import` |
+| `--into <path>` | — | Copy the generated output (including `bridgekit.lock`) to a second, existing directory |
+| `--check` | — | Regenerate in memory and compare with `out-dir` instead of writing; exits `1` on drift |
+
+The default `--contracts` glob skips `node_modules` and `dist`.
+
+A contract file may import only `@gamitolab/bridgekit/contract`. Relative
+imports, other packages, dynamic `import()` and `require()` are rejected before
+the file runs, so contracts cannot pull in app code.
+
+### What `--check` fails on
+
+`--check` compares bytes, not compatibility. It exits `1` when a generated file
+is missing, differs from what the current contracts produce, or is left over
+from a contract that no longer exists; when `bridgekit.lock` is missing,
+malformed or disagrees on a contract hash; or when the glob matches no contract.
+It does not classify a change as additive or breaking.
 
 ### Examples
 
@@ -57,10 +72,10 @@ bridgekit generate --into ../MyNativeApp/features/myfeature/bridgekit
 
 ## How it works
 
-`generate` loads each contract in an isolated Node ESM worker (using native type
+`generate` loads each contract in a child Node process (using native type
 stripping), collects the contract descriptors, and runs the platform emitter
-(`kotlin` or `swift`). A lockfile records the generated surface so `--check` can
-detect drift in CI. The CLI is self-contained — its only runtime dependency is
+(`kotlin` or `swift`). `bridgekit.lock` in the output directory records each
+contract's hash and per-member hashes, so `--check` can detect drift in CI. The CLI is self-contained — its only runtime dependency is
 `chalk`.
 
 The worker sends descriptors over a private, versioned tagged protocol on fd 3.
@@ -74,6 +89,13 @@ State initials declared with `t.json()` must contain JSON-compatible values.
 `Date`, `Uint8Array`, `ArrayBuffer`, and `BigInt` are rejected with their value path
 instead of being silently coerced or dropped. Use `t.date()`, `t.binary()`, or
 `t.int64()` when those carriers are intended.
+
+## Swift output and `BridgeState`
+
+The Swift emitter generates provider state as `BridgeState<T>`; earlier
+releases generated `AsyncStream<T>`. iOS hosts must regenerate and hold each
+state in a `BridgeState`; see the
+[core README](../core/README.md#swift-state-bridgestate).
 
 ## License
 
