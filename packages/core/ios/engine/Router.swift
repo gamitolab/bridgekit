@@ -666,7 +666,26 @@ internal final class Router {
         return bindings[bindingKey(contractId: contractId, scope: .global)]
     }
 
-    /// Remove a binding. Called by Binding.close().
+    /// Close a binding from its public handle. The binding's state changes under the
+    /// engine lock, so it never races a Router path reading it. No-op if already closed.
+    internal func closeBinding(_ entry: BindingEntry, reason: CloseReason) {
+        lock.lock()
+        guard entry.isLive else {
+            lock.unlock()
+            return
+        }
+        entry.close(reason: reason)
+        lock.unlock()
+        removeBinding(entry)
+    }
+
+    /// `isLive` read under the engine lock, for the public handle.
+    internal func isLive(_ entry: BindingEntry) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entry.isLive
+    }
+
+    /// Remove a closed binding (takes the engine lock).
     internal func removeBinding(_ entry: BindingEntry) {
         lock.lock()
         let key = bindingKey(contractId: entry.contractId, scope: entry.scope)

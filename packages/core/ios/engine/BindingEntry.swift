@@ -82,7 +82,9 @@ internal final class BindingEntry {
     /// Where the provider's async/fire members and stream factories are invoked.
     let dispatch: BridgeDispatch
 
-    // Guarded by the engine NSRecursiveLock (all reads/writes happen inside Router paths).
+    // Guarded by the engine NSRecursiveLock: every read and write happens inside a
+    // Router path holding it (the public handle goes through Router.closeBinding
+    // and Router.isLive).
     private var _isLive: Bool = true
     var isLive: Bool { _isLive }
     private(set) var closeReason: CloseReason? = nil
