@@ -10,13 +10,16 @@ The line between *built*, *deferred*, and *out of scope* matters.
 
 ## Built today
 
-Production-validated, bidirectional, and cross-platform — exercised on a real device on **both**
-Android (Kotlin) and iOS (Swift):
+Bidirectional and cross-platform, on **both** Android (Kotlin) and iOS (Swift).
+CI runs the unit tests of each runtime and the generated-code compile checks;
+it does not run the example apps on a device:
 
 - The **Kotlin runtime** — registry, router, epoch manager, park buffer, state store,
   ServiceLoader discovery.
 - The **Swift runtime** — `Router`, `StateStore`, `StreamHub`, `OutboundCaller`, the Nitro
-  C++/Swift seam, and `BridgeKitRuntime.default`. At parity with Android.
+  C++/Swift seam, `BridgeState`, and `BridgeKitRuntime.default`. The remaining
+  gaps with Android are listed in `KNOWN_ISSUES.md` (for example, iOS has no
+  diagnostics module).
 - The **TypeScript runtime** — registry, dispatcher, typed proxies, state mirrors, React
   hooks, marker contract hooks.
 - The **code generator** for **both** targets — `bridgekit generate --platform kotlin`
@@ -54,7 +57,8 @@ Stated outright in the design and still true:
 
 - A **web transport** today (see above) and **native binary payloads** (`t.binary()` is
   JS-level / experimental, not a validated native round-trip).
-- Full version negotiation — replaced by hash diffing + the additive-only rule.
+- Full version negotiation. The contract hash is observed but not enforced, and
+  the additive-only rule is a convention; see [Drift](/codegen/drift/).
 - Multi-React-instance beyond instance scoping.
 
 ## Hard transport limits
@@ -66,21 +70,35 @@ These are properties of the wire format, shared by both platforms — not roadma
   as `{ v: <value> }`.
 - **No nested functions** in payloads.
 - **No sync path native→JS** — `onInvoke` is Promise-returning. `querySync` is
-  **native-provided only**; JS cannot be called synchronously from native, and the provider
-  side must be an in-memory lookup (dev asserts `< 2ms`).
-- **Stream backpressure is `DROP_OLDEST`, capacity 64** — the oldest element is silently
-  dropped and counted in `streamDrops`.
-- **Readiness timeout is 5000 ms; the re-provide grace window is 1500 ms** — both hardcoded.
+  **native-provided only**; JS cannot be called synchronously from native. The
+  provider runs on the calling JS thread, so keep it to an in-memory lookup
+  (nothing measures or enforces this).
+- **Stream buffers.** A JS consumer iterating with `for await` and an Android
+  consumer each buffer 64 values and drop the oldest when full (JS counts drops in
+  `dump().streamDrops`). The iOS consumer stream is unbounded.
+- **Readiness timeout defaults to 5000 ms.** JS callers can override it per call
+  (`awaitProvided(C, { timeoutMs })`); the native engines' value is not
+  configurable. Swift's `awaitProvided` defaults to 30 s.
+- **Replacing a native provider does not hold in-flight calls.** A call that races
+  a re-provide may fail with `CONTRACT_NOT_PROVIDED` (KNOWN_ISSUES RT-CORE-01).
+  Mirrored state shows `Replacing` for a 250 ms grace window before `Unprovided`.
+  The JS registry has its own 1500 ms grace window for JS providers.
+- **Fire-and-forget is unconfirmed.** A `Void` call never throws or rejects; a
+  failure is only counted (`dump().counters.firesDropped`).
 
 ## Correctness notes worth knowing
 
 A few state/epoch edge cases to keep in mind:
 
-- A state observer may not receive the **current value on subscription** in every path —
-  prefer the snapshot-on-connect hydration and `useBridgeState`'s `status` field.
+- Subscribing to native state replays the current value (iOS and Android), and an
+  unsubscribed JS `get()` / `status()` reads through to native.
+- For a contract nobody ever provided, the contract handle's `status()` reads
+  `'unprovided'` while `useBridgeState` reads `'initial'`.
+- Stream replay (`latestOnly` / `sticky`) lasts only while the stream is open.
+  Values that must survive a provider rebind or a JS reload belong in state.
 
 :::note[How to read this page]
-None of the above blocks the core promise — typed bidirectional contracts on Android and iOS,
-with streams and state, validated on both. It's here so you size your work against what's
-*real today* versus what the design still reserves room for.
+It's here so you size your work against what's *real today* versus what the
+design still reserves room for. `KNOWN_ISSUES.md` in the repository is the
+detailed list of open gaps.
 :::

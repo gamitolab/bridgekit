@@ -1,28 +1,30 @@
 ---
 title: Roadmap
-description: The on-device acceptance matrix that BridgeKit passes today, the first adoption that shipped, and the one frontier still open.
+description: The acceptance scenarios BridgeKit is built against, what CI checks, the first adoption, and what is still open.
 sidebar:
   order: 3
 ---
 
-The roadmap is anchored to a concrete acceptance matrix, not vibes. Every row below is a
-scenario a harness app must pass on a real device — and every row **passes today**, validated
-on both Android (Kotlin) and iOS (Swift).
+The roadmap is anchored to a concrete set of acceptance scenarios. The example
+apps under `apps/` exercise them by hand on a device; CI does not run them on a
+device or simulator. What CI does check on every pull request: the JS, Kotlin
+(JVM) and Swift (host) unit tests, the generated-code compile checks, and
+`generate --check` for the example apps.
 
-## Acceptance matrix — passed
+## Acceptance scenarios
 
-| # | Scenario | Status |
-|---|---|---|
-| 1 | Native→RN typed query **and** RN→native typed query (bidirectional round trip). | Passed |
-| 2 | Stream native→JS (lossless under JS-thread saturation) **and** JS→native (collection + cancellation reaching the JS producer's teardown). | Passed |
-| 3 | State: first-render sync read of a global value; observe on both sides; `Unprovided` on close; re-provide reset. | Passed |
-| 4 | **Runtime reload mid-stream** — provider stream cancelled, no dead-callback pumping, new epoch rewires parked subscriptions, mirrors re-hydrate. | Passed |
-| 5 | **Two simultaneous instances** of one feature — instance-scoped providers isolated; host recreation re-keys cleanly. | Passed |
-| 6 | ServiceLoader discovery in a **minified release build** (R8 consumer rules proven, Android). | Passed |
-| 7 | Prod-mode payload with `{ a: undefined }` crosses safely (always-on encoding proven). | Passed |
-| 8 | Skew simulation — extra member vs older descriptor → single structured warning + `METHOD_NOT_FOUND` with diff context; feature-detection path. | Passed |
-| 9 | Kotlin consume from the main thread → fast loud failure, **not** an ANR. | Passed |
-| 10 | `dump()` debug screen shows live bindings / streams / state / epoch — on Android and iOS. | Passed |
+| # | Scenario |
+|---|---|
+| 1 | Native→RN typed query **and** RN→native typed query (bidirectional round trip). |
+| 2 | Stream native→JS **and** JS→native (collection + cancellation reaching the JS producer's teardown). |
+| 3 | State: first-render read of a global value; observe on both sides; `Unprovided` on close; re-provide reset. |
+| 4 | **Runtime reload mid-stream** — provider stream cancelled, no dead-callback pumping, new epoch, mirrors re-hydrate. |
+| 5 | **Two simultaneous instances** of one feature — instance-scoped providers isolated. |
+| 6 | ServiceLoader discovery in a **minified release build** (R8 consumer rules, Android). |
+| 7 | Payload with `{ a: undefined }` crosses safely (encoding runs in every build). |
+| 8 | Skew: a newer bundle calls a member an older host lacks and gets an error for that call (see [Drift](/codegen/drift/) for the per-platform code). |
+| 9 | Kotlin `consume` from a coroutine on the main thread works and does not block it. |
+| 10 | `dump()` shows live bindings / streams / state / epoch — on Android and iOS. |
 
 ## First adoption — shipped
 
@@ -47,8 +49,8 @@ The full before/after is in [Migrating a feature to BridgeKit](/guides/migration
 
 | Target | Status |
 |---|---|
-| **Android** | Done. Kotlin runtime + codegen, validated on-device. |
-| **iOS** | Done, at parity with Android. Swift runtime + codegen, runtime-validated with UI parity; the host app end-state is pure SPM. |
+| **Android** | Kotlin runtime + codegen. |
+| **iOS** | Swift runtime + codegen; the host app end-state is pure SPM. Remaining gaps with Android are in `KNOWN_ISSUES.md`. |
 | **Web** | The open frontier. `LoopbackTransport` already runs pure-JS providers in-process; a **formal web transport** is the remaining work. |
 
 :::tip[Where to verify status]
