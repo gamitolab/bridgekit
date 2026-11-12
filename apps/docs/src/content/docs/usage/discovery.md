@@ -6,78 +6,95 @@ sidebar:
 ---
 
 This page covers **Android auto-discovery**. `java.util.ServiceLoader` and R8 rules are JVM
-concepts. iOS has no equivalent mechanism — see [Swift: provide & consume](/usage/swift/) for
-how iOS providers are registered explicitly.
+concepts. iOS has no equivalent — see [Swift: provide & consume](/usage/swift/) for how iOS
+providers are registered explicitly.
 
-A feature shipped as an AAR needs its global-scope providers registered without the host app
-wiring each one by hand. BridgeKit uses `java.util.ServiceLoader` for that — **global scope
-only**.
+A feature shipped as an AAR can register its global-scope providers without the host app
+wiring each one by hand: implement `BridgeKitModule`, list it as a service, and have the host
+call `BridgeKit.default.initialize(host)` once.
 
 ## A discovery module
 
 ```kotlin
 class AppBridgeModule : BridgeKitModule {
-  override fun register(bridgekit: BridgeKit, host: BridgeKitHost) {
-    // host carries the Application Context + the host-installed dependency locator
-    bridgekit.provide(SegmentsContract, Scope.global) { SegmentsProvider(host.locate()) }
+  override fun register(bridgekit: BridgeKitApi, host: BridgeKitHost) {
+    // host carries the Application Context and the host-installed dependency locator
+    bridgekit.provide(SegmentsContract, Scope.Global) { SegmentsProvider(host.locate()) }
   }
 }
 ```
 
-Register it as a service:
+The class needs a public zero-argument constructor. Register it as a service:
 
 ```text
 // META-INF/services/com.bridgekit.discovery.BridgeKitModule
 com.example.app.AppBridgeModule
 ```
 
-`BridgeKit.initialize(host)` runs `ServiceLoader.load` + each `register()`.
+`BridgeKit.default.initialize(host)` runs `ServiceLoader.load` and calls each module's
+`register()`.
 
 ## `BridgeKitHost` — the DI bridge
 
-Real providers need the DI graph (use cases, repos), but ServiceLoader instantiates
-zero-arg classes. `BridgeKitHost` solves that: the host installs its **dependency locator**
-once during BridgeKit init — the same place `ReactManager.setBridgeKitDependencies` lives today — and
-modules call `host.locate()` to reach it. Factories stay lazy (resolved on first use);
-`eager = true` opts in.
+Real providers need the app's DI graph, but `ServiceLoader` instantiates zero-argument
+classes. `BridgeKitHost` carries the application context and a locator function that the host
+supplies when it builds the host object:
 
-## Ordering guarantee
+```kotlin
+val host = BridgeKitHost(applicationContext) { type -> appGraph.find(type) }
+BridgeKit.default.initialize(host)
+```
 
-`ServiceLoader.load` + all `register()` calls complete **synchronously inside BridgeKit
-init**, which runs **before** `reactHost.start()`. So global state is sync-readable at the
-first JS render — guaranteed, not racy.
+Modules call `host.locate<T>()`, which throws `IllegalStateException` when the locator returns
+`null` for that type. Provider factories stay lazy (resolved on first use) unless the module
+passes `eager = true`.
+
+## Ordering
+
+`initialize()` loads the modules and runs every `register()` synchronously. Call it in
+`Application.onCreate` before React Native starts, so the providers are registered when the JS
+dispatcher connects and their state is in the snapshot JS receives on connect.
+
+## Duplicates
+
+Two modules providing the same contract id at `Scope.Global` is an error: `register()` of the
+second module throws `IllegalStateException` naming both modules.
 
 ## R8 / minification
 
-BridgeKit's AAR ships consumer rules so discovery survives a minified release build:
+BridgeKit's AAR ships consumer rules (`consumer-rules.pro`) so discovery survives a minified
+release build, including:
 
 ```text
--keep interface com.bridgekit.BridgeKitModule
--keep class * implements com.bridgekit.BridgeKitModule { <init>(); }
+-keep interface com.bridgekit.discovery.BridgeKitModule
+-keep class * implements com.bridgekit.discovery.BridgeKitModule {
+    <init>();
+}
 ```
 
-Minified-release discovery is one of the on-device acceptance criteria.
+The same file keeps `BridgeKitHost`, `BridgeContractDefinition` subclasses and the
+`BridgeValue` hierarchy.
 
-## What ServiceLoader does *not* cover
+## What discovery is for
 
-ServiceLoader is for **global** providers only. **Instance** and **feature** contracts are
-always provided through scope handles in host code — a feature fragment creates a
-`BridgeKitScope` when its surface starts and provides into it. Two ServiceLoader modules
-claiming the same global id is a **hard error at init**.
+Discovery is meant for **global** providers that live as long as the app. Feature- and
+instance-scoped providers belong to a surface: provide them when the surface starts
+(`Scope.Feature(name)` or `Scope.Instance(feature, tag)`) and close the returned `Binding` when
+it goes away.
 
-## iOS: no ServiceLoader — explicit registration required
+## iOS: explicit registration
 
-iOS has no `ServiceLoader` equivalent. Every provider must be registered explicitly in app
-code before the React Native bridge initializes — typically in
-`AppDelegate.application(_:didFinishLaunchingWithOptions:)` or the `@main` App body:
+iOS has no `ServiceLoader` equivalent. Register every provider explicitly, typically in
+`AppDelegate.application(_:didFinishLaunchingWithOptions:)` or the `@main` App initializer,
+before React Native starts:
 
 ```swift
 import BridgeKit
 
-// In AppDelegate, before the bridge starts:
+// In AppDelegate, before React Native starts:
 _ = BridgeKitRuntime.default.provide(ExampleHostContract()) { ExampleHostImpl() }
 ```
 
 Feature-scoped providers are registered when the feature surface appears and closed when it
-disappears. See [Swift: provide & consume](/usage/swift/) for the full API and scope
-options, and [Installation](/start/installation/) for the iOS target setup.
+goes away. See [Swift: provide & consume](/usage/swift/) for the full API and scope options,
+and [Installation](/start/installation/) for the iOS setup.

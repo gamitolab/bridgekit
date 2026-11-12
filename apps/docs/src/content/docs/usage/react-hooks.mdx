@@ -1,35 +1,41 @@
 ---
 title: React hooks
-description: useBridge, useBridgeState, useBridgeReady, useProvideBridge, the imperative getDefaultBridgeKit() API, and BridgeScopeProvider.
+description: useBridge, useBridgeState, useBridgeReady, useProvideBridge, BridgeScopeProvider, and the imperative getDefaultBridgeKit() API.
 sidebar:
   order: 1
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-The React surface is small and deliberately effect-free where it matters.
+For typed state, call the contract itself as a hook (`AppHost()`), described in
+[Contract hooks](/usage/contract-hook/). The hooks on this page take a contract as their first
+argument and are exported from `@gamitolab/bridgekit` and `@gamitolab/bridgekit/react`.
 
 ```ts
 import {
-  useBridge,
-  useProvideBridge,
-  useBridgeState,
-  useBridgeReady,
   BridgeScopeProvider,
+  useBridge,
+  useBridgeReady,
+  useBridgeState,
+  useProvideBridge,
 } from '@gamitolab/bridgekit';
 ```
 
 ## `useBridge(Contract, opts?)`
 
-Returns a **stable typed proxy**. Safe to destructure; the reference is stable across renders.
+Returns a typed proxy with the contract's **methods and streams**. The reference is stable
+across renders, so it is safe to destructure.
 
 ```tsx
 const app = useBridge(AppHost);
-const result = await app.saveFile({ url, name });   // Promise<'success' | ...>
-const notes = app.notifications();                           // { subscribe } + AsyncIterable
+const result = await app.saveFile({ url, name: 'report.pdf' }); // 'success' | 'already-exists' | 'cancelled' | 'error'
+const notes = app.notifications();                // subscribe(cb) or for await
 ```
 
-Scope it explicitly when you need to:
+`useBridge` has no state at runtime: `app.state` and `app.isProvided` are `undefined`, even
+though the returned type mentions them. Use `AppHost()` or `useBridgeState` for state.
+
+Pass a scope explicitly when you need one:
 
 ```tsx
 const scoped = useBridge(AppHost, { scope: { kind: 'feature', feature: 'YourApp.Feature' } });
@@ -37,73 +43,85 @@ const scoped = useBridge(AppHost, { scope: { kind: 'feature', feature: 'YourApp.
 
 ## `useBridgeState(Contract, key)`
 
-Subscribes to a state member and returns `{ value, status }`, backed by
-`useSyncExternalStore`. `value` is total — initial values guarantee it's never `undefined`.
+Subscribes to one state member and returns `{ value, status }`, backed by
+`useSyncExternalStore`. `value` is typed `unknown`: narrow it yourself, or use the contract hook
+(`AppHost().state.connectivity.get()`) for a typed value. It is never `undefined` before a
+provider exists, because the contract's initial value seeds it.
 
 ```tsx
-const { value: net, status } = useBridgeState(AppHost, 'connectivity');
+const { value, status } = useBridgeState(AppHost, 'connectivity');
 // status: 'initial' | 'provided' | 'stale' | 'unprovided'
-return <Banner offline={!net.online} stale={status === 'unprovided'} />;
+const online = (value as { online: boolean }).online;
 ```
 
 ## `useBridgeReady(Contract)`
 
-A reactive readiness gate — one hook, not a dance. Readiness is **not monotonic**; it drops on
-runtime teardown and returns on reconnect.
+A reactive boolean: `true` while the contract is provided in the current scope. It is not
+monotonic; it goes back to `false` when the provider goes away (for example on a binding close
+or a runtime reconnect).
 
 ```tsx
-const ready = useBridgeReady(AppHost);
-if (!ready) return <Skeleton />;
+function Gate() {
+  const ready = useBridgeReady(AppHost);
+  if (!ready) return null;
+  return <Content />;
+}
 ```
 
-## `useProvideBridge(Contract, impl)`
+## `useProvideBridge(Contract, impl, opts?)`
 
-Provide a contract **from JS** (the reverse direction). Auto-unregisters on unmount and is
-StrictMode-safe — a double mount supersedes harmlessly.
+Provides a contract **from JS**. It registers in an effect, closes the binding with
+`close('final')` on unmount, and re-registers when the scope changes. The latest `impl` is read
+through a ref, so re-renders do not re-register. Under StrictMode the second mount replaces the
+first registration.
 
 ```tsx
-useProvideBridge(InboxFeature, {
-  getUnreadCount: () => store.unread,
-});
+function InboxProvider() {
+  useProvideBridge(InboxFeature, {
+    getUnreadCount: async () => store.unread,
+  });
+  return null;
+}
 ```
 
 ## Imperative use outside React
 
 There is no standalone `bridge()` / `provideBridge()` function. Outside React (services, entry
-points, module-load side effects), reach for the singleton and call the same two methods the
-hooks call internally:
+points, module-load side effects), use the default instance:
 
 ```ts
 import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+import { AppHost, InboxFeature } from './app-host.contract';
 
 const bk = getDefaultBridgeKit();
 
 const app = bk.bridge(AppHost);
 await app.isLoggedIn();
 
-const binding = bk.provide(InboxFeature, impl);
+const binding = bk.provide(InboxFeature, { getUnreadCount: async () => store.unread });
 binding.close('final');
 ```
 
-`bk.provide(Contract, impl, opts?)` returns a `Binding` — `close(reason?)` de-registers it
-(`'final'` fails pending calls, `'replacing'` holds them for a grace window) and
-`setState(key, value)` pushes provider-owned state. Both methods take the same
-`{ scope }` option object as the hooks.
+`bk.provide(Contract, impl, opts?)` returns a `Binding` synchronously. `close(reason?)`
+de-registers it: `'final'` fails pending calls, `'replacing'` holds them for the JS registry's
+grace window. `setState(key, value)` pushes provider-owned state. Both `bridge` and `provide`
+take the same `{ scope }` option as the hooks. For typed state outside React, use
+`AppHost.getState()`.
 
 ## `BridgeScopeProvider`
 
-Sets the ambient feature + instance scope for a subtree. The instance tag is the React root
-view tag — the single source of truth for instance scoping.
+Sets the ambient feature and instance scope for a subtree. Every hook below it uses that scope
+unless you pass `{ scope }` explicitly. With `feature` only it is a feature scope; with
+`feature` and `instance` it is an instance scope.
 
 ```tsx
-<BridgeScopeProvider feature="YourApp.Feature" instance={rootTag}>
+<BridgeScopeProvider feature="YourApp.Feature" instance={instanceId}>
   {children}
 </BridgeScopeProvider>
 ```
 
 <Aside type="tip">
-Streams returned by a proxy are subscribed imperatively (`stream.subscribe(cb)`), not via a
-`useEffect` that re-creates the stream each render. Subscribe in a stable place and return the
-unsubscribe as cleanup — see the [demo walkthrough](/guides/demo-walkthrough/) for the exact
-pattern used in the live app.
+A stream from a proxy is subscribed imperatively (`stream.subscribe(cb)`), not re-created on
+every render. Open it in an effect and return the unsubscribe as the cleanup; see the
+[demo walkthrough](/guides/demo-walkthrough/) for the pattern used in the example app.
 </Aside>

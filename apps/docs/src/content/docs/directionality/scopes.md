@@ -1,6 +1,6 @@
 ---
 title: Scopes, bindings & epochs
-description: How a provider is located (scope resolution), how bindings are managed, and how epochs keep cross-bridge resources sane across runtime reloads.
+description: How a provider is located (scope resolution), how bindings are managed, and how epochs keep cross-bridge resources consistent across JS runtime reloads.
 sidebar:
   order: 4
 ---
@@ -10,78 +10,73 @@ when the JS runtime restarts*.
 
 ## Scopes
 
-A scope answers "which provider serves this call?". It travels in every wire envelope.
+A scope answers "which provider serves this call?". It travels in every wire envelope as
+`{ kind, feature?, instance? }`.
 
-| Scope | Meaning |
-|---|---|
-| `global` | One provider for the whole app. |
-| `feature(name)` | Scoped to a feature. |
-| `instance(feature, tag)` | Scoped to a specific surface instance — the React root view tag. |
+| Scope | JS | Kotlin | Swift |
+|---|---|---|---|
+| global | `{ kind: 'global' }` | `Scope.Global` | `.global` |
+| feature | `{ kind: 'feature', feature }` | `Scope.Feature(name)` | `.feature(name)` |
+| instance | `{ kind: 'instance', feature, instance }` | `Scope.Instance(feature, tag)` | `.instance(feature:tag:)` |
 
-Resolution walks **instance → feature → global**. A feature-specific override transparently
-falls back to a global default.
+Resolution walks **instance → feature → global**, so a feature-specific provider falls back to
+a global one when the narrower scope has none.
 
-The JS side injects the current feature + instance scope from the BridgeKit context — the React
-root view tag is the single source of truth for the instance tag. Proxies resolve scope **at
-call time** through the handle/context, so surface recreation replaces the handle and nothing
-caches a dead tag.
+On the JS side, `BridgeScopeProvider` sets the scope for a subtree, and every hook below it uses
+that scope unless you pass `{ scope }` explicitly:
 
 ```tsx
-<BridgeScopeProvider feature="YourApp.Feature" instance={rootTag}>
+<BridgeScopeProvider feature="YourApp.Feature" instance={instanceId}>
   {children}
 </BridgeScopeProvider>
 ```
 
-On the native side, `BridgeKitScope` is a first-class object. A feature fragment creates one
-when its surface starts (keyed by rootTag) and closes it in `onDestroyView` — closing
-bindings, cancelling in-flight calls with `CANCELLED`, ending streams, and transitioning
-state to `Unprovided`. On iOS, close the binding in `viewDidDisappear(_:)` / `deinit`, or in
-SwiftUI via the `.onDisappear` modifier.
+Pick an instance tag that both sides know, for example an id the native screen passes to its
+React Native surface as an initial prop.
+
+On the native side there is no scope object: provide with the scope when the surface starts and
+close the returned `Binding` when it goes away (`onDestroyView` on Android; `viewDidDisappear`,
+`deinit` or SwiftUI `.onDisappear` on iOS).
 
 ## Bindings
 
 A **binding** is a provider registered in a scope. Rules:
 
 - **Exactly one live binding** per `(contract, scope)`.
-- A duplicate `provide` on an occupied slot **replaces** with a dev warning.
-- `Binding.close()` is **handle-scoped** and a no-op if it was already superseded — this
-  kills the register/unregister race.
-- Closing a binding closes all its streams on **both** sides.
+- A second `provide` for an occupied slot **replaces** the first (JS also logs a dev warning).
+- `Binding.close()` is handle-scoped and does nothing if the binding was already closed or
+  replaced, so a late close cannot remove its successor.
+- Closing or replacing a native binding ends every stream open on it with one
+  `CONTRACT_NOT_PROVIDED` terminal.
 
 ```kotlin
-val binding = bridgekit.provide(AppHostContract, scope) { AppHostProvider(deps) }
+val binding = BridgeKit.default.provide(AppHostContract, scope) { AppHostProvider(deps) }
 binding.close()
 ```
 
-Provider factories are **lazy** — resolved on first use, unless `eager = true`.
+On Android the factory is lazy (resolved on first use) unless `eager = true` or the contract
+has state; on iOS it always runs inside `provide`.
 
 ## Epochs
 
-An **epoch** is one JS-runtime connection generation. The JS runtime dies and is recreated
-as part of *normal production lifecycle* (ReactHost destroy/restart), not just dev reload —
-so `connectDispatcher` is an **epoch swap**, not a one-time event.
+An **epoch** is one JS-runtime connection generation. The JS runtime can be destroyed and
+recreated during the app's life (a ReactHost restart, a dev reload), so connecting the JS
+dispatcher is an **epoch swap**, not a one-time event.
 
-On each connect, the native core allocates a monotonic epoch id and **atomically
-supersedes** the previous dispatcher. On supersession (or disconnect detection) it:
+On each connect the native core takes a new, increasing epoch id and supersedes the previous
+dispatcher. On Android, the swap:
 
-- cancels all prior-epoch stream pump jobs and Flow collections;
-- fails prior-epoch in-flight native → JS calls with `BRIDGE_NOT_READY`;
-- releases all prior-epoch callbacks;
-- marks all JS-provided contracts **unprovided** (their mirrors go to `Unprovided`) until
-  the new bundle re-registers them.
+- cancels prior-epoch stream pumps and their `Flow` collections;
+- ends prior-epoch JS → native streams with `BRIDGE_NOT_READY`;
+- releases native calls that were waiting for readiness;
+- marks every JS-provided contract unprovided until the new bundle registers it again.
 
-Durable native-side interests — `consume` subscriptions to JS streams, state observations —
-are **re-parked** and replayed against the new dispatcher. The park buffer serves both first
-connect and reconnect.
+A request that still carries a prior epoch is rejected with `BRIDGE_NOT_READY`.
 
-`connectDispatcher` returns a **state snapshot** of all natively-provided state (the
-hydration handshake), so `BridgeKitReady` on the JS side implies hydrated mirrors. Readiness
-is **not monotonic** — it drops on runtime teardown. Stream and observer ids are
-epoch-scoped, so late calls from a dead runtime are rejected cheaply.
+The connect returns a **state snapshot** of the natively provided state and the list of native
+contracts, so JS mirrors and readiness start from native values. Readiness is **not
+monotonic**: it drops when a provider goes away and comes back when it is provided again.
 
-:::note[Why this is a headline feature]
-Mid-stream runtime reload is part of the on-device acceptance matrix: open a stream → reload
-the JS runtime → the provider Flow collection is cancelled, no dead callbacks are pumped, the
-new epoch rewires parked native subscriptions, and mirrors re-hydrate. The old
-`NativeEventEmitter` world had no answer for this.
-:::
+Nothing re-subscribes a stream for you across an epoch swap. To run native code on every new
+connection (re-push a cache, reset host state), register an `addJsConnectionListener`; see
+[Kotlin](/usage/kotlin/#js-connection-listener) or [Swift](/usage/swift/#js-connection-listener).

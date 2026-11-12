@@ -1,19 +1,19 @@
 ---
 title: 'Kotlin: provide & consume'
-description: The native API — provide a contract, consume a typed proxy, the DI-friendly instance pattern, and BridgeValue state.
+description: The Android API — provide a contract, consume a typed client, BridgeValue state, main-thread dispatch, JS connection listener, and number limits.
 sidebar:
   order: 3
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-The Kotlin API mirrors the JS one. Every entry point takes a `BridgeKit` instance, defaulting
-to the shared `BridgeKit.default` — so tests substitute instances and feature code uses the
-one it was handed.
+Implement the generated interface and register it with `BridgeKit.default.provide`. Consume a
+JS-provided contract with `BridgeKit.default.consume`. `BridgeKit.default` is the only public
+instance; the `BridgeKit` constructor is `internal`.
 
 ## Provide a contract
 
-Implement the generated interface, then register a **lazy** factory:
+Implement the generated interface, then register a factory:
 
 ```kotlin
 class AppHostProvider(private val deps: AppDeps) : AppHost {
@@ -24,63 +24,131 @@ class AppHostProvider(private val deps: AppDeps) : AppHost {
   override val connectivity = MutableStateFlow(Connectivity(online = true))
 }
 
-val binding = bridgekit.provide(AppHostContract, Scope.global) { AppHostProvider(deps) }
+val binding = BridgeKit.default.provide(AppHostContract, Scope.Global) { AppHostProvider(deps) }
 // later:
 binding.close()
 ```
 
-- The factory is **lazy** — invoked on first resolution unless `eager = true`.
-- One live binding per `(contract, scope)`; a duplicate `provide` replaces with a dev warning.
-- `binding.close()` is handle-scoped and a no-op if already superseded.
+- The signature is `provide(definition, scope = Scope.Global, eager = false, dispatch = BridgeDispatch.Engine, factory)`.
+- The factory is **lazy**: it runs the first time BridgeKit needs the provider unless
+  `eager = true`. A contract with state needs the provider's state flows at registration, so
+  its factory runs inside `provide`.
+- One live binding per `(contract, scope)`. A second `provide` for the same pair closes the
+  first with `CloseReason.Replacing` and takes its place.
+- `binding.close()` defaults to `CloseReason.Final`, and does nothing if the binding was
+  already closed or replaced. Closing ends every stream open on the binding with one
+  `CONTRACT_NOT_PROVIDED` terminal.
+- Scopes are `Scope.Global`, `Scope.Feature(name)` and `Scope.Instance(feature, tag)`.
 
 ## Consume a contract
 
-`consume` returns a typed proxy. It **suspends** until *(dispatcher connected AND contract
-provided)*, bounded by the readiness timeout:
+`consume` is a `suspend` function that returns the typed client right away. Each call on the
+client waits for the JS dispatcher to connect (bounded by the readiness timeout) and then
+crosses:
 
 ```kotlin
-val inbox = bridgekit.consume(InboxFeatureContract)   // suspend, readiness-bounded
-val count = inbox.getUnreadCount()
-inbox.sessionStatus.collect { value -> /* BridgeValue<SessionStatus> */ }
+lifecycleScope.launch {
+  val inbox = BridgeKit.default.consume(InboxFeatureContract)
+  val count = inbox.getUnreadCount()
+  inbox.sessionStatus.collect { value -> /* BridgeValue<SessionStatus> */ }
+}
 ```
 
-Non-suspending and explicit alternatives:
+Calling from the main thread is fine: the client's methods are `suspend` functions and do not
+block the thread they are called from, so `lifecycleScope.launch { client.foo() }` works.
+
+Non-suspending alternatives:
 
 ```kotlin
-val maybe = bridgekit.tryConsume(InboxFeatureContract)        // null if not ready
-if (bridgekit.isProvided(InboxFeatureContract)) { /* ... */ }
-bridgekit.awaitProvided(InboxFeatureContract, timeout)        // explicit wait
+val maybe = BridgeKit.default.tryConsume(InboxFeatureContract)   // null if not provided now
+if (BridgeKit.default.isProvided(InboxFeatureContract)) { /* ... */ }
 ```
 
 <Aside type="caution">
-Never wrap a consume/await in `runBlocking` on the main thread — the blocking wait path
-detects the main looper and **fails fast with a loud error** naming the contract, rather than
-risking an ANR. See [Threading model](/runtime/threading/).
+A `Sync` member of a JS-provided contract cannot be called from native: JS cannot be called
+synchronously, and the client throws `UnsupportedOperationException`. Use `Async` for anything
+native calls into JS.
 </Aside>
 
 ## State is `BridgeValue<T>`
 
-Consumed state carries availability:
+The provider side owns state as `MutableStateFlow<T>`. The client side reads it as
+`StateFlow<BridgeValue<T>>`, which carries availability:
 
 ```kotlin
 inbox.sessionStatus.collect { v ->
   when (v) {
-    is BridgeValue.Available -> render(v.value)
-    is BridgeValue.Initial   -> render(v.value)         // seeded initial, no provider yet
-    is BridgeValue.Unprovided -> showStale(v.lastKnown) // binding closed
+    is BridgeValue.Available  -> render(v.value)
+    is BridgeValue.Initial    -> render(v.value)          // contract initial, no provider yet
+    is BridgeValue.Replacing  -> showStale(v.lastKnown)   // provider being replaced
+    is BridgeValue.Unprovided -> showStale(v.lastKnown)   // provider gone
   }
 }
 ```
 
-## The DI-friendly instance pattern
+## Main-thread providers: `dispatch`
 
-Generated proxy factories and lifecycle extensions take `bridgekit: BridgeKit =
-BridgeKit.default`. Feature code uses the instance it received — `BridgeKitModule.register`
-passes one (see [Auto-discovery](/usage/discovery/)) — and tests pass a
-`BridgeKit(testTransport)`.
+By default (`BridgeDispatch.Engine`) BridgeKit runs provider members on its engine threads.
+Pass `dispatch = BridgeDispatch.Main` to run them on the Android main thread:
 
 ```kotlin
-class InboxController(private val bridgekit: BridgeKit) {
+BridgeKit.default.provide(ConnectHostContract, dispatch = BridgeDispatch.Main) { ConnectHostProvider() }
+```
+
+With `Main`:
+
+| Member | Where it runs |
+| --- | --- |
+| async (`suspend fun`) | the body runs on Main |
+| fire (`Void`) | Main |
+| stream factory | Main; emissions are collected on the engine |
+| `Sync` | never hopped: the calling JS thread |
+| state flows | unaffected |
+| `factory()` | not moved |
+
+## JS connection listener
+
+`addJsConnectionListener` calls you once per JS dispatcher connection — the first one and every
+reload — with the new epoch:
+
+```kotlin
+val handle: Closeable = BridgeKit.default.addJsConnectionListener { epoch ->
+  // re-push native caches, reset host-side state, ...
+}
+// later:
+handle.close()
+```
+
+- It is not retroactive: a listener added after a connection is not called for it.
+- It runs on a BridgeKit background thread, never the main thread and never the JS thread.
+  Hop to Main yourself if you touch UI.
+- It may run before the new bundle's JS providers have registered.
+
+## Numbers: `Long` and `t.int64()`
+
+A Kotlin `Long` crosses to JS as a number. A value beyond `Number.MAX_SAFE_INTEGER`
+(2<sup>53</sup> − 1) fails that call, state update or stream with an error instead of losing
+precision. Declare 64-bit integers as `t.int64()` in the contract: they are a `bigint` in JS and
+a decimal string on the wire.
+
+## Instances and testing
+
+`BridgeKitModule.register(bridgekit: BridgeKitApi, host: BridgeKitHost)` hands each discovery
+module a `BridgeKitApi` (see [Auto-discovery](/usage/discovery/)). Take that interface as a
+dependency instead of reaching for `BridgeKit.default` everywhere:
+
+```kotlin
+class InboxController(private val bridgekit: BridgeKitApi) {
   suspend fun unread() = bridgekit.consume(InboxFeatureContract).getUnreadCount()
 }
 ```
+
+An app cannot build an isolated `BridgeKit` for a unit test. Test your code against a fake of
+the generated client or provider interface instead:
+
+```kotlin
+val fake = object : InboxFeatureClient { /* ... */ }
+```
+
+For diagnostics, `BridgeKit.default.dump()` returns a `String` (epoch, bindings, stream pumps,
+park buffer, state store, counters). It does not log anything itself.
