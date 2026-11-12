@@ -44,10 +44,25 @@ internal final class OutboundCallerImpl: OutboundCaller {
     public func invoke(member: String, payload: [String: Any?]?) async throws -> Any? {
         let callbacks = try await awaitDispatcher()
         let env = buildEnvelope(op: "invoke", member: member, payload: payload)
+        let epoch = env["epoch"] as? Int64 ?? 0
+        let reloaded = BridgeKitError(
+            code: "BRIDGE_NOT_READY",
+            message: "JS runtime reloaded while the call to '\(member)' on '\(contractId)' was in flight",
+            contractId: contractId,
+            member: member
+        )
+        let tracking = InFlightTracking()
+        defer { if let id = tracking.id { router.untrackInFlight(id) } }
 
         let raw: [String: Any?] = try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[String: Any?], Error>) in
                 let once = OnceContinuation<[String: Any?]>(cont)
+                // A JS reload fails the call now instead of at its timeout (B-19).
+                guard let id = self.router.trackInFlight(epoch: epoch, fail: { once.resume(throwing: reloaded) }) else {
+                    once.resume(throwing: reloaded)
+                    return
+                }
+                tracking.id = id
                 callbacks.onInvoke(env) { ok, err in
                     if let err = err {
                         once.resume(throwing: BridgeKitError(
@@ -180,6 +195,18 @@ internal final class OutboundCallerImpl: OutboundCaller {
         ]
         if let p = payload { env["payload"] = p }
         return env
+    }
+}
+
+// MARK: - In-flight tracking
+
+/// Holds the Router's in-flight id of one call so it is untracked however the call ends.
+private final class InFlightTracking {
+    private let lock = NSLock()
+    private var _id: UInt64?
+    var id: UInt64? {
+        get { lock.lock(); defer { lock.unlock() }; return _id }
+        set { lock.lock(); _id = newValue; lock.unlock() }
     }
 }
 

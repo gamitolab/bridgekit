@@ -104,6 +104,13 @@ internal final class Router {
     // streamId → (epoch, task, end gate)
     private var streamPumpJobs: [String: (Int64, Task<Void, Never>, StreamEndGate)] = [:]
 
+    // MARK: In-flight native→JS calls
+
+    // id → (epoch the call was sent to, fail it). Guarded by lock. The epoch swap
+    // fails every call sent to an older JS runtime (B-19).
+    private var inFlightCalls: [UInt64: (epoch: Int64, fail: () -> Void)] = [:]
+    private var nextInFlightId: UInt64 = 0
+
     // MARK: StreamHub
 
     private var streamHub: StreamHub
@@ -288,6 +295,10 @@ internal final class Router {
         let staleJsStreams = Array(jsStreams.values)
         jsStreams.removeAll()
 
+        // Native→JS calls sent to the old runtime will never be answered.
+        let staleCalls = inFlightCalls.filter { $0.value.epoch < newEpoch }
+        for id in staleCalls.keys { inFlightCalls.removeValue(forKey: id) }
+
         // JS invokes parked by the old runtime fail now; a native awaitProvided
         // stays parked until JS provides or its own timeout (B-15).
         parkBuffer.failEpochBoundWaiters()
@@ -307,6 +318,7 @@ internal final class Router {
         for sink in staleJsStreams {
             sink.onEnd(["ok": false, "code": "BRIDGE_NOT_READY", "message": "Epoch swap: prior stream invalidated"])
         }
+        for call in staleCalls.values { call.fail() }
 
         notifyConnectionListeners(epoch: newEpoch)
 
@@ -315,6 +327,25 @@ internal final class Router {
             "snapshot": snapshot,
             "nativeProvided": nativeProvided
         ]
+    }
+
+    // MARK: In-flight native→JS calls
+
+    /// Track a native→JS call sent to the JS runtime of `epoch`. Returns nil if that
+    /// runtime is already gone (the caller fails the call itself); otherwise `fail`
+    /// runs once if the runtime reloads before `untrackInFlight`.
+    internal func trackInFlight(epoch: Int64, fail: @escaping () -> Void) -> UInt64? {
+        lock.lock(); defer { lock.unlock() }
+        if epoch < epochCounter { return nil }
+        nextInFlightId += 1
+        inFlightCalls[nextInFlightId] = (epoch, fail)
+        return nextInFlightId
+    }
+
+    internal func untrackInFlight(_ id: UInt64) {
+        lock.lock()
+        inFlightCalls.removeValue(forKey: id)
+        lock.unlock()
     }
 
     // MARK: JS connection listeners
