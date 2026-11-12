@@ -342,6 +342,78 @@ struct MembersMain {
 }
 `;
 
+// ---- t.binary() Base64: emit padded, accept padded and unpadded ------------------
+
+const BINARY_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const Blobs = defineContract('compile.blobs', {
+  methods: {
+    echo: t.query(t.object({ blob: t.binary() }), t.binary()),
+  },
+});
+`;
+
+const BINARY_MAIN = `${SWIFT_PROGRAM_PRELUDE}
+final class Provider: CompileBlobs, @unchecked Sendable {
+    func echo(_ params: EchoParams) async throws -> Data { params.blob }
+}
+
+final class Caller: OutboundCaller, @unchecked Sendable {
+    let wire: Any?
+    init(_ wire: Any?) { self.wire = wire }
+    func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { wire }
+    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { nil }
+    func fire(member: String, payload: [String: Any?]?) {}
+    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func state(member: String) -> AsyncStream<BridgeValue<Any?>> { AsyncStream { $0.finish() } }
+}
+
+final class Runner: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    /// Inbound path: provider params decode, provider result encode.
+    nonisolated func inbound(_ wire: String) async -> Result<String?, Error> {
+        do { return .success(try await adapter.invoke(member: "echo", payload: ["blob": wire]) as? String) }
+        catch { return .failure(error) }
+    }
+    /// Outbound path: client result decode.
+    nonisolated func outbound(_ wire: String) async -> Result<Data, Error> {
+        let client = CompileBlobsContract().outbound(Caller(wire))
+        do { return .success(try await client.echo(EchoParams(blob: Data()))) }
+        catch { return .failure(error) }
+    }
+}
+
+@main
+struct BlobsMain {
+    static func main() async {
+        let runner = Runner(CompileBlobsContract().inbound(Provider()))
+        // wire -> expected bytes; outputs are always padded.
+        let valid: [(String, [UInt8], String)] = [
+            ("AQ==", [1], "AQ=="), ("AQ", [1], "AQ=="),
+            ("AQI=", [1, 2], "AQI="), ("AQI", [1, 2], "AQI="),
+            ("AQID", [1, 2, 3], "AQID"), ("", [], ""),
+        ]
+        for (wire, bytes, padded) in valid {
+            switch await runner.inbound(wire) {
+            case .success(let out): require(out == padded, "inbound '\\(wire)': emitted \\(String(describing: out)), want '\\(padded)'")
+            case .failure(let e): fail("inbound '\\(wire)' rejected: \\(e)")
+            }
+            switch await runner.outbound(wire) {
+            case .success(let data): require(Array(data) == bytes, "outbound '\\(wire)': \\(Array(data))")
+            case .failure(let e): fail("outbound '\\(wire)' rejected: \\(e)")
+            }
+        }
+        // Invalid characters, an impossible length and wrong padding still fail.
+        for wire in ["AQ*D", "A", "AQ=", "AQ==AQ=="] {
+            if case .success = await runner.inbound(wire) { fail("inbound '\\(wire)' must fail") }
+            if case .success = await runner.outbound(wire) { fail("outbound '\\(wire)' must fail") }
+        }
+    }
+}
+`;
+
 describeOnMac('Swift generator shapes', () => {
   it('B-31: stream params are decoded for the provider and encoded by the client (Swift 5 and 6)', () => {
     const outDir = generateSwift(
@@ -417,5 +489,13 @@ describeOnMac('Swift generator shapes', () => {
     expect(swiftFile).toBeDefined();
     expectSwift5AndSwift6MainActor(swiftFile as string);
     expectGeneratedProgramRuns('Members', [swiftFile as string], UNKNOWN_MEMBER_MAIN);
+  });
+
+  it('t.binary(): emits padded Base64 and accepts padded and unpadded input (Swift 5 and 6)', () => {
+    const outDir = generateSwift({ 'blobs.contract.ts': BINARY_CONTRACT }, 'blobs');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('Blobs', [swiftFile as string], BINARY_MAIN);
   });
 });
