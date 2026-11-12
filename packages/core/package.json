@@ -114,7 +114,14 @@
     "react-native": ">=0.86.0",
     "react-native-nitro-modules": "^0.37.0"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./src/runtime/bridgekit.ts",
+    "./src/runtime/defaultInstance*.ts",
+    "./src/react/hooks.ts",
+    "./dist/*/runtime/bridgekit.js",
+    "./dist/*/runtime/defaultInstance*.js",
+    "./dist/*/react/hooks.js"
+  ],
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

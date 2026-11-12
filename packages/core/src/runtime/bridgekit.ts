@@ -11,6 +11,7 @@ import type {
   ResultEnvelope,
 } from '../contract/protocol';
 import { createBridgeError, isBridgeError } from '../contract/protocol';
+import { registerAmbientScope } from '../contract/runtimeAccess';
 import type { AnySchema } from '../contract/schema';
 import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
@@ -262,6 +263,10 @@ export function setAmbientScope(scope: BridgeScope): void {
 export function getAmbientScope(): BridgeScope {
   return _ambientScope;
 }
+
+// The contract layer reads the ambient scope through runtimeAccess (it never imports
+// the runtime), so getState() honours setAmbientScope in both module formats.
+registerAmbientScope(getAmbientScope);
 
 // ---- BridgeCallOpts -------------------------------------------------------
 

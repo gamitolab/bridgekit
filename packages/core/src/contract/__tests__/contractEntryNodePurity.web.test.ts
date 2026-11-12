@@ -26,7 +26,16 @@ interface ProbeResult {
   runtimeLoaded: string[];
   blockedAttempts: string[];
   registryPresent: boolean;
-  afterGetState?: { runtimeLoaded: string[]; registryPresent: boolean; hasIsProvided: boolean };
+  afterGetState?: {
+    runtimeLoaded: string[];
+    registryPresent: boolean;
+    threw: boolean;
+    hasIsProvided: boolean;
+    code?: string;
+    message?: string;
+    hookCode?: string;
+    hookMessage?: string;
+  };
 }
 
 // Runs in the child process. registerHooks (node >= 22.15) is in-thread and sees both
@@ -77,11 +86,20 @@ const registryPresent = () => Symbol.for('com.bridgekit.registry') in globalThis
     out.registryPresent = registryPresent();
     ${
       callGetState
-        ? `const consumer = c.getState();
+        ? `let thrown;
+    let consumer;
+    try { consumer = c.getState(); } catch (e) { thrown = e; }
+    let hookThrown;
+    ${mode === 'esm' ? 'try { c(); } catch (e) { hookThrown = e; }' : '// CJS hook form would lazily load react (blocked here)'}
     out.afterGetState = {
       runtimeLoaded: runtimeLoaded(),
       registryPresent: registryPresent(),
-      hasIsProvided: typeof consumer.isProvided === 'function',
+      threw: thrown !== undefined,
+      hasIsProvided: !!consumer && typeof consumer.isProvided === 'function',
+      code: thrown && thrown.code,
+      message: thrown && thrown.message,
+      hookCode: hookThrown && hookThrown.code,
+      hookMessage: hookThrown && hookThrown.message,
     };`
         : ''
     }
@@ -143,18 +161,37 @@ describe('@gamitolab/bridgekit/contract built entry is side-effect free in plain
     expect(runProbe(cjsEntry, 'cjs').hash).toBe(runProbe(esmEntry, 'esm').hash);
   });
 
-  // Positive control: the probe does detect runtime loading, and getState() still works
-  // (loads the runtime lazily, never react / react-native / nitro on the web entry).
+  // Contract-entry-only apps keep working where `require` exists: getState() loads the
+  // runtime lazily on first call (never at import), never react / react-native / nitro on
+  // the web entry. This is the path the React Native app relies on (Metro has `require`).
   it('commonjs: getState() loads the runtime only when called', () => {
     const r = runProbe(cjsEntry, 'cjs', true);
     expect(r.error).toBeUndefined();
     expect(r.runtimeLoaded).toEqual([]);
     expect(r.registryPresent).toBe(false);
+    expect(r.afterGetState?.threw).toBe(false);
     expect(r.afterGetState?.hasIsProvided).toBe(true);
     expect(r.afterGetState?.registryPresent).toBe(true);
     expect(
       r.afterGetState?.runtimeLoaded.some((u) => u.endsWith('/runtime/defaultInstance.js')),
     ).toBe(true);
+    expect(r.blockedAttempts).toEqual([]);
+  });
+
+  // Pure ESM has no `require` to load the runtime lazily: the only environment that needs
+  // the extra import. getState() and the hook form throw a clear BridgeError naming it.
+  it('module (ESM): getState() and the hook form without the runtime entry throw a clear error', () => {
+    const r = runProbe(esmEntry, 'esm', true);
+    expect(r.error).toBeUndefined();
+    expect(r.afterGetState?.threw).toBe(true);
+    expect(r.afterGetState?.code).toBe('BRIDGE_NOT_READY');
+    expect(r.afterGetState?.message).toContain('purity.probe');
+    expect(r.afterGetState?.message).toContain("import '@gamitolab/bridgekit'");
+    expect(r.afterGetState?.message).not.toMatch(/require is not defined/);
+    expect(r.afterGetState?.hookCode).toBe('BRIDGE_NOT_READY');
+    expect(r.afterGetState?.hookMessage).toContain("import '@gamitolab/bridgekit'");
+    expect(r.afterGetState?.runtimeLoaded).toEqual([]);
+    expect(r.afterGetState?.registryPresent).toBe(false);
     expect(r.blockedAttempts).toEqual([]);
   });
 });

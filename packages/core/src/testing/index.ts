@@ -2,8 +2,10 @@
 // Testing utilities for @gamitolab/bridgekit.
 // ---------------------------------------------------------------------------
 
+import { type ComponentType, createElement, type ReactElement, type ReactNode } from 'react';
 import type { BridgeContract, ContractShape } from '../contract/contract';
 import type { BridgeScope } from '../contract/protocol';
+import { BridgeKitProvider } from '../react/hooks';
 import { BridgeKitJs } from '../runtime/bridgekit';
 import { type LoopbackNativeMethod, LoopbackTransport } from '../runtime/loopbackTransport';
 
@@ -89,20 +91,15 @@ export function mockBridge<TShape>(
  * For use with @testing-library/react's `render({ wrapper })`.
  */
 export function testProviders(): {
-  wrapper: React.ComponentType<{ children: React.ReactNode }>;
+  wrapper: ComponentType<{ children: ReactNode }>;
   bridgekit: BridgeKitJs;
 } {
-  // Lazy requires keep React out of non-React test environments.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const React = require('react') as typeof import('react');
   const { bridgekit } = createTestBridge();
-
-  const { BridgeKitProvider } = require('../react/hooks') as typeof import('../react/hooks');
 
   // Provides this bridgekit to every hook below it (Contract(), useBridge,
   // useBridgeState, useBridgeReady, useProvideBridge, BridgeScopeProvider).
-  function BridgeKitTestProvider({ children }: { children: React.ReactNode }): React.ReactElement {
-    return React.createElement(BridgeKitProvider, { bridgeKit: bridgekit, children });
+  function BridgeKitTestProvider({ children }: { children: ReactNode }): ReactElement {
+    return createElement(BridgeKitProvider, { bridgeKit: bridgekit, children });
   }
 
   return { wrapper: BridgeKitTestProvider, bridgekit };
