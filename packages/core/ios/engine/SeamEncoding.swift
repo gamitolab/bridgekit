@@ -30,13 +30,11 @@ internal enum SeamEncoding {
         ]
     }
 
-    /// Human-readable warning for a seam encoding failure.
-    ///
-    /// iOS has no diagnostics module yet (Android does — RT-IOS parity gap), so
-    /// this goes to the console. Centralised here so there is one place to
-    /// redirect once diagnostics land.
+    /// Report a seam encoding failure to BridgeKitDiagnostics: always counted,
+    /// traced when dev tracing is on.
     internal static func reportFailure(context: String, error: Error) {
-        print("[bridgekit] seam encoding failed for \(context): \(error)")
+        BridgeKitDiagnostics.recordSeamEncodeFailure()
+        BridgeKitDiagnostics.trace(op: "seamEncode", contractId: "", member: context, code: SEAM_ENCODE_FAILED)
     }
 }
 

@@ -159,14 +159,15 @@ describe('unobserved handle reads through a Nitro fake (provided)', () => {
     const { bk } = connectNative({ provided: true });
     const handle = Host.getState(bk).state.session;
     expect(handle.get()).toEqual({ loggedIn: false });
-    expect(handle.status()).toBe('initial');
+    // Connected and provided by readiness: never `initial` once connected.
+    expect(handle.status()).toBe('provided');
   });
 
   it('a value that fails validation falls back to the mirror snapshot', () => {
     const { bk } = connectNative({ provided: true, values: { language: 'fr' } });
     const handle = Host.getState(bk).state.language;
     expect(handle.get()).toBe('ca');
-    expect(handle.status()).toBe('initial');
+    expect(handle.status()).toBe('provided');
   });
 
   it('a throwing native read falls back and does not throw', () => {
@@ -201,7 +202,7 @@ describe('unobserved handle reads through a Nitro fake (not provided)', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('after unprovide: the mirror value with unprovided, not native last-known', () => {
+  it('after unprovide: unprovided with the descriptor initial, as an observer would read it', () => {
     const { bk, onStateWrite } = connectNative({
       provided: true,
       values: { language: 'es' },
@@ -222,5 +223,38 @@ describe('unobserved handle reads through a Nitro fake (not provided)', () => {
     expect(host.isProvided()).toBe(false);
     expect(host.state.language.status()).toBe('unprovided');
     expect(host.state.language.get()).toBe('ca');
+  });
+
+  it('unprovide of one scope leaves a mirror still served through a provided scope', () => {
+    const FEATURE = { kind: 'feature', feature: 'f' } as const;
+    const { bk, onStateWrite } = connectNative({
+      provided: true,
+      values: { language: 'es' },
+    });
+    onStateWrite({
+      op: 'provide',
+      contractId: Host.id,
+      member: '',
+      scope: FEATURE,
+      correlationId: '',
+      epoch: BigInt(1),
+      seq: BigInt(2),
+    });
+    const featureHandle = Host.getState(bk, { scope: FEATURE }).state.language;
+    expect(featureHandle.get()).toBe('es');
+
+    onStateWrite({
+      op: 'unprovide',
+      contractId: Host.id,
+      member: '',
+      scope: FEATURE,
+      correlationId: '',
+      epoch: BigInt(1),
+      seq: BigInt(3),
+    });
+
+    // The global provider still serves the feature scope through the fallback chain.
+    expect(featureHandle.status()).toBe('provided');
+    expect(featureHandle.get()).toBe('es');
   });
 });

@@ -13,7 +13,7 @@ version, so the changelog and this file agree on what a given release contains.
 ### BF-IOS-01 — packaged `package:ios` still needs a host-side Swift package
 
 The public `BridgeKit` module is C++-free. A Node-free host adds the remote
-package `https://github.com/gamitolab/bridgekit.git` at exact tag `0.3.0-alpha.5`
+package `https://github.com/gamitolab/bridgekit.git` at exact tag `0.3.0-alpha.6`
 and depends on product `BridgeKit` from package `bridgekit`. No local path.
 The in-repo example still uses a path package (`apps/example-callstack-brownfield/ios/HostApp`). `@callstack/react-native-brownfield`
 does not yet copy an arbitrary xcframework into `spm-artifacts/` the way it
@@ -129,13 +129,13 @@ the app crashed on its first bridge call in store builds only.
   carries `REFERENCED_DYNAMICALLY`, the flag `strip` honours.
 - **Watch:** ld reports that flag as deprecated; it is still honoured on
   Xcode 27.2. `scripts/ios-seam-retention-check.sh` fails if that changes.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### RT-JS-01 — unsubscribed state reads returned the initial value
 
 - **Fix:** `get()` and `status()` read through to native when the mirror has
   no subscriber.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### WIRE-01 — 64-bit integers reached JS as BigInt and were discarded
 
@@ -149,7 +149,7 @@ Kotlin `Long` in a `t.number` slot or inside `t.json()` failed JS validation.
   rejects values beyond `Number.MAX_SAFE_INTEGER`.
 - **Consumer note:** with the JS fix, the native stale-epoch guard becomes
   active on hosts that are already published. Not yet exercised on a device.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### WIRE-02 — iOS could not carry a nested `null`
 
@@ -161,8 +161,7 @@ sent by JS.
   decoders treat absent, nil and `NSNull` alike. Hosts regenerate bindings.
 - **Execution:** `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests.swift`
   with NitroModules linked. No CI job runs it yet.
-- **Ships in:** the next `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli`
-  releases.
+- **Ships in:** `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli` 0.3.0-alpha.6.
 
 ### RT-IOS-04 — reopening a stream ended the new stream
 
@@ -171,13 +170,13 @@ a closed stream completed the entry of the stream that replaced it.
 
 - **Fix:** entries are tracked by identity, closed exactly once and never
   revived; 12 lifecycle tests cover reopen, multi-consumer close and terminals.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### RT-CORE-03 — closing a binding left JS streams hanging
 
 - **Fix:** closing or replacing a binding ends its open streams with one
   `CONTRACT_NOT_PROVIDED` terminal on both platforms.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### RT-AND-05 / RT-AND-06 — readiness slots and provider error mapping
 
@@ -187,7 +186,7 @@ reported as `METHOD_NOT_FOUND`, and an `Error` left the call without a reply.
 
 - **Fix:** the slot is released when the wait ends; provider failures map to
   `PROVIDER_ERROR` exactly once.
-- **Ships in:** the next `@gamitolab/bridgekit` release.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### CI — `iOS Facade` red since the Nitro split, blocking every core release
 

@@ -1,6 +1,6 @@
 ---
 title: Migrating a feature to BridgeKit
-description: A BridgeKit migration example — from ad-hoc native getters and raw native event emitters to a feature-owned contract, consumed with feature scoping and provided natively on pure SPM.
+description: A BridgeKit migration example — from ad-hoc native getters and raw native event emitters to a feature-owned contract, consumed with feature scoping and provided natively.
 sidebar:
   order: 4
 ---
@@ -56,7 +56,8 @@ export const useFeatureHost = defineContract('feature.host', {
 ```
 
 The actions are owned by the feature. The native side provides this contract at the **feature
-scope** — the feature's view controller provides it at `Scope.Feature("YourApp.Feature")`.
+scope**: the feature's screen provides it at `Scope.Feature("YourApp.Feature")` (Kotlin) or
+`.feature("YourApp.Feature")` (Swift).
 
 ## Consuming it in JS with feature scoping
 
@@ -66,6 +67,7 @@ fallback, so a missing provider degrades gracefully instead of throwing into the
 
 ```ts
 // src/common/data/native-actions/actions.ts
+import { useCallback } from 'react';
 import { FEATURE_NAME } from '../config'; // 'YourApp.Feature'
 import { useFeatureHost } from '../../../contracts/feature-host.contract';
 
@@ -97,9 +99,9 @@ export const useNativeActions = () => {
 
 <Aside type="note" title="scoped() then call">
 `useFeatureHost.scoped({ feature: FEATURE_NAME })` returns a scope-bound variant of the hook;
-the trailing `()` builds the consumer snapshot at that scope. This is the idiomatic shape for a
-feature-scoped contract — the resolution walks instance → feature → global and binds to the
-feature-scoped provider the native view controller installed.
+the trailing `()` builds the consumer at that scope. Resolution walks instance → feature →
+global, so it finds the feature-scoped provider the native screen registered. A `Void` action
+never throws; the `try/catch` around it only guards your own code.
 </Aside>
 
 ## The split — three homes for native capability
@@ -142,26 +144,19 @@ On iOS the providers are wired in the host app:
 ```swift
 import BridgeKit
 
-// The feature's view controller provides the feature-owned contract
-bridgeKit.provide(FeatureHostContract(), scope: .feature("YourApp.Feature")) { FeatureHostImpl() }
+// The feature's view controller provides the feature-owned contract while it is visible
+featureBinding = BridgeKitRuntime.default.provide(FeatureHostContract(), scope: .feature("YourApp.Feature")) { FeatureHostImpl() }
 
 // AppDelegate provides the shared host contract globally
-hostBinding = bridgeKit.provide(ExampleHostContract(), scope: .global) { ExampleHostImpl() }
+hostBinding = BridgeKitRuntime.default.provide(ExampleHostContract(), scope: .global) { ExampleHostImpl() }
 ```
 
-BridgeKit arrives through React Native autolinking as a CocoaPods dependency, and the app
-target opts into the Nitro C++ seam with three build settings — see
-[Installation](/start/installation/). The generated contract files compile into the app
-target itself, so `import BridgeKit` is the only import your code needs.
-
-From the device log:
-
-```text
-example.host provided at .global
-feature.host provided at .feature(YourApp.Feature)
-feature.host.isLoggedIn() -> true     ← Sync JS → native, correct value
-example.host.trackEvent: view_item    ← fired end-to-end
-```
+Close `featureBinding` when the feature's screen goes away. In a React Native app BridgeKit
+arrives through autolinking as CocoaPods dependencies; a brownfield host links the `BridgeKit`
+Swift package instead (see [Installation](/start/installation/)). The generated contract files
+compile into your target, so `import BridgeKit` is the only import your code needs. If the
+feature's state lives in the host, hold it in `BridgeState` (see
+[Swift: provide & consume](/usage/swift/#provider-state-bridgestate)).
 
 ## Migrate your own feature — checklist
 
@@ -173,21 +168,24 @@ example.host.trackEvent: view_item    ← fired end-to-end
    capabilities (localisation, analytics) on `example.host` — don't re-declare them.
 
 2. **Generate the native binding.** Run `bridgekit generate --platform swift` (and
-   `--platform kotlin` if you target Android) and commit the output. The contract hash keeps
-   both sides in sync — drift fails `--check` in CI.
+   `--platform kotlin` if you target Android) and commit the output. Run
+   `bridgekit generate --check` in CI: it fails when the committed output no longer matches the
+   contracts.
 
-3. **Provide it natively at the right scope.** Implement the generated protocol and provide it
-   at `Scope.Feature("<Your.Feature>")` for feature-owned actions, or `.global` for host-owned
-   ones. On iOS, register explicitly at the relevant view-controller / app-init site.
+3. **Provide it natively at the right scope.** Implement the generated interface or protocol
+   and provide it at the feature scope (`Scope.Feature("<Your.Feature>")` / `.feature(...)`)
+   for feature-owned actions, or the global scope for host-owned ones. On iOS, register
+   explicitly at the relevant view-controller or app-init site.
 
 4. **Consume it in JS with the matching scope.** Use `useYourContract.scoped({ feature })()` and
-   wrap each action in a `useCallback` with a `try/catch` fallback so a missing provider
-   degrades instead of throwing.
+   wrap each `Sync`/`Async` action in a `useCallback` with a `try/catch` fallback so a missing
+   provider degrades instead of throwing.
 
 5. **Leave shared host actions on the host contract.** Move only what your feature owns. Genuinely
    host-level actions can stay on the generic dispatcher — coexistence is expected, not a smell.
 
-6. **Verify on-device.** Confirm a `Sync` read returns the real value across the bridge and a
-   `Void`/analytics call fires end-to-end before you call the migration done.
+6. **Verify on a device or simulator.** Confirm a `Sync` read returns the real value across
+   the bridge and a `Void`/analytics call reaches native before you call the migration done.
+   CI unit tests do not run the app.
 
 </Steps>

@@ -1,6 +1,6 @@
 ---
 title: Native → JS (reverse)
-description: The reverse direction — React Native provides, native consumes. All four markers (Async, Void, Stream, State) proven on-device on both Android and iOS.
+description: The reverse direction — React Native provides, native consumes. Async, Void, Stream and State from JS to Kotlin or Swift.
 sidebar:
   order: 2
 ---
@@ -9,125 +9,102 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 <span class="dir-pill">Native consumes · JS provides</span>
 
-In the reverse direction, **JS registers an implementation** and native calls into it. All
-four markers — `Async`, `Void`, `Stream`, `State` — work native → JS over the real
-transport, proven on-device on **both Android (Kotlin) and iOS (Swift)**.
+In the reverse direction **JS registers an implementation** and native calls into it. `Async`,
+`Void`, `Stream` and `State` all work this way. `Sync` does not: native cannot call JS
+synchronously.
 
-The demo contract `bridgekit.demo-reverse` exercises every one:
+The example app's `bridgekit.demo-reverse` contract uses each of them:
 
 ```ts
-// demo-reverse.contract.ts — provided by JS, consumed by NATIVE
+// demo-reverse.contract.ts — provided by JS, consumed by native
+import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+
 export const useDemoReverse = defineContract('bridgekit.demo-reverse', {
   methods: {
-    greetFromJs: Async<{ name: string }, string>(),            // native awaits a JS result
-    onNativeEvent: Void<{ type: string; payload?: unknown }>(), // fire-and-forget into JS
+    greetFromJs: Async(t.object({ name: t.string() }), t.string()),                       // native awaits a JS result
+    onNativeEvent: Void(t.object({ type: t.string(), payload: t.optional(t.json()) })),  // fire-and-forget into JS
   },
   streams: {
-    jsCounter: Stream<number>(),   // native collects JS-emitted values
+    jsCounter: Stream(t.number()),            // native collects JS-emitted values
   },
   state: {
-    jsStatus: State<string>('js-idle'),  // native observes JS-owned state
+    jsStatus: State(t.string(), 'js-idle'),   // native observes JS-owned state
   },
 });
 ```
 
-## The native side: `OutboundCaller`
+## Provide it from JS
 
-Generated outbound code calls into a frozen `OutboundCaller` interface, implemented by
-`OutboundCallerImpl`. It is the native → JS call engine:
+```tsx
+import { streamSource } from '@gamitolab/bridgekit';
+import { useDemoReverse } from './demo-reverse.contract';
 
-<Tabs>
-<TabItem label="Kotlin">
-```kotlin
-@BridgeKitGeneratedApiV1
-interface OutboundCaller {
-  suspend fun invoke(member: String, payload: Map<String, Any?>?): Any?
-  fun invokeSync(member: String, payload: Map<String, Any?>?): Any?
-  fun fire(member: String, payload: Map<String, Any?>?)
-  fun stream(member: String, payload: Map<String, Any?>?): Flow<Any?>
-  fun state(member: String): StateFlow<BridgeValue<Any?>>
+function ReverseProvider() {
+  useDemoReverse.useProvide({
+    greetFromJs: ({ name }) => Promise.resolve(`Hi ${name}, from JS!`),
+    onNativeEvent: ({ type }) => { console.log(`event: ${type}`); },
+    jsCounter: () =>
+      streamSource<number>((emit, end) => {
+        let n = 0;
+        const iv = setInterval(() => emit(n++), 1000);
+        return () => clearInterval(iv); // teardown when the stream closes
+      }),
+  });
+  return null;
 }
 ```
-</TabItem>
-<TabItem label="Swift">
-```swift
-// OutboundCallerImpl (internal) exposes the same surface via the generated typed client.
-// invokeSync throws BridgeKitError.NOT_SUPPORTED — JS cannot be called synchronously.
-// stream() returns AsyncThrowingStream<Any?, Error> backed by channels in the Router.
-// state(member:) returns AsyncStream<BridgeValue<Any?>> from StateStore.
-```
-</TabItem>
-</Tabs>
 
-Every outbound op first calls `awaitDispatcher()` — it parks until the JS dispatcher is
-connected (bounded by a readiness timeout) before sending anything across.
+`useProvide` (or `useProvideBridge`) registers on mount and closes the binding on unmount. For
+providers native may call at any time, register once at the JS entry point with
+`getDefaultBridgeKit().provide(...)` instead of inside a component.
 
-## Async — native awaits a JS result
+## Consume it from native
+
+`consume` returns the typed client at once. Every call waits for the JS dispatcher to connect,
+bounded by the readiness timeout, then crosses. A call made before the JS bundle has registered its provider can fail, so the
+example app retries its first calls until JS is ready.
 
 <Tabs>
 <TabItem label="Kotlin">
 ```kotlin
-val reply: String = demoReverse.greetFromJs(GreetFromJsParams(name = "Android"))
+// inside a coroutine
+val reverse = BridgeKit.default.consume(BridgekitDemoReverseContract)
+val reply: String = reverse.greetFromJs(GreetFromJsParams(name = "Android"))
 ```
-`OutboundCallerImpl.invoke()` parks on `awaitDispatcher()`, builds a call envelope, and hands
-it to `JsDispatcherCallbacks.onInvoke`. The result is collected through a
-`CompletableDeferred` guarded by `withTimeout(callTimeoutMs)`.
 </TabItem>
 <TabItem label="Swift">
 ```swift
 let reverse = BridgeKitRuntime.default.consume(BridgekitDemoReverseContract(), scope: .global)
 let greeting = try await reverse.greetFromJs(GreetFromJsParams(name: "iOS"))
 ```
-`OutboundCallerImpl.invoke()` polls `awaitDispatcher()`, wraps the continuation in an
-`OnceContinuation`, and races against `withBridgeTimeout`.
 </TabItem>
 </Tabs>
-
-```tsx
-useDemoReverse.useProvide({
-  greetFromJs: ({ name }) => Promise.resolve(`Hi ${name}, from JS!`),
-});
-```
 
 ## Void — fire-and-forget into JS
 
 <Tabs>
 <TabItem label="Kotlin">
 ```kotlin
-demoReverse.onNativeEvent(OnNativeEventParams(type = "native-tap", payload = "button_a"))
+reverse.onNativeEvent(OnNativeEventParams(type = "native-tap", payload = "button_a"))
 ```
-`OutboundCallerImpl.fire()` launches a coroutine on a supervised scope and **swallows all errors**.
 </TabItem>
 <TabItem label="Swift">
 ```swift
 reverse.onNativeEvent(OnNativeEventParams(type: "native-tap", payload: "button_a"))
 ```
-Swift `fire()` runs in a detached `Task` on a supervised scope; errors are swallowed.
 </TabItem>
 </Tabs>
 
-```tsx
-useDemoReverse.useProvide({
-  onNativeEvent: ({ type, payload }) => { console.log(`event: ${type}`); },
-});
-```
-
-<Aside type="note">
-`fire()` was the missing piece before the bidirectionality hardening — without it, native
-could not call JS fire-and-forget methods. It was added to the `OutboundCaller` interface and
-implemented in `OutboundCallerImpl` on both platforms.
-</Aside>
+A native fire never throws: the call runs in the background and any failure is swallowed. Use
+`Async` when native must know the JS side handled it.
 
 ## Stream — native subscribes to a JS-provided stream
 
 <Tabs>
 <TabItem label="Kotlin">
 ```kotlin
-demoReverse.jsCounter().take(5).onEach { v -> Log.i(TAG, "tick=$v") }.launchIn(appScope)
+reverse.jsCounter().take(5).onEach { v -> Log.i(TAG, "tick=$v") }.launchIn(appScope)
 ```
-`OutboundCallerImpl.stream()` returns a `callbackFlow`. After `awaitDispatcher()` it
-generates a `streamId`, maps it to a `Channel` in the router, and calls
-`callbacks.onStreamOpen(envelope)` to start the JS producer.
 </TabItem>
 <TabItem label="Swift">
 ```swift
@@ -139,24 +116,16 @@ Task {
     }
 }
 ```
-Swift `stream()` returns an `AsyncThrowingStream` backed by a channel registered in the
-Router. Breaking the loop sends `onStreamClose` to JS to tear down the producer.
 </TabItem>
 </Tabs>
 
-```tsx
-useDemoReverse.useProvide({
-  jsCounter: () => streamSource<number>((emit, end) => {
-    let n = 0;
-    const iv = setInterval(() => emit(n++), 1000);
-    return () => clearInterval(iv);   // teardown on close
-  }),
-});
-```
-
-On collector cancellation (break or scope cancel), `onStreamClose` is sent to JS.
+Cancelling the collector (leaving the loop, cancelling the scope) closes the stream, and the JS
+producer's teardown runs.
 
 ## State — native observes JS-owned state
+
+The client exposes JS-owned state as `StateFlow<BridgeValue<T>>` (Kotlin) or
+`AsyncStream<BridgeValue<T>>` (Swift):
 
 <Tabs>
 <TabItem label="Kotlin">
@@ -170,7 +139,6 @@ reverse.jsStatus.onEach { bv ->
     }
 }.launchIn(appScope)
 ```
-`OutboundCallerImpl.state(member)` returns `router.stateStore.getFlow(...)` as a `StateFlow<BridgeValue<T>>`.
 </TabItem>
 <TabItem label="Swift">
 ```swift
@@ -185,22 +153,24 @@ Task {
     }
 }
 ```
-`OutboundCallerImpl.state(member:)` returns `AsyncStream<BridgeValue<T>>` from the `StateStore`.
-`BridgeValue.remap(_:)` re-types the carried value element-wise on the outbound path.
 </TabItem>
 </Tabs>
 
-```tsx
-// JS pushes state to native:
-const binding = bk.provide(useDemoReverse, demoReverseImpl);
+JS pushes state through the binding:
+
+```ts
+import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+import { useDemoReverse } from './demo-reverse.contract';
+
+const binding = getDefaultBridgeKit().provide(useDemoReverse, {
+  greetFromJs: async ({ name }) => `Hi ${name}`,
+});
 binding.setState('jsStatus', 'js-ready');
 ```
 
-Under the hood, `binding.setState()` triggers `transport.pushProviderState(...)`, which
-routes to `StateStore.writeFromJs()` on the native side. The router rejects with
-`NOT_PROVIDER` if native already owns a binding for this contract — single-writer is
-enforced in **both** directions. Binding close transitions the native-side stream to
-`Unprovided`.
+State is single-writer. If native already owns a binding for the contract, the native state
+store rejects the JS write with `NOT_PROVIDER`. When the JS binding closes, native observers
+move to `Unprovided`.
 
 ---
 

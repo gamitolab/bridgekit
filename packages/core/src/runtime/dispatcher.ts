@@ -3,13 +3,14 @@
 // Routes native→JS ops through codec, NEVER rejects.
 // ---------------------------------------------------------------------------
 
-import { decode, encode, sanitizeAny } from '../contract/codec';
+import { decode, encode, sanitizeAny, validate } from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
-import type { CallEnvelope, ResultEnvelope } from '../contract/protocol';
+import type { CallEnvelope, ResultEnvelope, ResultErr } from '../contract/protocol';
+import type { AnySchema } from '../contract/schema';
 import { diagnostics } from './diagnostics';
 import { type Binding, type Registry, serializeScope } from './registry';
 import type { NativeReadinessMirror } from './stateMirror';
-import type { BridgeTransport, JsDispatcher } from './transport';
+import type { BridgeTransport, JsDispatcher, ReadinessEnvelope } from './transport';
 
 type StreamProducerEntry = {
   generationToken?: ReplayGenerationToken;
@@ -69,6 +70,30 @@ function cloneReplayValue<T>(value: T): ReplayCloneResult<T> {
   }
 }
 
+/**
+ * Validate a value a JS provider sends toward native (B-25). Returns the
+ * VALIDATION_FAILED envelope to send instead of the bad data, or null when valid.
+ */
+function outboundValidationError(
+  schema: AnySchema,
+  value: unknown,
+  env: CallEnvelope,
+  what: string,
+): ResultErr | null {
+  const result = validate(schema, value);
+  if (result.ok) return null;
+  diagnostics.incrementErrors();
+  return {
+    ok: false,
+    code: 'VALIDATION_FAILED',
+    message: `[bridgekit] VALIDATION_FAILED: ${env.contractId}.${env.member} ${what} ${result.message} at path "${result.path}"`,
+    contractId: env.contractId,
+    member: env.member,
+    scope: env.scope,
+    details: { path: result.path },
+  };
+}
+
 function streamReplayKey(env: CallEnvelope): string {
   return `${env.contractId}|${env.member}|${serializeScope(env.scope)}|${stableSerialize(env.payload)}`;
 }
@@ -82,7 +107,7 @@ export class Dispatcher implements JsDispatcher {
   private _streamLatestValues = new Map<string, StreamLatestEntry>();
   private _liveReplayGenerations = new Set<ReplayGenerationToken>();
   private _isReadinessHydrating = false;
-  private _readinessHydrationQueue: Array<CallEnvelope & { op: 'provide' | 'unprovide' }> = [];
+  private _readinessHydrationQueue: Array<ReadinessEnvelope & { op: 'provide' | 'unprovide' }> = [];
 
   constructor(
     private readonly _registry: Registry,
@@ -275,6 +300,20 @@ export class Dispatcher implements JsDispatcher {
             if (!active) break;
             let encoded: unknown = result.value;
             if (streamDesc?.value) {
+              const invalid = outboundValidationError(
+                streamDesc.value,
+                result.value,
+                env,
+                'stream value',
+              );
+              if (invalid !== null) {
+                // Never send bad data: end the stream with the typed error instead.
+                active = false;
+                transport.endFromJs(streamId, invalid);
+                this._deleteProducer(streamId);
+                iterator.return?.();
+                break;
+              }
               // t.* path: schema-driven encode
               encoded = encode(streamDesc.value, result.value);
             } else {
@@ -353,7 +392,8 @@ export class Dispatcher implements JsDispatcher {
 
   onStateWrite(env: CallEnvelope): ResultEnvelope {
     if (env.op === 'provide' || env.op === 'unprovide') {
-      this._applyReadinessDelta({ ...env, op: env.op });
+      // Native readiness deltas may carry the host's member hashes (ReadinessEnvelope).
+      this._applyReadinessDelta({ ...(env as ReadinessEnvelope), op: env.op });
       return { ok: true };
     }
 
@@ -460,7 +500,7 @@ export class Dispatcher implements JsDispatcher {
     return this._opts.strictHashCheck === true ? { ok: false, result } : { ok: true };
   }
 
-  private _applyReadinessDelta(env: CallEnvelope & { op: 'provide' | 'unprovide' }): void {
+  private _applyReadinessDelta(env: ReadinessEnvelope & { op: 'provide' | 'unprovide' }): void {
     if (this._isReadinessHydrating) {
       this._readinessHydrationQueue.push(env);
       return;
@@ -475,6 +515,7 @@ export class Dispatcher implements JsDispatcher {
       contractId: env.contractId,
       scope: env.scope,
       seq: env.seq,
+      memberHashes: env.memberHashes,
     });
   }
 
@@ -555,6 +596,11 @@ export class Dispatcher implements JsDispatcher {
       // Encode result
       let encoded: unknown = raw;
       if (methodDesc && 'result' in methodDesc && methodDesc.result) {
+        // A void result keeps ignoring a stray return value (encodes to nothing).
+        if (methodDesc.result.kind !== 'void') {
+          const invalid = outboundValidationError(methodDesc.result, raw, env, 'result');
+          if (invalid !== null) return invalid;
+        }
         // t.* path: schema-driven encode
         encoded = encode(methodDesc.result, raw);
       } else if (raw !== undefined) {

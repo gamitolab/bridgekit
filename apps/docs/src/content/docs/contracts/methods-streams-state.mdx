@@ -12,17 +12,26 @@ and a `t.*` form.
 
 ## Methods
 
-#### `t.fire(params?)` · `Void<P>()`
+#### `t.fire(params?)` · `Void(params?)`
 
-Fire-and-forget. No result. Failures (no provider, no method) produce an internal envelope:
-logged loudly in dev, dropped and counted in diagnostics in prod.
+Fire-and-forget. No result, and the call never throws or rejects. If the payload
+does not encode, no provider is bound, the member is missing or the provider
+throws, the call is dropped and counted in `dump().counters.firesDropped`; dev
+builds also log a warning. Use `Async` (with a `t.void()` result if there is
+nothing to return) whenever the caller must know the call succeeded.
 
 ```ts
-showLogin: t.fire(),                                  // no params
-trackEvent: t.fire(t.object({ name: t.string() })),  // with params
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+
+export const Analytics = defineContract('app.analytics', {
+  methods: {
+    showLogin: t.fire(),                                  // no params
+    trackEvent: t.fire(t.object({ name: t.string() })),  // with params
+  },
+});
 ```
 
-#### `t.query(result)` · `t.query(params, result, opts?)` · `Async<P, R>()`
+#### `t.query(result)` · `t.query(params, result, opts?)` · `Async(result, opts?)` · `Async(params, result, opts?)`
 
 Async request/response. The `opts.timeoutMs` controls the per-method timeout:
 
@@ -32,15 +41,22 @@ Async request/response. The `opts.timeoutMs` controls the per-method timeout:
 - unset → no default; the caller may set a timeout per call.
 
 ```ts
-isLoggedIn: t.query(t.boolean()),
-saveFile: t.query(InstallParams, InstallResult, { timeoutMs: null }),
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+
+export const Files = defineContract('app.files', {
+  methods: {
+    isLoggedIn: t.query(t.boolean()),
+    saveFile: t.query(t.object({ url: t.string() }), t.string(), { timeoutMs: null }),
+  },
+});
 ```
 
-#### `t.querySync(params, result)` · `Sync<P, R>()`
+#### `t.querySync(params, result)` · `Sync(result)` · `Sync(params, result)`
 
-A **constrained** synchronous read over the sync transport channel. The documented contract:
-**in-memory lookup only** on the provider side — dev builds assert the duration (`< 2ms`)
-and warn. It exists for parameterized render-time reads.
+A **constrained** synchronous read over the sync transport channel. JS is
+blocked until the provider returns, and the provider runs on the calling JS
+thread, so keep it to an **in-memory lookup**. Nothing measures or enforces
+that. It exists for parameterized render-time reads.
 
 <Aside type="caution">
 `querySync` is **only valid on native-provided contracts** — JS cannot be called
@@ -52,23 +68,37 @@ sync reads.
 ## Streams
 
 ```ts
-notifications: t.stream(t.string()),
-positions: t.stream(t.object({ lat: t.number(), lng: t.number() }), {
-  params: t.object({ highAccuracy: t.boolean() }),  // parameterized stream
-  latestOnly: true,                                 // conflation instead of buffering
-  sticky: true,                                     // auto-resubscribe across rebinds
-}),
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+
+export const Location = defineContract('app.location', {
+  streams: {
+    notifications: t.stream(t.string()),
+    positions: t.stream(t.object({ lat: t.number(), lng: t.number() }), {
+      params: t.object({ highAccuracy: t.boolean() }),  // parameterized stream
+      latestOnly: true,                                 // late subscribers get the last value first
+    }),
+  },
+});
 ```
 
 | Option | Default | Effect |
 |---|---|---|
 | `params` | none | Schema for a parameterized stream (the params become part of the sharing key). |
-| `latestOnly` | `false` | Switch backpressure from a lossless bounded buffer to **conflation**. |
-| `sticky` | `false` | Opt into **auto-resubscribe** across provider rebinds. |
+| `latestOnly` | `false` | While the stream is open, a subscriber that joins late receives the last value first. |
+| `sticky` | `false` | Same as `latestOnly` in all three runtimes. |
 
-The default is **lossless** — a bounded buffer (default 64, drop-oldest with a logged
-diagnostic). Streams replace events; conflation silently dropping discrete values is the
-wrong default, so you opt into it explicitly with `latestOnly`.
+Neither option re-subscribes anything: the replay value lives only as long as
+that stream, and it is gone after the provider closes, is replaced or JS
+reloads. Anything that must survive those belongs in **state**.
+
+Buffering does not depend on these options. A JS consumer that iterates with
+`for await` and an Android consumer each have a 64-value buffer that drops the
+oldest value when full (JS counts it in `dump().streamDrops`). The iOS consumer
+stream is unbounded.
+
+Closing or replacing a native binding ends every stream open on it with one
+`CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again to get a new
+stream.
 
 The native provider returns a platform stream type:
 
@@ -93,8 +123,14 @@ func notifications() -> AsyncStream<String> {
 ## State
 
 ```ts
-connectivity: t.state(t.object({ online: t.boolean() }), { online: false }),
-counter: State<number>(0),
+import { defineContract, State, t } from '@gamitolab/bridgekit/contract';
+
+export const Device = defineContract('app.device', {
+  state: {
+    connectivity: State(t.object({ online: t.boolean() }), { online: false }),
+    counter: State(t.number(), 0),
+  },
+});
 ```
 
 The **initial value is required** — this is the keystone decision. It seeds the native store
@@ -105,11 +141,13 @@ State is provider-owned and **single-writer**, enforced by the router (`NOT_PROV
 non-owning side writes). Availability travels *with* the value:
 
 ```text
-BridgeValue<T> = Available(value) | Initial(value) | Unprovided(lastKnown)
+BridgeValue<T> = Available(value) | Initial(value) | Replacing(lastKnown) | Unprovided(lastKnown)
 ```
 
-Binding close transitions observers to `Unprovided`; a re-provide resets to the new
-provider's current value with a normal change notification.
+Binding close transitions observers to `Unprovided`; a replacement shows
+`Replacing` for a short grace window first. A re-provide resets to the new
+provider's current value with a normal change notification. In JS the same
+information is the mirror status: `'initial' | 'provided' | 'stale' | 'unprovided'`.
 
 The native provider exposes state as a platform-native reactive type:
 
@@ -126,13 +164,16 @@ val connectivity: StateFlow<BridgeValue<Connectivity>>
 <TabItem label="Swift">
 ```swift
 // Provider protocol (generated)
-var connectivity: AsyncStream<Connectivity> { get }
+var connectivity: BridgeState<Connectivity> { get }
 
 // Consumer side (generated client protocol)
 var connectivity: AsyncStream<BridgeValue<Connectivity>> { get }
 ```
-The provider yields values via the `AsyncStream` continuation; the runtime subscribes in a
-background `Task` and feeds `StateStore`. `BridgeValue.remap(_:)` re-types the carried value
+The provider holds a `BridgeState` and assigns `connectivity.value`; each
+assignment reaches the engine's `StateStore` before the setter returns, in
+assignment order. The value held when `provide()` runs is the initial value on
+the bridge. When `Connectivity` is `Equatable`, assigning an equal value
+publishes nothing. `BridgeValue.remap(_:)` re-types the carried value
 element-wise on the outbound path.
 </TabItem>
 </Tabs>
@@ -140,6 +181,8 @@ element-wise on the outbound path.
 <Aside type="tip">
 **The dictionary pattern.** The highest-frequency sync call in a typical app is a literal /
 translation lookup. Model it as state — `literals: t.state(t.record(t.string()), {})` pushed
-once per locale. Render-time reads become local-map lookups with **zero bridge traffic**,
-and they stay observable on locale change.
+once per locale. While a component observes it (`Contract()` or `useBridgeState`),
+render-time reads are local-map lookups with no bridge call, and they update on
+locale change. An unobserved `get()` on a natively provided contract makes one
+native read per call.
 </Aside>

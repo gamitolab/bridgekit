@@ -343,7 +343,7 @@ describe('BridgeKitJs proxy (bridge)', () => {
     warnSpy.mockRestore();
   });
 
-  test('query rejects unmatched oneOf param encode errors through its returned promise', async () => {
+  test('query rejects unmatched oneOf params as VALIDATION_FAILED through its returned promise', async () => {
     const { bridgekit } = makeTestBridge();
     const proxy = bridgekit.bridge(OneOfOutboundContract);
     let promise: Promise<unknown> | undefined;
@@ -352,10 +352,10 @@ describe('BridgeKitJs proxy (bridge)', () => {
       promise = (proxy.ask as (params: { value: unknown }) => Promise<string>)({ value: 1 });
     }).not.toThrow();
 
-    await expect(promise).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONTRACT' });
+    await expect(promise).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
   });
 
-  test('querySync throws BridgeError for unmatched oneOf param encode errors', () => {
+  test('querySync throws BridgeError for unmatched oneOf params as VALIDATION_FAILED', () => {
     const { bridgekit } = makeTestBridge();
     const proxy = bridgekit.bridge(OneOfOutboundContract);
 
@@ -364,7 +364,7 @@ describe('BridgeKitJs proxy (bridge)', () => {
       throw new Error('expected querySync to throw');
     } catch (caught) {
       expect(isBridgeError(caught)).toBe(true);
-      expect((caught as { code?: string }).code).toBe('INCOMPATIBLE_CONTRACT');
+      expect((caught as { code?: string }).code).toBe('VALIDATION_FAILED');
       expect(caught).not.toBeInstanceOf(TypeError);
     }
   });
@@ -634,7 +634,7 @@ describe('streams via loopback', () => {
     expect(collected).toEqual([1, 2]);
   }, 3000);
 
-  test('stream async iterator rejects unmatched oneOf param encode errors', async () => {
+  test('stream async iterator rejects unmatched oneOf params as VALIDATION_FAILED', async () => {
     const { bridgekit } = makeTestBridge();
     const proxy = bridgekit.bridge(OneOfOutboundContract);
     let stream: { [Symbol.asyncIterator]: () => AsyncIterator<string> } | undefined;
@@ -648,7 +648,7 @@ describe('streams via loopback', () => {
     }).not.toThrow();
 
     await expect(stream?.[Symbol.asyncIterator]().next()).rejects.toMatchObject({
-      code: 'INCOMPATIBLE_CONTRACT',
+      code: 'VALIDATION_FAILED',
     });
   });
 });
@@ -671,29 +671,31 @@ describe('state mirrors', () => {
     const { bridgekit, transport } = makeTestBridge();
     const binding = bridgekit.provide(TestContract, {});
 
-    // Set state via loopback transport path
+    const read = () =>
+      transport.stateRead({
+        op: 'stateRead',
+        contractId: TestContract.descriptor.id,
+        member: 'count',
+        scope: GLOBAL_SCOPE,
+        correlationId: 'sr1',
+        epoch: 1,
+      });
+
+    // A JS -> native state write carries the value wrapped {v}, like Nitro.
     transport.stateWrite({
       op: 'stateWrite',
       contractId: TestContract.descriptor.id,
       member: 'count',
       scope: GLOBAL_SCOPE,
-      payload: 42,
+      payload: { v: 42 },
       correlationId: 'sw1',
       epoch: 1,
     });
+    expect(read()).toEqual({ ok: true, value: 42 });
 
     binding.setState('count', 99);
-    // Mirror observes via stateObserve; check the store
-    const result = transport.stateRead({
-      op: 'stateRead',
-      contractId: TestContract.descriptor.id,
-      member: 'count',
-      scope: GLOBAL_SCOPE,
-      correlationId: 'sr1',
-      epoch: 1,
-    });
-
-    expect(result.ok).toBe(true);
+    // The provider's push reaches the native store.
+    expect(read()).toEqual({ ok: true, value: 99 });
   });
 
   test('mirror subscribe gets notified on change (local-first: via binding.setState)', async () => {

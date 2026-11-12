@@ -98,10 +98,25 @@ export function Async(a: AnySchema, b?: AnySchema | AsyncOpts, c?: AsyncOpts): Q
 }
 
 // ---- Void (fire) -----------------------------------------------------------
+// Fire-and-forget: the call returns `void`, never throws and never rejects. A
+// failure (no provider method, provider error, invalid params, transport error)
+// is dropped and reported in every build: `diagnostics.getCounters().firesDropped`
+// grows, one `console.warn` per contract.member and failure code, and
+// `diagnostics.onFireDropped(listener)` sees every drop.
+//
+// Use `Async` instead when the caller must know the call succeeded (it needs the
+// outcome, has to retry, or must show an error to the user): `Async` rejects
+// with a typed BridgeError. A `Void` failure is only visible to diagnostics.
 
-/** Fire-and-forget — no params. */
+/**
+ * Fire-and-forget — no params. Never throws or rejects; failures are reported through
+ * `diagnostics.onFireDropped`. Use `Async` when the caller must handle a failure.
+ */
 export function Void(): FireDescriptor;
-/** Fire-and-forget — with params. */
+/**
+ * Fire-and-forget — with params. Never throws or rejects; failures are reported through
+ * `diagnostics.onFireDropped`. Use `Async` when the caller must handle a failure.
+ */
 export function Void<P extends ObjectSchema>(params: P): FireWithParamsDescriptor<P>;
 export function Void(params?: ObjectSchema): FireDescriptor {
   return params === undefined ? { kind: 'fire' } : { kind: 'fire', params };
@@ -170,6 +185,16 @@ export interface StateHandle<V> {
   subscribe(cb: (v: V) => void): () => void;
 }
 
+/**
+ * Per-call options for an `Async` member.
+ *
+ * - `timeoutMs`: overrides the member's timeout; `null` disables it.
+ * - `signal`: JS-side only. Aborting rejects the promise with CANCELLED and releases
+ *   the JS bookkeeping (abort listener, timeout timer); nothing is sent to the
+ *   provider, which keeps running. Its late result, success or failure, is discarded
+ *   without an unhandled rejection. An already-aborted signal rejects at once and the
+ *   call never reaches the provider. Do not rely on abort to stop native work.
+ */
 export interface CallOpts {
   timeoutMs?: number | null;
   signal?: AbortSignal;
@@ -214,11 +239,11 @@ type StreamDescriptorLike = StreamDescriptor;
 type StateDescriptorLike = StateDescriptor;
 
 // ---- Reserved consumer member names -----------------------------------------
-// The consumer object carries `state` (state handles) and `isProvided()` next to the
-// contract's methods and streams, so neither name may be a method or stream.
-// defineContract rejects them at runtime too (both overloads, and casts).
+// The consumer object carries `state` (state handles), `isProvided()` and `supports()`
+// next to the contract's methods and streams, so none of these names may be a method or
+// stream. defineContract rejects them at runtime too (both overloads, and casts).
 
-export type ReservedConsumerMember = 'isProvided' | 'state';
+export type ReservedConsumerMember = 'isProvided' | 'state' | 'supports';
 
 /** Type-level guard: a methods/streams record must not declare a reserved name. */
 export type NoReservedMembers = { [K in ReservedConsumerMember]?: never };
@@ -226,7 +251,7 @@ export type NoReservedMembers = { [K in ReservedConsumerMember]?: never };
 // ---- ConsumerMembers / DerivedConsumer ---------------------------------------
 // ConsumerMembers: method fns + stream fns + state handles (the contract's own
 // members; also the TShape a provider implements and `bk.bridge()` returns).
-// DerivedConsumer: ConsumerMembers + the consumer-only `isProvided()`.
+// DerivedConsumer: ConsumerMembers + the consumer-only `isProvided()` and `supports()`.
 
 export type ConsumerMembers<T extends MarkerContractInput> = (T['methods'] extends Record<
   string,
@@ -250,6 +275,18 @@ export type ConsumerMembers<T extends MarkerContractInput> = (T['methods'] exten
 export type DerivedConsumer<T extends MarkerContractInput> = ConsumerMembers<T> & {
   /** True when this contract has a provider now (native or JS) in the consumer's scope. */
   isProvided(): boolean;
+  /**
+   * Whether the native host provides `member` (a bare method, stream or state name)
+   * with the same schema as this contract. Read from the host's per-member hashes for
+   * the native provider `isProvided()` resolves in this scope:
+   * - `true`: the host declares the member with the same hash;
+   * - `false`: the host sent member info but the member is absent, its hash differs, or
+   *   the name is not a method, stream or state key of this contract;
+   * - `undefined`: no native provider in this scope, or the host sent no member info
+   *   (older hosts). A contract provided only by a JS provider also returns `undefined`.
+   * When a name is both a method or stream and a state key, the method or stream wins.
+   */
+  supports(member: string): boolean | undefined;
 };
 
 // ---- ScopeArg for .scoped() ------------------------------------------------

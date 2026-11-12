@@ -20,6 +20,12 @@ internal final class StateStore {
     }
 
     // All state guarded by the engine NSRecursiveLock (shared with Router).
+    //
+    // Entries are intentionally NOT removed when a contract's scope closes: an
+    // unprovided key keeps its last-known value (`.unprovided(last)`) so observers
+    // and stateRead can still show it, and a re-provide replaces it in place. The
+    // map therefore grows with the number of distinct (contract, state, scope) keys
+    // ever provided, not with the number of provide/close cycles.
     private var states: [StoreKey: BridgeValue<Any?>] = [:]
 
     // Grace-window Task handles; cancelled on re-provision or seedNativeState.
@@ -37,8 +43,8 @@ internal final class StateStore {
     private var observers: [String: Observer] = [:]
     private var obsCounter: Int64 = 0
 
-    // Borrowed reference to the engine lock.
-    private unowned(unsafe) let lock: NSRecursiveLock
+    // The engine lock, held strongly: state tasks can outlive their Router (B-08).
+    private let lock: NSRecursiveLock
 
     internal init(lock: NSRecursiveLock, replacingGraceMs: UInt64 = 250) {
         self.lock = lock
@@ -188,11 +194,22 @@ internal final class StateStore {
     /// Grace Task notifications fire outside the lock by design.
     @discardableResult
     internal func markJsContractsUnprovided(_ jsContractIds: Set<String>) -> [ObserverSnapshot] {
+        markJsUnprovided { jsContractIds.contains($0.contractId) }
+    }
+
+    /// JS `unprovide` of one contract in one scope: only that scope's keys go
+    /// Replacing → Unprovided; sibling scopes are untouched (B-17).
+    internal func markJsContractUnprovided(contractId: String, scope: Scope) -> [ObserverSnapshot] {
+        let scopeKey = scope.serialized()
+        return markJsUnprovided { $0.contractId == contractId && $0.scopeKey == scopeKey }
+    }
+
+    private func markJsUnprovided(where matches: (StoreKey) -> Bool) -> [ObserverSnapshot] {
         var toSchedule: [(StoreKey, Any?)] = []
         var immediateSnapshots: [ObserverSnapshot] = []
 
         for (key, value) in states {
-            guard jsContractIds.contains(key.contractId) else { continue }
+            guard matches(key) else { continue }
             let lastKnown = value.valueOrNil()
             states[key] = .replacing(lastKnown)
             let scope = Scope.deserialize(key.scopeKey)

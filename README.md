@@ -16,45 +16,46 @@
 ## What is BridgeKit?
 
 BridgeKit lets you define a **single TypeScript contract** and call across the
-React Native ↔ native boundary with full type safety in both directions — methods,
-fire-and-forget calls, typed streams, and observable state. The native transport is
-built on [Nitro Modules](https://nitro.margelo.com), so calls are JSI-fast with no
-bridge serialization overhead.
+React Native ↔ native boundary with type safety in both directions — methods,
+fire-and-forget calls, typed streams, and observable state. The native transport
+is a [Nitro Modules](https://nitro.margelo.com) hybrid object: every call crosses
+as a generic envelope in a Nitro `AnyMap`, and a codec on each side encodes and
+validates the payload against the contract.
 
 ```ts
-const ConnectHost = defineContract('connect.host', {
-  methods: { isLoggedIn: Async<boolean>() },
-  streams: { otpCodes: Stream<string>() },
-  state:   { connectivity: State<{ online: boolean }>({ online: false }) },
+import { Async, defineContract, State, Stream, t } from '@gamitolab/bridgekit/contract';
+
+export const ConnectHost = defineContract('connect.host', {
+  methods: { isLoggedIn: Async(t.boolean()) },
+  streams: { otpCodes: Stream(t.string()) },
+  state:   { connectivity: State(t.object({ online: t.boolean() }), { online: false }) },
 });
 ```
 
-From that one definition you get: typed JS proxies + React hooks, and generated
-Kotlin **and** Swift bindings — interfaces, data classes, and codecs.
+From that one definition you get typed JS proxies and React hooks, and
+generated Kotlin **and** Swift bindings — interfaces, data classes or structs,
+and codecs.
 
 ## Platform support
 
-| Platform | Status | Transport | Automated coverage |
-| -------- | ------ | --------- | ------------------ |
-| Android  | ✅ | Nitro (Kotlin runtime) | 158 unit tests |
-| iOS      | ✅ | Nitro (Swift runtime) | 54 engine tests + SDK typecheck |
-| Web      | ✅ | In-memory loopback (tests) | 559 tests |
+| Platform | Status | Transport |
+| -------- | ------ | --------- |
+| Android  | Supported | Nitro (Kotlin runtime) |
+| iOS      | Supported | Nitro (Swift runtime) |
+| Web      | Tests and pure-JS providers | In-memory loopback |
 
-> **Alpha.** The wire protocol is locked. The public API may still change before `1.0`.
+> **Alpha.** The public API may still change before `1.0`.
 >
-> On parity: the two native runtimes implement the same contract model, and the
-> known behavioural divergences between them are closed and covered by tests —
-> invoke timeouts, state `replacing`/`lastKnown` delivery, seam encoding failures,
-> lock contention on sync providers, and Android's main-thread policy.
+> The two native runtimes implement the same contract model. The gaps that
+> remain between them — for example, iOS has no diagnostics module, and the iOS
+> engine builds in the Swift 5 language mode — are tracked in
+> [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 >
-> They are not yet *identical*. iOS has no diagnostics module, and the iOS
-> engine's locking strategy does not yet compile clean under the Swift 6 language
-> mode. These are tracked in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md); none of them
-> silently corrupt data.
->
-> Every number in the table above is produced by CI on each pull request. Before
-> `0.1.0-alpha.1`, nothing in CI compiled the iOS runtime at all — so treat any
-> parity claim in an earlier `0.0.1-beta.x` release as unverified.
+> CI runs the JS, Kotlin (JVM) and Swift (host) unit tests, the generated-code
+> compile checks, `generate --check`, the Expo plugin tests and the iOS seam
+> retention check on every pull request; pull requests that touch the iOS Nitro
+> transport also run its XCTests on a simulator. CI does not run the example
+> apps on a device or simulator.
 
 ## Packages
 

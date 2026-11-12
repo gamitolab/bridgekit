@@ -1,414 +1,24 @@
 import { spawnSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-
-const describeOnMac = process.platform === 'darwin' ? describe : describe.skip;
-
-const cliRoot = process.cwd();
-const repoRoot = path.resolve(cliRoot, '../..');
-const cliEntry = path.join(cliRoot, 'dist/index.js');
-const swiftFrameworkDir = path.join(
+import {
+  buildHostLikeStubModule,
+  describeOnMac,
+  expectHostLikeTypecheck,
+  expectSwift5AndSwift6MainActor,
+  fixturesDir,
+  generatedSwiftFiles,
+  generateSwift,
+  hostLikeTypecheck,
+  makeWorkspace,
   repoRoot,
-  'packages/core/ios-facade/ios-arm64_x86_64-simulator',
-);
-const fixturesDir = path.join(cliRoot, 'src/__tests__/fixtures');
-
-function ensureBuiltCli(): void {
-  if (!existsSync(cliEntry)) {
-    throw new Error(
-      `CLI dist entry is missing. Run pnpm --filter @gamitolab/bridgekit-cli build before compiler harness tests: ${cliEntry}`,
-    );
-  }
-}
-
-function makeWorkspace(name: string): string {
-  const parent = path.join(cliRoot, 'build/compile-swift');
-  mkdirSync(parent, { recursive: true });
-  return mkdtempSync(path.join(parent, `${name}-`));
-}
-
-function generateSwift(contractFiles: Record<string, string>, name: string): string {
-  ensureBuiltCli();
-  const workspace = makeWorkspace(name);
-  const contractsDir = path.join(workspace, 'contracts');
-  const outDir = path.join(workspace, 'generated');
-  mkdirSync(contractsDir, { recursive: true });
-
-  for (const [fileName, source] of Object.entries(contractFiles)) {
-    writeFileSync(path.join(contractsDir, fileName), source, 'utf8');
-  }
-
-  const result = spawnSync(
-    process.execPath,
-    [
-      cliEntry,
-      'generate',
-      '--contracts',
-      'contracts/*.contract.ts',
-      '--out-dir',
-      outDir,
-      '--platform',
-      'swift',
-    ],
-    { cwd: workspace, encoding: 'utf8' },
-  );
-
-  if (result.status !== 0) {
-    throw new Error(
-      `Swift fixture generation failed (${result.status}):\n${result.stdout}\n${result.stderr}`,
-    );
-  }
-
-  return outDir;
-}
-
-function generatedSwiftFiles(outDir: string): string[] {
-  return readdirSync(outDir)
-    .filter((fileName) => fileName.endsWith('.swift'))
-    .map((fileName) => path.join(outDir, fileName));
-}
-
-function simulatorSdkPath(): string {
-  const result = spawnSync('/usr/bin/xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], {
-    encoding: 'utf8',
-  });
-
-  if (result.status !== 0) {
-    throw new Error(
-      `xcrun iphonesimulator SDK lookup failed (${result.status}):\n${result.stderr}`,
-    );
-  }
-
-  return result.stdout.trim();
-}
-
-// Swift 5 / default-language typecheck. Structurally blind to #RegionIsolation
-// (SIL/codegen only). Keep these sites as typecheck: they prove syntax and
-// API-shape errors. Swift 6 region isolation is gated by
-// swiftcCompileSwift6MainActor via expectSwift5AndSwift6MainActor.
-// Other call sites (CLI-01/03/04, known-bad) do not need -c -wmo unless they
-// grow State/stream pumps; known-good and N0c already go through the Swift 6 compile gate.
-function swiftcTypecheck(filePath: string) {
-  return spawnSync(
-    '/usr/bin/swiftc',
-    [
-      '-typecheck',
-      filePath,
-      '-sdk',
-      simulatorSdkPath(),
-      '-target',
-      'arm64-apple-ios15.0-simulator',
-      '-F',
-      swiftFrameworkDir,
-      '-framework',
-      'BridgeKit',
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-}
-
-function swiftcCompileSwift6MainActor(filePath: string) {
-  // Region-isolation diagnostics (#RegionIsolation) are SIL/codegen-only.
-  // `-typecheck` is a false negative for the Swift 6 MainActor gate.
-  const objectPath = filePath.replace(/\.swift$/, '.o');
-  return spawnSync(
-    '/usr/bin/swiftc',
-    [
-      '-c',
-      '-wmo',
-      '-swift-version',
-      '6',
-      '-strict-concurrency=complete',
-      '-default-isolation=MainActor',
-      filePath,
-      '-sdk',
-      simulatorSdkPath(),
-      '-target',
-      'arm64-apple-ios15.0-simulator',
-      '-o',
-      objectPath,
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-}
-
-function writeGeneratedWithRuntimeStubs(generatedPath: string, destPath: string): void {
-  const generated = readFileSync(generatedPath, 'utf8').replace(/^import BridgeKit\n/m, '');
-  writeFileSync(destPath, `${swiftBridgeKitStubs()}\n${generated}`, 'utf8');
-}
-
-// Host-like typecheck. The committed facade re-exports Foundation (its umbrella
-// header imports it with `export *`) and the stub files start with
-// `import Foundation`, so both hid a generated file that used NSNull without
-// importing Foundation. A host on the SPM BridgeKit module gets no implicit
-// Foundation: build the stubs as a separate `BridgeKit` module (no re-export)
-// and typecheck the generated file against it, as a host target compiles it.
-function expectHostLikeTypecheck(generatedPath: string): void {
-  const workspace = makeWorkspace('host-like');
-  const stubsPath = path.join(workspace, 'BridgeKit.swift');
-  writeFileSync(stubsPath, swiftBridgeKitStubs(), 'utf8');
-  const emit = spawnSync(
-    '/usr/bin/swiftc',
-    [
-      '-emit-module',
-      '-parse-as-library',
-      '-module-name',
-      'BridgeKit',
-      '-swift-version',
-      '5',
-      stubsPath,
-      '-emit-module-path',
-      path.join(workspace, 'BridgeKit.swiftmodule'),
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-  if (emit.status !== 0) {
-    throw new Error(`stub BridgeKit module failed to build:\n${emit.stderr}`);
-  }
-  for (const swiftVersion of ['5', '6']) {
-    const args = ['-typecheck', '-swift-version', swiftVersion, '-I', workspace, generatedPath];
-    if (swiftVersion === '6') args.splice(3, 0, '-strict-concurrency=complete');
-    const check = spawnSync('/usr/bin/swiftc', args, { cwd: repoRoot, encoding: 'utf8' });
-    if (check.status !== 0) {
-      throw new Error(
-        `Host-like Swift ${swiftVersion} typecheck failed (${check.status}):\n${check.stdout}\n${check.stderr}`,
-      );
-    }
-  }
-}
-
-function expectSwift5AndSwift6MainActor(generatedPath: string): void {
-  const swift5 = swiftcTypecheck(generatedPath);
-  expect(swift5.status).toBe(0);
-  expectHostLikeTypecheck(generatedPath);
-
-  const workspace = makeWorkspace('swift6-mainactor');
-  const combined = path.join(workspace, 'GeneratedWithStubs.swift');
-  writeGeneratedWithRuntimeStubs(generatedPath, combined);
-  const swift6 = swiftcCompileSwift6MainActor(combined);
-  if (swift6.status !== 0) {
-    throw new Error(
-      `Swift 6 + MainActor compile failed (${swift6.status}):\n${swift6.stdout}\n${swift6.stderr}`,
-    );
-  }
-  expect(swift6.status).toBe(0);
-}
-
-function swiftcExecutable(sourcePath: string, outputPath: string) {
-  return spawnSync('/usr/bin/swiftc', ['-parse-as-library', sourcePath, '-o', outputPath], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-}
-
-// Inlined verbatim into the harness stubs below. A hand-written copy of this
-// surface silently drifted once: the emitter moved to
-// bridgeKitThrow(path:expectedType:actualValue:) and bridgeKitReportDecodeError
-// while the stub still declared only the field: overload, so the harness
-// typechecked generated code against an API the runtime no longer matched.
-// Reading the shipped source makes that class of drift impossible.
-const decodeErrorSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/runtime/BridgeKitDecodeError.swift',
-);
-
-// The real engine BridgeState holder, inlined like BridgeKitDecodeError above:
-// generated provider protocols declare `BridgeState<T>` and inbound adapters
-// build `BridgeStateSource`, so the harness must run the shipped semantics.
-const bridgeStateSourcePath = path.join(repoRoot, 'packages/core/ios/engine/BridgeState.swift');
-
-const bridgeDispatchSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/engine/BridgeDispatch.swift',
-);
-
-function swift6NonisolatedBridgeDispatch(src: string): string {
-  return src
-    .replace(
-      '\npublic enum BridgeDispatch: Sendable {',
-      '\nnonisolated public enum BridgeDispatch: Sendable {',
-    )
-    .replace(
-      '\ninternal enum BridgeDispatchContext',
-      '\nnonisolated internal enum BridgeDispatchContext',
-    )
-    .replace('\npublic func bridgeKitDispatch<', '\nnonisolated public func bridgeKitDispatch<')
-    .replace(
-      '\ninternal func bridgeKitRunOnMain<',
-      '\nnonisolated internal func bridgeKitRunOnMain<',
-    )
-    .replace(
-      '\ninternal func bridgeKitIsMainThread',
-      '\nnonisolated internal func bridgeKitIsMainThread',
-    )
-    .replace(
-      '\ninternal struct BridgeDispatchBox',
-      '\nnonisolated internal struct BridgeDispatchBox',
-    );
-}
-
-function swift6NonisolatedBridgeState(src: string): string {
-  return src
-    .replace('\npublic final class BridgeState<', '\nnonisolated public final class BridgeState<')
-    .replace(
-      '\nprivate final class BridgeStateCore<',
-      '\nnonisolated private final class BridgeStateCore<',
-    )
-    .replace(
-      '\ninternal final class BridgeStateSinkToken',
-      '\nnonisolated internal final class BridgeStateSinkToken',
-    )
-    .replace(
-      '\npublic final class BridgeStateSource',
-      '\nnonisolated public final class BridgeStateSource',
-    );
-}
-
-function swift6NonisolatedRuntimeHelpers(src: string): string {
-  return src
-    .replaceAll(
-      'public struct BridgeKitDecodeError',
-      'nonisolated public struct BridgeKitDecodeError',
-    )
-    .replaceAll('@inline(__always)\npublic func ', '@inline(__always)\nnonisolated public func ')
-    .replaceAll('\npublic func ', '\nnonisolated public func ');
-}
-
-function swiftBridgeKitStubs(): string {
-  const decodeErrorSource = readFileSync(decodeErrorSourcePath, 'utf8');
-  const bridgeStateSource = readFileSync(bridgeStateSourcePath, 'utf8').replace(
-    /^import Foundation\n/m,
-    '',
-  );
-  const bridgeDispatchSource = readFileSync(bridgeDispatchSourcePath, 'utf8').replace(
-    /^import Foundation\n/m,
-    '',
-  );
-  return `
-import Foundation
-
-#if swift(>=6.0)
-${swift6NonisolatedRuntimeHelpers(decodeErrorSource)}
-#else
-${decodeErrorSource}
-#endif
-
-#if swift(>=6.0)
-${swift6NonisolatedBridgeState(bridgeStateSource)}
-${swift6NonisolatedBridgeDispatch(bridgeDispatchSource)}
-#else
-${bridgeStateSource}
-${bridgeDispatchSource}
-#endif
-
-#if swift(>=6.0)
-nonisolated public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#else
-public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#else
-public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateSources() -> [String: BridgeStateSource]
-}
-#else
-public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateSources() -> [String: BridgeStateSource]
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    nonisolated public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    nonisolated open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    nonisolated open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#else
-open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#endif
-`;
-}
+  swiftBridgeKitStubs,
+  swiftcCompileSwift6MainActor,
+  swiftcExecutable,
+  swiftcTypecheck,
+  writeGeneratedWithRuntimeStubs,
+} from './swift-harness.js';
 
 function swiftStateRoundTripMain(): string {
   return `
@@ -908,30 +518,125 @@ struct LooseMain {
 `;
 }
 
+// ---- Contract fixtures shared by the default gate and the opt-in facade suite ----
+
+const KNOWN_GOOD_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';\nexport const KnownGood = defineContract('compile.known-good', { methods: { greet: t.query(t.object({ name: t.string() }), t.string()) } });\n`;
+
+const N0C_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const N0c = defineContract('compile.n0c', {
+  methods: {
+    ping: t.query(t.object({ nonce: t.string() }), t.object({ nonce: t.string() })),
+    dismiss: t.fire(t.object({ id: t.string() })),
+  },
+  state: {
+    ready: t.state(t.boolean(), false),
+  },
+});
+`;
+
+const STATE_EQUATABLE_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateEquatable = defineContract('compile.state-equatable', {
+  state: {
+    profile: t.state(
+      t.object({
+        id: t.string(),
+        tags: t.array(t.string()),
+        score: t.optional(t.number()),
+        when: t.date(),
+        mode: t.literals('on', 'off'),
+        level: t.enum({ low: 0, high: 1 }),
+        big: t.int64(),
+        status: t.union('kind', {
+          active: t.object({ since: t.date() }),
+          idle: t.object({}),
+        }),
+        pair: t.tuple([t.string(), t.number()]),
+        choice: t.oneOf([t.string(), t.number()] as const),
+        meta: t.record(t.array(t.number())),
+        blob: t.binary(),
+      }),
+      {
+        id: 'declared', tags: [], when: new Date(0), mode: 'on', level: 0, big: 0n,
+        status: { kind: 'idle' }, pair: ['', 0], choice: '', meta: {}, blob: new Uint8Array([]),
+      },
+    ),
+  },
+});
+`;
+
+const STATE_LOOSE_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateLoose = defineContract('compile.state-loose', {
+  state: {
+    loose: t.state(t.object({ id: t.string(), extra: t.json() }), { id: 'declared', extra: null }),
+  },
+});
+`;
+
+function readFixture(name: string): string {
+  return readFileSync(path.join(fixturesDir, name), 'utf8');
+}
+
+/**
+ * Every contract the committed-facade typecheck used to gate. The default gate
+ * (host-like typecheck against a stub BridgeKit module) compiles each of them;
+ * the facade suite below re-runs them against packages/core/ios-facade on demand.
+ */
+function facadeFixtures(): Array<{ name: string; contracts: Record<string, string> }> {
+  return [
+    { name: 'known-good', contracts: { 'known-good.contract.ts': KNOWN_GOOD_CONTRACT } },
+    {
+      name: 'schema-kinds',
+      contracts: { 'schema-kinds.contract.ts': readFixture('schema-kinds.fixture.ts') },
+    },
+    {
+      name: 'collision',
+      contracts: { 'collision.contract.ts': readFixture('collision.fixture.ts') },
+    },
+    { name: 'n0c', contracts: { 'n0c.contract.ts': N0C_CONTRACT } },
+    {
+      name: 'state-equatable',
+      contracts: {
+        'state-equatable.contract.ts': STATE_EQUATABLE_CONTRACT,
+        'state-loose.contract.ts': STATE_LOOSE_CONTRACT,
+      },
+    },
+    { name: 'keywords', contracts: { 'keywords.contract.ts': readFixture('keywords.fixture.ts') } },
+    {
+      name: 'nested-null',
+      contracts: { 'nested-null.contract.ts': readFixture('nested-null.fixture.ts') },
+    },
+  ];
+}
+
+const KNOWN_BAD_SOURCE = 'import BridgeKit\nfunc knownBad() { let value: String = 42 }\n';
+
+// The committed iOS facade is not consumed by anyone, so it is not a gate:
+// set BRIDGEKIT_FACADE_TYPECHECK=1 to typecheck against it on demand.
+const facadeOptIn = process.env.BRIDGEKIT_FACADE_TYPECHECK === '1';
+const describeFacade = process.platform === 'darwin' && facadeOptIn ? describe : describe.skip;
+
 describeOnMac('Swift real compiler harness', () => {
-  it('proves a deliberately malformed baseline fails swiftc for a compiler reason', () => {
+  it('proves a deliberately malformed baseline fails the host-like typecheck for a compiler reason', () => {
     const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
     const badFile = path.join(workspace, 'KnownBad.swift');
-    writeFileSync(
-      badFile,
-      'import BridgeKit\nfunc knownBad() { let value: String = 42 }\n',
-      'utf8',
-    );
+    writeFileSync(badFile, KNOWN_BAD_SOURCE, 'utf8');
 
     try {
-      const result = swiftcTypecheck(badFile);
-
-      expect(result.status).not.toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+      const modulesDir = buildHostLikeStubModule();
+      for (const swiftVersion of ['5', '6'] as const) {
+        const result = hostLikeTypecheck(modulesDir, badFile, swiftVersion);
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+      }
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
   });
 
-  it('typechecks a known-good fixture with the committed BridgeKit simulator framework', () => {
+  it('typechecks a known-good fixture like a host in Swift 5 and Swift 6 + MainActor', () => {
     const outDir = generateSwift(
       {
-        'known-good.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';\nexport const KnownGood = defineContract('compile.known-good', { methods: { greet: t.query(t.object({ name: t.string() }), t.string()) } });\n`,
+        'known-good.contract.ts': KNOWN_GOOD_CONTRACT,
       },
       'known-good',
     );
@@ -948,12 +653,8 @@ describeOnMac('Swift real compiler harness', () => {
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const result = swiftcTypecheck(swiftFile as string);
-    const output = `${result.stdout}\n${result.stderr}`;
-
-    expect(result.status).toBe(0);
-    expect(output.trim()).toBe('');
-    expectHostLikeTypecheck(swiftFile as string);
+    const outputs = expectHostLikeTypecheck(swiftFile as string);
+    expect(outputs['5']).toBe('');
   });
 
   it('executes CLI-02 Swift state provider encode and caller decode round-trip', () => {
@@ -1004,28 +705,15 @@ describeOnMac('Swift real compiler harness', () => {
     expect(source).toContain(`decode${suffixedParams}(payload ?? [:])`);
     expect(source).toContain(`encode${suffixedParams}(params)`);
 
-    const results = swiftFiles.map((swiftFile) => swiftcTypecheck(swiftFile));
-    for (const result of results) {
-      expect(result.status).toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`.trim()).toBe('');
+    for (const swiftFile of swiftFiles) {
+      expect(expectHostLikeTypecheck(swiftFile)['5']).toBe('');
     }
-    for (const swiftFile of swiftFiles) expectHostLikeTypecheck(swiftFile);
   });
 
   it('typechecks an N0c ping/dismiss/state contract in Swift 5 and Swift 6 + MainActor', () => {
     const outDir = generateSwift(
       {
-        'n0c.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
-export const N0c = defineContract('compile.n0c', {
-  methods: {
-    ping: t.query(t.object({ nonce: t.string() }), t.object({ nonce: t.string() })),
-    dismiss: t.fire(t.object({ id: t.string() })),
-  },
-  state: {
-    ready: t.state(t.boolean(), false),
-  },
-});
-`,
+        'n0c.contract.ts': N0C_CONTRACT,
       },
       'n0c',
     );
@@ -1107,42 +795,8 @@ export const StateRun = defineContract('compile.state-run', {
   it('conflates equal re-assignments of an Equatable generated struct in Swift 5 and Swift 6', () => {
     const outDir = generateSwift(
       {
-        'state-equatable.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
-export const StateEquatable = defineContract('compile.state-equatable', {
-  state: {
-    profile: t.state(
-      t.object({
-        id: t.string(),
-        tags: t.array(t.string()),
-        score: t.optional(t.number()),
-        when: t.date(),
-        mode: t.literals('on', 'off'),
-        level: t.enum({ low: 0, high: 1 }),
-        big: t.int64(),
-        status: t.union('kind', {
-          active: t.object({ since: t.date() }),
-          idle: t.object({}),
-        }),
-        pair: t.tuple([t.string(), t.number()]),
-        choice: t.oneOf([t.string(), t.number()] as const),
-        meta: t.record(t.array(t.number())),
-        blob: t.binary(),
-      }),
-      {
-        id: 'declared', tags: [], when: new Date(0), mode: 'on', level: 0, big: 0n,
-        status: { kind: 'idle' }, pair: ['', 0], choice: '', meta: {}, blob: new Uint8Array([]),
-      },
-    ),
-  },
-});
-`,
-        'state-loose.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
-export const StateLoose = defineContract('compile.state-loose', {
-  state: {
-    loose: t.state(t.object({ id: t.string(), extra: t.json() }), { id: 'declared', extra: null }),
-  },
-});
-`,
+        'state-equatable.contract.ts': STATE_EQUATABLE_CONTRACT,
+        'state-loose.contract.ts': STATE_LOOSE_CONTRACT,
       },
       'state-equatable',
     );
@@ -1155,7 +809,7 @@ export const StateLoose = defineContract('compile.state-loose', {
     const looseSource = readFileSync(looseFile as string, 'utf8');
     expect(source).toContain('struct Profile: Sendable, Equatable {');
     expect(source).toContain('enum ProfileStatus: Sendable, Equatable {');
-    expect(looseSource).toContain('struct Loose: Sendable {');
+    expect(looseSource).toContain('struct Loose: @unchecked Sendable {');
     expect(`${source}${looseSource}`).not.toMatch(/static func ==/);
 
     expectSwift5AndSwift6MainActor(swiftFile as string);
@@ -1192,9 +846,8 @@ export const StateLoose = defineContract('compile.state-loose', {
       expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
     }
 
-    // json types: Swift 5 only. A struct holding Any? cannot be Sendable under
-    // Swift 6 (pre-existing, independent of Equatable), so no Swift 6 gate here.
-    expect(swiftcTypecheck(looseFile as string).status).toBe(0);
+    // json types: a struct holding Any? is @unchecked Sendable (B-32).
+    expectSwift5AndSwift6MainActor(looseFile as string);
     const loosePath = path.join(workspace, 'StateLoose.swift');
     writeFileSync(
       loosePath,
@@ -1226,9 +879,6 @@ export const StateLoose = defineContract('compile.state-loose', {
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const result = swiftcTypecheck(swiftFile as string);
-
-    expect(result.status).toBe(0);
     expectHostLikeTypecheck(swiftFile as string);
   });
 
@@ -1278,4 +928,35 @@ export const StateLoose = defineContract('compile.state-loose', {
       expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
     }
   });
+});
+
+describeFacade('committed ios-facade typecheck (opt-in: BRIDGEKIT_FACADE_TYPECHECK=1)', () => {
+  it('facade: a deliberately malformed baseline fails swiftc for a compiler reason', () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
+    const badFile = path.join(workspace, 'KnownBad.swift');
+    writeFileSync(badFile, KNOWN_BAD_SOURCE, 'utf8');
+    try {
+      const result = swiftcTypecheck(badFile);
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  for (const fixture of facadeFixtures()) {
+    it(`facade: typechecks generated ${fixture.name} Swift against packages/core/ios-facade`, () => {
+      const outDir = generateSwift(fixture.contracts, `facade-${fixture.name}`);
+      const files = generatedSwiftFiles(outDir);
+      expect(files.length).toBeGreaterThan(0);
+      for (const file of files) {
+        const result = swiftcTypecheck(file);
+        if (result.status !== 0) {
+          throw new Error(
+            `facade typecheck of ${file} failed:\n${result.stdout}\n${result.stderr}`,
+          );
+        }
+      }
+    });
+  }
 });

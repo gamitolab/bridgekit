@@ -1,96 +1,161 @@
 ---
-title: Marker contract hooks
-description: The Zustand-style callable hook returned by marker contracts — selectors, getState, scoped, useProvide, and StateHandle.
+title: Contract hooks
+description: The callable hook returned by defineContract — the consumer object, state handles, selectors, getState(bridgekit), scoped and useProvide.
 sidebar:
   order: 2
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-When you author a contract with the **marker API**, `defineContract` returns a
-**`ContractHook`** — a callable, Zustand-style hook that is *also* a `BridgeContract`. It is
-the most ergonomic way to consume a contract.
+`defineContract` returns a **`ContractHook`**: a callable React hook that is also a
+`BridgeContract`, so you can pass it anywhere a contract is expected. Call it in a component to
+get a typed consumer object; call `Contract.getState()` outside React.
 
 ```ts
+// demo-host.contract.ts
+import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+
 export const useDemoHost = defineContract('bridgekit.demo-host', {
-  methods: { ping: Async<{ message: string }, { reply: string; epoch: number }>(), increment: Async<number>(), say: Void<{ text: string }>() },
-  streams: { ticker: Stream<number>(), echoes: Stream<string>() },
-  state:   { counter: State<number>(0) },
+  methods: {
+    ping: Async(t.object({ message: t.string() }), t.object({ reply: t.string(), epoch: t.number() })),
+    increment: Async(t.number()),
+    say: Void(t.object({ text: t.string() })),
+  },
+  streams: { ticker: Stream(t.number()), echoes: Stream(t.string()) },
+  state: { counter: State(t.number(), 0) },
 });
 ```
 
 ## Calling the hook
 
 ```tsx
-// Full snapshot — methods, stream accessors, and a `state` map:
-const { ping, increment, say, ticker, echoes, state } = useDemoHost();
+import { useDemoHost } from './demo-host.contract';
 
-// Selector form (subscribe to a slice):
-const counterHandle = useDemoHost((c) => c.state.counter);
+function Counter() {
+  // Full consumer: methods, stream accessors, `state` handles and `isProvided()`.
+  const { ping, say, ticker, state, isProvided } = useDemoHost();
+
+  // Selector form: returns a slice of the consumer.
+  const counterHandle = useDemoHost((c) => c.state.counter);
+
+  return null;
+}
 ```
 
-The derived consumer merges three things:
+The consumer object holds:
 
-- **method signatures** — `ping`, `increment`, `say` (typed from the markers),
-- **stream accessors** — `ticker()`, `echoes()` returning subscribable streams,
-- **a `state` map** — each entry is a `StateHandle<V>`.
+- **methods** — `ping`, `increment`, `say`, typed from the markers;
+- **stream accessors** — `ticker()`, `echoes()`, each returning a stream you can `subscribe`
+  to or iterate with `for await`;
+- **`state`** — one `StateHandle` per state key;
+- **`isProvided()`** — whether a provider (native or JS) exists for this contract in the
+  consumer's scope. It is about the whole contract, not one member.
 
-## `StateHandle<V>`
+The component re-renders when any of the contract's state changes. A method or stream cannot be
+named `state` or `isProvided`; `defineContract` throws if one is.
+
+## `StateHandle`
 
 ```ts
 interface StateHandle<V> {
-  get(): V;                              // imperative, synchronous, local
-  subscribe(cb: (v: V) => void): () => void;  // returns an unsubscribe
+  get(): V;                                                       // current value, synchronous
+  status(): 'initial' | 'provided' | 'stale' | 'unprovided';      // current status, synchronous
+  subscribe(cb: (v: V) => void): () => void;                      // returns an unsubscribe
 }
 ```
 
-```tsx
-const counter = state.counter;          // StateHandle<number>
-const now = counter.get();              // synchronous read
-const off = counter.subscribe(setCount);// subscribe, returns unsubscribe
+```ts
+import { useDemoHost } from './demo-host.contract';
+
+const counter = useDemoHost.getState().state.counter; // StateHandle<number>
+const now = counter.get();                            // number
+const status = counter.status();
+const off = counter.subscribe((v) => console.log(v)); // called on value or status change
+off();
 ```
 
-## The full hook surface
+`get()` and `status()` are synchronous. While something is subscribed to the state, they read
+the cached mirror. When nothing is subscribed and the contract is provided natively, they make
+one synchronous call to native and return the live native value, not the contract's initial
+value. When the contract is not provided, they make no native call and return the last known
+value with status `'unprovided'` (or `'stale'`).
 
-```ts
-interface ContractHook<T> {
-  (): DerivedConsumer<T>;                       // no-arg snapshot
-  <U>(selector: (c: DerivedConsumer<T>) => U): U; // selector
-  getState(): DerivedConsumer<T>;               // imperative, non-React
-  scoped(scope): ContractHook<T>;               // bind a scope
-  useProvide(impl: Partial<DerivedConsumer<T>>): void; // provide from JS
-  readonly id: string;
-  readonly hash: string;
-  readonly descriptor: MarkerContractDescriptor;
-}
+## The hook surface
+
+```text
+Contract()                    full consumer object            (React hook)
+Contract(selector)            selector(consumer)              (React hook)
+Contract.getState(bridgekit?) consumer object, outside React  (default instance if omitted)
+Contract.scoped(scope)        the same hook, bound to a scope
+Contract.useProvide(impl)     provide the contract from JS    (React hook)
+Contract.id / Contract.hash   contract id and descriptor hash
 ```
 
-### `getState()` — outside React
+The exported type is `ContractHook<T>` (`@gamitolab/bridgekit/contract`).
+
+### `getState(bridgekit?)` — outside React
+
+Returns the same consumer object, bound to the instance you pass, or to the default instance
+when you pass nothing. Every method, stream, state handle and `isProvided()` on it goes through
+that instance.
 
 ```ts
+import { createTestBridge } from '@gamitolab/bridgekit/test';
+import { useDemoHost } from './demo-host.contract';
+
 const { ping } = useDemoHost.getState();
 const { reply } = await ping({ message: 'hi' });
+
+// Bound to an isolated test instance:
+const { bridgekit } = createTestBridge();
+const host = useDemoHost.getState(bridgekit);
+host.isProvided(); // false until something provides it on `bridgekit`
 ```
 
 ### `scoped(scope)` — a scoped variant
 
 ```ts
-const featureHost = useDemoHost.scoped({ kind: 'feature', feature: 'demo' });
-const { counter } = featureHost().state;
+import { useDemoHost } from './demo-host.contract';
+
+const useFeatureHost = useDemoHost.scoped({ feature: 'demo' });
+const counter = useFeatureHost.getState().state.counter;
 ```
+
+`{ feature }` maps to a feature scope and `{ feature, instance }` to an instance scope. A full
+`BridgeScope` (`{ kind: 'feature', feature: 'demo' }`) is accepted too.
 
 ### `useProvide(impl)` — provide from JS
 
-The reverse-direction provider, expressed on the same hook:
+The JS-provider side on the same hook. It registers on mount and closes the binding on unmount:
 
 ```tsx
-useDemoReverse.useProvide({
-  greetFromJs: ({ name }) => Promise.resolve(`Hi ${name}`),
-  onNativeEvent: ({ type }) => { log(type); },
+import { useDemoReverse } from './demo-reverse.contract';
+
+function ReverseProvider() {
+  useDemoReverse.useProvide({
+    greetFromJs: ({ name }) => Promise.resolve(`Hi ${name}`),
+    onNativeEvent: ({ type }) => { console.log(type); },
+  });
+  return null;
+}
+```
+
+```ts
+// demo-reverse.contract.ts
+import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+
+export const useDemoReverse = defineContract('bridgekit.demo-reverse', {
+  methods: {
+    greetFromJs: Async(t.object({ name: t.string() }), t.string()),
+    onNativeEvent: Void(t.object({ type: t.string(), payload: t.optional(t.json()) })),
+  },
+  streams: { jsCounter: Stream(t.number()) },
+  state: { jsStatus: State(t.string(), 'js-idle') },
 });
 ```
 
 <Aside type="note">
-`getState()` and `get()` never cross the bridge — they read the local mirror. They're the
-synchronous, render-safe reads. Crossing only happens for `query` / `fire` / opening a stream.
+`useBridge(Contract)` returns the methods and streams only; `.state` and `.isProvided` are
+undefined on it at runtime even though its type includes them. Use the contract hook (or
+`Contract.getState()`) for state and `isProvided()`. See [React hooks](/usage/react-hooks/).
 </Aside>

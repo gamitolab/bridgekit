@@ -1,7 +1,7 @@
 // BridgeKitJs — main JS-side bridge instance.
 // Wires transport + dispatcher + registry + mirrors + typed proxy.
 
-import { decode, encode, sanitizeAny, validate } from '../contract/codec';
+import { decode, decodeErrorPath, encode, sanitizeAny, validate } from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
 import { isMarkerDescriptor } from '../contract/contract';
 import type {
@@ -10,7 +10,8 @@ import type {
   BridgeStreamSubscribeOptions,
   ResultEnvelope,
 } from '../contract/protocol';
-import { createBridgeError } from '../contract/protocol';
+import { createBridgeError, isBridgeError } from '../contract/protocol';
+import { registerAmbientScope } from '../contract/runtimeAccess';
 import type { AnySchema } from '../contract/schema';
 import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
@@ -29,39 +30,77 @@ import { LocalStateMirror, MirrorRegistry, NativeReadinessMirror } from './state
 import type { BridgeTransport } from './transport';
 
 /**
+ * Validate outbound params against their schema before they are encoded (B-25).
+ * Encode alone silently drops what does not fit (`[1, undefined, 3]` becomes `[1, 3]`),
+ * so a mismatch throws VALIDATION_FAILED with the field path instead.
+ * Runs on every outbound call: validate walks the value once and copies nothing.
+ */
+function _encodeValidatedParams(
+  schema: AnySchema,
+  params: unknown,
+  contractId: string,
+  member: string,
+): unknown {
+  const result = validate(schema, params);
+  if (!result.ok) {
+    throw createBridgeError(
+      'VALIDATION_FAILED',
+      `[bridgekit] VALIDATION_FAILED: ${contractId}.${member} params ${result.message} at path "${result.path}"`,
+      { contractId, member, details: { path: result.path } },
+    );
+  }
+  return encode(schema, params);
+}
+
+/**
  * Encode method params for transport.
- * t.* path: schema-driven encode. Marker path (no params schema): deep-sanitize.
+ * t.* path: validate, then schema-driven encode. Marker path (no params schema): deep-sanitize.
  */
 function _encodePayload(
   methodDesc: import('../contract/contract').MethodDescriptor,
   params: unknown,
+  contractId: string,
+  member: string,
 ): unknown {
   if (params === undefined) return undefined;
   if ('params' in methodDesc && methodDesc.params) {
-    return encode(methodDesc.params, params);
+    return _encodeValidatedParams(methodDesc.params, params, contractId, member);
   }
   // Marker path: no schema → universal sanitize (strips undefined/functions)
   return sanitizeAny(params);
 }
 
 /**
- * Decode an inbound native payload against its schema, then validate it.
- * Validation runs on the inbound seam: wire skew is a production concern. A mismatch
- * throws VALIDATION_FAILED with the field path instead of silently coercing.
+ * Decode an inbound native method result against its schema, then validate it.
+ * Validation runs on the inbound seam: wire skew is a production concern. A value
+ * that fails to decode, or decodes but fails validate(), throws VALIDATION_FAILED
+ * with the field path instead of a raw TypeError or a silently coerced value.
  */
 function _decodeAndValidateInbound(
   schema: AnySchema,
   value: unknown,
   contractId: string,
   member: string,
+  scope: BridgeScope,
 ): unknown {
-  const decoded = decode(schema, value);
+  let decoded: unknown;
+  try {
+    decoded = decode(schema, value);
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    const path = decodeErrorPath(error) ?? '';
+    throw createBridgeError(
+      'VALIDATION_FAILED',
+      `[bridgekit] VALIDATION_FAILED: ${contractId}.${member} result decode failed at path "${path}": ${cause}`,
+      { contractId, member, scope, details: { path, cause } },
+    );
+  }
   const result = validate(schema, decoded);
   if (!result.ok) {
     throw createBridgeError(
       'VALIDATION_FAILED',
       `[bridgekit] VALIDATION_FAILED: ${contractId}.${member} result ${result.message} at path "${result.path}"`,
-      { contractId, member, details: { path: result.path } },
+      { contractId, member, scope, details: { path: result.path } },
     );
   }
   return decoded;
@@ -100,7 +139,14 @@ function _encodeStateValue(
   }
 }
 
-function _encodeBridgeError(err: unknown, contractId: string, member: string, scope: BridgeScope) {
+function _encodeBridgeError(
+  err: unknown,
+  contractId: string,
+  member: string,
+  scope: BridgeScope,
+): BridgeError {
+  // Outbound validation already produced a typed error; keep its code.
+  if (isBridgeError(err, 'VALIDATION_FAILED')) return err;
   const message = err instanceof Error ? err.message : String(err);
   return createBridgeError(
     'INCOMPATIBLE_CONTRACT',
@@ -116,10 +162,12 @@ function _encodeBridgeError(err: unknown, contractId: string, member: string, sc
 function _encodeStreamPayload(
   streamDesc: import('../contract/contract').StreamDescriptor,
   params: unknown,
+  contractId: string,
+  member: string,
 ): unknown {
   if (params === undefined) return undefined;
   if ('params' in streamDesc && streamDesc.params) {
-    return encode(streamDesc.params, params);
+    return _encodeValidatedParams(streamDesc.params, params, contractId, member);
   }
   return sanitizeAny(params);
 }
@@ -216,8 +264,21 @@ export function getAmbientScope(): BridgeScope {
   return _ambientScope;
 }
 
+// The contract layer reads the ambient scope through runtimeAccess (it never imports
+// the runtime), so getState() honours setAmbientScope in both module formats.
+registerAmbientScope(getAmbientScope);
+
 // ---- BridgeCallOpts -------------------------------------------------------
 
+/**
+ * Per-call options for an Async member.
+ *
+ * `signal` is JS-side only: aborting rejects the returned promise with CANCELLED and
+ * releases the JS bookkeeping (abort listener, timeout timer), but nothing is sent to
+ * the provider, which keeps running. Its late result, success or failure, is
+ * discarded without an unhandled rejection. An already-aborted signal rejects at
+ * once and the call never reaches the provider.
+ */
 export interface BridgeCallOpts {
   timeoutMs?: number | null;
   signal?: AbortSignal;
@@ -291,7 +352,11 @@ export class BridgeKitJs {
   constructor(private readonly _transport: BridgeTransport) {
     this.registry = new Registry();
     this.nativeReadiness = new NativeReadinessMirror();
-    this._mirrors = new MirrorRegistry();
+    this._mirrors = new MirrorRegistry(
+      (contractId, scope) =>
+        this.registry.isProvided(contractId, scope) ||
+        this.nativeReadiness.isProvided(contractId, scope),
+    );
     this._dispatcher = new Dispatcher(this.registry, this._contracts, {
       nativeReadiness: this.nativeReadiness,
       getEpoch: () => this._epoch,
@@ -301,6 +366,7 @@ export class BridgeKitJs {
     });
     this.nativeReadiness.subscribe((record) => {
       this._bumpReadinessVersion(record.contractId, record.scopeKey);
+      if (!record.provided) this._mirrors.settleGone(record.contractId);
     });
   }
 
@@ -478,11 +544,12 @@ export class BridgeKitJs {
         }
         record.binding = null;
         this._providerRecords.delete(recordKey);
-        for (const key of Object.keys(contract.descriptor.state)) {
-          transport.pushProviderState(contract.descriptor.id, scope, key, undefined);
-        }
-        // Always send unprovide so native marks the contract gone even if stateless.
+        // "Provider gone" is the unprovide announcement alone: native moves the
+        // contract's state to Replacing (observers get gone, last known kept) and then
+        // Unprovided. No per-key write: `undefined` cannot cross a Nitro AnyMap.
         transport.announceUnprovided(contract.descriptor.id, scope);
+        // Transport mirrors that cached `provided` while unobserved settle here, with no grace.
+        this._mirrors.markUnprovided(contract as BridgeContract<unknown>, scope);
       };
 
       // Push preserved provider-owned state so reconnect replay keeps registry,
@@ -533,16 +600,15 @@ export class BridgeKitJs {
                 return;
               }
               // --- FALL-THROUGH: transport path ---
+              const dropFire = (code: BridgeError['code'], message: string) => {
+                diagnostics.reportFireDropped({ contractId: desc.id, member: prop, code, message });
+              };
               let payload: unknown;
               try {
-                payload = _encodePayload(methodDesc, params);
+                payload = _encodePayload(methodDesc, params, desc.id, prop);
               } catch (err) {
-                diagnostics.incrementFiresDropped();
-                if (isBridgeKitDev()) {
-                  console.warn(
-                    `[bridgekit] fire ${desc.id}.${prop} dropped: ${_encodeBridgeError(err, desc.id, prop, scope).message}`,
-                  );
-                }
+                const error = _encodeBridgeError(err, desc.id, prop, scope);
+                dropFire(error.code, error.message);
                 return;
               }
               const env = {
@@ -555,19 +621,21 @@ export class BridgeKitJs {
                 epoch: this._epoch,
                 contractHash: contract.hash,
               };
-              this._transport
-                .invoke(env)
-                .then((res) => {
-                  if (!res.ok) {
-                    diagnostics.incrementFiresDropped();
-                    if (isBridgeKitDev()) {
-                      console.warn(`[bridgekit] fire ${desc.id}.${prop} failed: ${res.code}`);
-                    }
-                  }
-                })
-                .catch(() => {
-                  diagnostics.incrementFiresDropped();
-                });
+              let invocation: Promise<ResultEnvelope>;
+              try {
+                invocation = this._transport.invoke(env);
+              } catch (err) {
+                dropFire('PROVIDER_ERROR', `transport invoke threw: ${String(err)}`);
+                return;
+              }
+              invocation.then(
+                (res) => {
+                  if (!res.ok) dropFire(res.code, res.message);
+                },
+                (err: unknown) => {
+                  dropFire('PROVIDER_ERROR', `transport invoke rejected: ${String(err)}`);
+                },
+              );
             };
           }
 
@@ -579,7 +647,7 @@ export class BridgeKitJs {
               }
               let payload: unknown;
               try {
-                payload = _encodePayload(methodDesc, params);
+                payload = _encodePayload(methodDesc, params, desc.id, prop);
               } catch (err) {
                 throw _encodeBridgeError(err, desc.id, prop, scope);
               }
@@ -616,7 +684,7 @@ export class BridgeKitJs {
                     `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
                   );
                 }
-                return _decodeAndValidateInbound(schema, result.value, desc.id, prop);
+                return _decodeAndValidateInbound(schema, result.value, desc.id, prop, scope);
               }
               if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                 if (result.value === undefined) {
@@ -672,7 +740,7 @@ export class BridgeKitJs {
 
             let payload: unknown;
             try {
-              payload = _encodePayload(methodDesc, params);
+              payload = _encodePayload(methodDesc, params, desc.id, prop);
             } catch (err) {
               return Promise.reject(_encodeBridgeError(err, desc.id, prop, scope));
             }
@@ -694,6 +762,16 @@ export class BridgeKitJs {
                 : 'timeoutMs' in methodDesc
                   ? methodDesc.timeoutMs
                   : undefined;
+
+            // An already-aborted signal never reaches native (AbortSignal is JS-side only).
+            if (callOpts?.signal?.aborted) {
+              return Promise.reject(
+                createBridgeError(
+                  'CANCELLED',
+                  '[bridgekit] CANCELLED: AbortSignal already aborted',
+                ),
+              );
+            }
 
             let invocation = this._transport.invoke(env);
 
@@ -721,15 +799,6 @@ export class BridgeKitJs {
 
             if (callOpts?.signal) {
               const signal = callOpts.signal;
-              if (signal.aborted) {
-                if (timerId !== undefined) clearTimeout(timerId);
-                return Promise.reject(
-                  createBridgeError(
-                    'CANCELLED',
-                    '[bridgekit] CANCELLED: AbortSignal already aborted',
-                  ),
-                );
-              }
               abortSignal = signal;
               invocation = Promise.race([
                 invocation,
@@ -773,7 +842,7 @@ export class BridgeKitJs {
                       `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
                     );
                   }
-                  return _decodeAndValidateInbound(schema, res.value, desc.id, prop);
+                  return _decodeAndValidateInbound(schema, res.value, desc.id, prop, scope);
                 }
                 if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                   if (res.value === undefined) {
@@ -809,7 +878,7 @@ export class BridgeKitJs {
                 contractId: desc.id,
                 member: prop,
                 scope,
-                payload: _encodeStreamPayload(streamDesc, params),
+                payload: _encodeStreamPayload(streamDesc, params, desc.id, prop),
                 correlationId: nextCorrelationId(),
                 epoch: this._epoch,
                 contractHash: contract.hash,
@@ -855,11 +924,35 @@ export class BridgeKitJs {
               if (preOpenError !== null || env === null) return;
               if (streamId !== null || terminal !== null) return;
               const generation = ++streamGeneration;
+              // Set when a value fails to decode before openStream returned (synchronous
+              // replay): streamId is not known yet, so the native stream is closed below.
+              let closeAfterOpen = false;
               const openedId = capturedTransport.openStream(
                 env,
                 (value) => {
                   if (generation !== streamGeneration || terminal !== null) return;
-                  const decoded = streamDesc.value ? decode(streamDesc.value, value) : value;
+                  let decoded = value;
+                  if (streamDesc.value) {
+                    try {
+                      decoded = decode(streamDesc.value, value);
+                    } catch (error) {
+                      // Never throw out of the transport callback: end this session with a
+                      // typed error and release the native stream.
+                      const cause = error instanceof Error ? error.message : String(error);
+                      if (streamId === null) closeAfterOpen = true;
+                      else closeIfNeeded();
+                      settleTerminal({
+                        ok: false,
+                        code: 'VALIDATION_FAILED',
+                        message: `[bridgekit] VALIDATION_FAILED: ${desc.id}.${prop} stream value decode failed: ${cause}`,
+                        contractId: desc.id,
+                        member: prop,
+                        scope,
+                        details: { cause },
+                      });
+                      return;
+                    }
+                  }
                   for (const subscriber of subscribers) subscriber.onValue(decoded);
                 },
                 (end) => {
@@ -867,6 +960,10 @@ export class BridgeKitJs {
                   settleTerminal(end);
                 },
               );
+              if (closeAfterOpen) {
+                capturedTransport.closeStream(openedId);
+                return;
+              }
               if (generation === streamGeneration && terminal === null) streamId = openedId;
             };
 

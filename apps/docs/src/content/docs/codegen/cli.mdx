@@ -24,7 +24,8 @@ bridgekit generate --contracts 'src/**/*.contract.ts' --out-dir bridgekit/genera
 | `--out-dir <path>` | `bridgekit/generated` | Output directory for generated files and `bridgekit.lock`. Created recursively if absent. |
 | `--platform <kotlin\|swift>` | `kotlin` | Target language. Drives the emitter. Any other value is a hard `CliError` at parse. |
 | `--package <pkg>` | derived from id | Kotlin package override (default `com.bridgekit.contracts.<id>`). Ignored by the Swift emitter. |
-| `--check` | — | Diff against existing output; **exit 1 on drift** (CI mode). Writes nothing. |
+| `--module <Name>` | `BridgeKit` | Swift only: the runtime module the generated files `import`. |
+| `--check` | — | Regenerate in memory and compare with `--out-dir`, including `bridgekit.lock`; **exit 1 on drift** (CI mode). Writes nothing. |
 | `--into <path>` | — | After writing to `--out-dir`, `cpSync` every generated file (including the lock) to this path. Must pre-exist. |
 
 ## What it emits
@@ -59,7 +60,8 @@ of generated Swift](/codegen/generated-swift/).
 </TabItem>
 </Tabs>
 
-Both platforms share a single `bridgekit.lock` file. The lock carries a `platform` field
+Each run writes one `bridgekit.lock` into `--out-dir`, so Kotlin and Swift outputs in
+separate directories each have their own. The lock carries a `platform` field
 (`"kotlin"` or `"swift"`) that records which emitter produced it.
 
 ## Examples
@@ -86,34 +88,22 @@ bridgekit generate --platform swift \
 `--into` makes the cross-repo copy **tool-owned** rather than a manual `cp`. The directory
 must pre-exist. See [Drift & cross-repo delivery](/codegen/drift/) for the full workflow.
 
-## Two loading strategies
+## How contracts are loaded
 
-The CLI detects the authoring style and loads each accordingly — both produce the same
-serializable descriptor (`$type` tag, duck-typed, never `instanceof`).
-
-#### Schema (`t.*`) contracts — imported
-
-The CLI spawns a child ESM subprocess (`--experimental-strip-types`), imports the `.ts` file
-via a worker, duck-types the exports for `{ descriptor, hash }`, and serializes to JSON.
-
-#### Marker contracts — statically parsed
-
-Marker type parameters are **erased at runtime**, so they cannot be read by importing. Marker
-contracts are detected by a regex for `Sync<`, `Async<`, `Void<`, `Stream<`, `State<` in
-value position and parsed with **`ts-morph`**: it loads the type checker, injects a stub for
-`@gamitolab/bridgekit/contract`, then walks the `defineContract` AST to extract params/result
-types from the generic arguments. No subprocess required.
-
-<Aside type="note">
-Both paths produce **hash parity** — a marker contract and its `t.*` equivalent hash to the
-same value, because the normalized descriptor is identical.
-</Aside>
+Both authoring styles load the same way. The CLI runs each contract file in a
+child Node process (`--experimental-strip-types`), imports it, duck-types the
+exports for `{ descriptor, hash }` and sends the serialized descriptor back over
+a private channel. Marker contracts work because markers take schema values, so
+the runtime descriptor carries the full types; a marker contract and its `t.*`
+equivalent produce the same descriptor and the same hash.
 
 ## The purity gate
 
-Before loading, the CLI walks the import graph. Any import other than
-`@gamitolab/bridgekit/contract` or a relative contract path is a **hard error with `file:line`**.
-This guarantees contracts are safe to import under Node, Jest, and web builds.
+Before running a contract file, the CLI scans its import specifiers. Anything
+other than `@gamitolab/bridgekit/contract` — a relative import, another package,
+a dynamic `import()` or a `require()` — is a **hard error with `file:line`**.
+This keeps contracts safe to import under Node, Jest, and web builds. Shared
+schemas therefore live in the same file as the contracts that use them.
 
 ## CI usage
 
@@ -141,8 +131,11 @@ bridgekit generate \
 </TabItem>
 </Tabs>
 
-`--check` compares against the last generated files and exits non-zero on any drift. The
-drift message labels the platform explicitly:
+`--check` exits non-zero when a generated file is missing, differs from what the current
+contracts produce, or is left over; when `bridgekit.lock` is missing, malformed or
+disagrees on a contract hash; or when no contract is found. It compares output, not
+compatibility: it does not flag a removed or renamed member as breaking. The drift
+message labels the platform explicitly:
 
 ```text
 Drift detected in generated Kotlin bindings:
@@ -153,7 +146,7 @@ Run `bridgekit generate` to regenerate and commit the result.
 ```text
 Drift detected in generated Swift bindings:
   ExampleHostContract.swift: content differs
-Run `bridgekit generate --platform swift` to regenerate and commit the result.
+Run `bridgekit generate` to regenerate and commit the result.
 ```
 
 Wire it into CI so contract changes and regenerated output always land together.

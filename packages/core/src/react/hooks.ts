@@ -12,7 +12,10 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { BridgeContract } from '../contract/contract';
+import { buildConsumer, createNullProtoRecord, isSafeMemberKey } from '../contract/contractHook';
+import type { DerivedConsumer, MarkerContractInput } from '../contract/markers';
 import type { BridgeScope } from '../contract/protocol';
+import { registerReactBindings } from '../contract/runtimeAccess';
 import type { BridgeCallOpts, BridgeKitJs } from '../runtime/bridgekit';
 import { getDefaultBridgeKit } from '../runtime/defaultInstance';
 import { diagnostics } from '../runtime/diagnostics';
@@ -278,5 +281,101 @@ export function useBridgeReady<TShape>(
 
   return bk.isProvided(contract as BridgeContract<unknown>, { scope });
 }
+
+// ---- Contract() hook body ----------------------------------------------------
+
+/**
+ * @internal Body of the `Contract()` / `Contract(selector)` React hook. The contract
+ * layer cannot import React, so this module registers it (below) and the contract hook
+ * calls it through runtimeAccess. Snapshot of methods, streams and state handles that
+ * re-renders when a state mirror emits or readiness changes.
+ */
+function useContractConsumer<T extends MarkerContractInput>(
+  contract: BridgeContract<unknown>,
+  scopeOverride: BridgeScope | undefined,
+  selector: ((c: DerivedConsumer<T>) => unknown) | undefined,
+): unknown {
+  const bk = useBridgeKit();
+
+  const contextScope = useContext(ScopeContext);
+  const scope = scopeOverride ?? contextScope;
+  const readinessSignal = useReadinessSignal(bk, contract, scope);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional — scope fields and the readiness signal are the deps
+  const mirrors = useMemo(() => {
+    const desc = contract.descriptor;
+    const result = createNullProtoRecord<ReturnType<BridgeKitJs['state']>>();
+    for (const key of Object.keys(desc.state)) {
+      if (!isSafeMemberKey(key)) continue;
+      result[key] = bk.state(contract, key, scope);
+    }
+    return result;
+  }, [bk, contract, scope.kind, scope.feature, scope.instance, readinessSignal]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional — scope fields are the stable deps
+  const proxy = useMemo(
+    () => bk.bridge(contract, { scope }) as Record<string, unknown>,
+    [bk, contract, scope.kind, scope.feature, scope.instance],
+  );
+
+  // useSyncExternalStore requires getSnapshot to return a referentially stable value
+  // until the store changes (new object every call would loop). Cache is invalidated
+  // when a mirror emits or when proxy/mirrors identity changes.
+  const cacheRef = useRef<{ deps: unknown; dirty: boolean; snap: DerivedConsumer<T> | null }>({
+    deps: null,
+    dirty: true,
+    snap: null,
+  });
+
+  // Fan-out over all state mirrors; mark dirty before notifying so getSnapshot rebuilds.
+  const subscribe = useCallback(
+    (onStoreChange: () => void): (() => void) => {
+      const unsubs = Object.values(mirrors).map((mirror) =>
+        mirror.subscribe(() => {
+          cacheRef.current.dirty = true;
+          onStoreChange();
+        }),
+      );
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [mirrors],
+  );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional — same deps as before the move
+  const getSnapshot = useCallback((): DerivedConsumer<T> => {
+    const cache = cacheRef.current;
+    const depsKey = { proxy, mirrors };
+    const depsChanged =
+      cache.deps === null ||
+      (cache.deps as { proxy: unknown; mirrors: unknown }).proxy !== proxy ||
+      (cache.deps as { proxy: unknown; mirrors: unknown }).mirrors !== mirrors;
+    if (cache.snap !== null && !cache.dirty && !depsChanged) {
+      return cache.snap;
+    }
+
+    const built = buildConsumer<T>(bk, contract, scope, proxy);
+    cache.snap = built;
+    cache.deps = depsKey;
+    cache.dirty = false;
+    return built;
+  }, [bk, scope, proxy, mirrors]);
+
+  const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  if (selector === undefined) return snap;
+  return selector(snap);
+}
+
+// Loading the React layer (root entry, native entry or '@gamitolab/bridgekit/react')
+// makes the contract hook form and Contract.useProvide() work.
+registerReactBindings({
+  useContract: useContractConsumer as (
+    contract: BridgeContract<unknown>,
+    scopeOverride: BridgeScope | undefined,
+    selector: ((consumer: unknown) => unknown) | undefined,
+  ) => unknown,
+  useProvide: (contract, impl, opts) => useProvideBridge(contract, impl, opts),
+});
 
 export type { BridgeCallOpts };

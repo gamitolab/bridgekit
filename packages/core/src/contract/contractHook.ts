@@ -3,8 +3,8 @@
 // Statics: getState(bridgekit?), scoped(), useProvide(), id, hash, descriptor, $descriptor, $contract.
 
 import type { BridgeKitJs } from '../runtime/bridgekit';
-import { getDefaultBridgeKit } from '../runtime/defaultInstance';
 import type { BridgeContract } from './contract';
+import { memberHashes } from './hash';
 import type {
   ConsumerMembers,
   ContractHook,
@@ -14,12 +14,13 @@ import type {
   StateHandle,
 } from './markers';
 import type { BridgeScope } from './protocol';
+import { resolveAmbientScope, resolveDefaultInstance, resolveReactBindings } from './runtimeAccess';
 
-function isSafeMemberKey(key: string): boolean {
+export function isSafeMemberKey(key: string): boolean {
   return key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
 }
 
-function createNullProtoRecord<T>(): Record<string, T> {
+export function createNullProtoRecord<T>(): Record<string, T> {
   return Object.create(null) as Record<string, T>;
 }
 
@@ -64,7 +65,38 @@ function buildStateHandle(
   };
 }
 
-function buildConsumer<T extends MarkerContractInput>(
+// Local member hashes per contract, computed once (memberHashes walks the descriptor).
+const localMemberHashes = new WeakMap<BridgeContract<unknown>, Record<string, string>>();
+
+function memberKey(contract: BridgeContract<unknown>, member: string): string | undefined {
+  const desc = contract.descriptor;
+  if (Object.hasOwn(desc.methods, member)) return `methods.${member}`;
+  if (Object.hasOwn(desc.streams, member)) return `streams.${member}`;
+  if (Object.hasOwn(desc.state, member)) return `state.${member}`;
+  return undefined;
+}
+
+// Capability check (G-05) against the host member hashes the native readiness mirror
+// holds for the provider isProvided() resolves in this scope. Read at call time.
+function supportsMember(
+  bk: BridgeKitJs,
+  contract: BridgeContract<unknown>,
+  scope: BridgeScope,
+  member: string,
+): boolean | undefined {
+  const host = bk.nativeReadiness.memberHashesFor(contract.descriptor.id, scope);
+  if (host === undefined) return undefined;
+  const key = memberKey(contract, member);
+  if (key === undefined || !Object.hasOwn(host, key)) return false;
+  let local = localMemberHashes.get(contract);
+  if (local === undefined) {
+    local = memberHashes(contract.descriptor);
+    localMemberHashes.set(contract, local);
+  }
+  return host[key] === local[key];
+}
+
+export function buildConsumer<T extends MarkerContractInput>(
   bk: BridgeKitJs,
   contract: BridgeContract<unknown>,
   scope: BridgeScope,
@@ -87,9 +119,12 @@ function buildConsumer<T extends MarkerContractInput>(
     if (!isSafeMemberKey(key)) continue;
     snap[key] = proxy[key];
   }
-  // Reserved names: defineContract rejects methods/streams called `state` or `isProvided`.
+  // Reserved names: defineContract rejects methods/streams called `state`, `isProvided`
+  // or `supports`.
   snap.state = stateHandles;
   snap.isProvided = (): boolean => bk.isProvided(contract, { scope });
+  snap.supports = (member: string): boolean | undefined =>
+    supportsMember(bk, contract, scope, member);
 
   return snap as unknown as DerivedConsumer<T>;
 }
@@ -99,98 +134,27 @@ export function buildContractHook<T extends MarkerContractInput>(
   scopeOverride?: BridgeScope,
 ): ContractHook<T> {
   // Falls back to getAmbientScope() for non-React callers (getState, useProvide).
-  const _getScopeImperative = (): BridgeScope => {
-    if (scopeOverride) return scopeOverride;
-    // Import lazily to avoid circular at module load time
-    const { getAmbientScope } =
-      require('../runtime/bridgekit') as typeof import('../runtime/bridgekit');
-    return getAmbientScope();
-  };
+  const _getScopeImperative = (): BridgeScope => scopeOverride ?? resolveAmbientScope();
 
-  // hook() IS a React hook: calls useContext/useMemo/useCallback/useSyncExternalStore
-  // unconditionally. Imperative callers must use hook.getState() instead.
-  // Lazy require for React keeps the contract layer import-pure.
-  const hook = ((selector?: (c: DerivedConsumer<T>) => unknown): unknown => {
-    const React = require('react') as typeof import('react');
-    const { useCallback, useContext, useMemo, useRef, useSyncExternalStore } = React;
-    const { ScopeContext } =
-      require('../react/ScopeContext') as typeof import('../react/ScopeContext');
-    const { useBridgeKit, useReadinessSignal } =
-      require('../react/hooks') as typeof import('../react/hooks');
-
-    const bk = useBridgeKit();
-
-    const contextScope = useContext(ScopeContext);
-    const scope = scopeOverride ?? contextScope;
-    const readinessSignal = useReadinessSignal(bk, contract, scope);
-
-    const mirrors = useMemo(() => {
-      const desc = contract.descriptor;
-      const result = createNullProtoRecord<ReturnType<BridgeKitJs['state']>>();
-      for (const key of Object.keys(desc.state)) {
-        if (!isSafeMemberKey(key)) continue;
-        result[key] = bk.state(contract, key, scope);
-      }
-      return result;
-    }, [bk, contract, scope.kind, scope.feature, scope.instance, readinessSignal]);
-
-    const proxy = useMemo(
-      () => bk.bridge(contract, { scope }) as Record<string, unknown>,
-      [bk, contract, scope.kind, scope.feature, scope.instance],
-    );
-
-    // useSyncExternalStore requires getSnapshot to return a referentially stable value
-    // until the store changes (new object every call would loop). Cache is invalidated
-    // when a mirror emits or when proxy/mirrors identity changes.
-    const cacheRef = useRef<{ deps: unknown; dirty: boolean; snap: DerivedConsumer<T> | null }>({
-      deps: null,
-      dirty: true,
-      snap: null,
-    });
-
-    // Fan-out over all state mirrors; mark dirty before notifying so getSnapshot rebuilds.
-    const subscribe = useCallback(
-      (onStoreChange: () => void): (() => void) => {
-        const unsubs = Object.values(mirrors).map((mirror) =>
-          mirror.subscribe(() => {
-            cacheRef.current.dirty = true;
-            onStoreChange();
-          }),
-        );
-        return () => {
-          for (const unsub of unsubs) unsub();
-        };
-      },
-      [mirrors],
-    );
-
-    const getSnapshot = useCallback((): DerivedConsumer<T> => {
-      const cache = cacheRef.current;
-      const depsKey = { proxy, mirrors };
-      const depsChanged =
-        cache.deps === null ||
-        (cache.deps as { proxy: unknown; mirrors: unknown }).proxy !== proxy ||
-        (cache.deps as { proxy: unknown; mirrors: unknown }).mirrors !== mirrors;
-      if (cache.snap !== null && !cache.dirty && !depsChanged) {
-        return cache.snap;
-      }
-
-      const built = buildConsumer<T>(bk, contract, scope, proxy);
-      cache.snap = built;
-      cache.deps = depsKey;
-      cache.dirty = false;
-      return built;
-    }, [bk, scope, proxy, mirrors]);
-
-    const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    if (selector === undefined) return snap;
-    return selector(snap);
-  }) as ContractHook<T>;
+  // hook() IS a React hook (useContext/useMemo/useSyncExternalStore run unconditionally);
+  // imperative callers use hook.getState(). The body lives in the React layer, which
+  // registers it on load, so the contract layer never imports React.
+  const hook = ((selector?: (c: DerivedConsumer<T>) => unknown): unknown =>
+    resolveReactBindings(
+      contract.descriptor.id,
+      'Calling the contract as a React hook',
+    ).useContract(
+      contract,
+      scopeOverride,
+      selector as ((consumer: unknown) => unknown) | undefined,
+    )) as ContractHook<T>;
 
   // ---- getState (imperative, non-React) ------------------------------------
   Object.defineProperty(hook, 'getState', {
     value: (bridgekit?: BridgeKitJs): DerivedConsumer<T> => {
-      const bk = bridgekit ?? getDefaultBridgeKit();
+      // The contract entry never loads the runtime (B-29): the default instance comes
+      // from the accessor the runtime entry registered on load.
+      const bk = bridgekit ?? resolveDefaultInstance(contract.descriptor.id);
       const scope = _getScopeImperative();
       const proxy = bk.bridge(contract, { scope }) as Record<string, unknown>;
       return buildConsumer<T>(bk, contract, scope, proxy);
@@ -222,12 +186,14 @@ export function buildContractHook<T extends MarkerContractInput>(
   // ---- useProvide ----------------------------------------------------------
   Object.defineProperty(hook, 'useProvide', {
     value: (impl: Partial<ConsumerMembers<T>>): void => {
-      // Dynamic import keeps contract layer pure in non-React environments.
-      // Pass scopeOverride only when .scoped() set it; otherwise let useProvideBridge
-      // honour the ScopeContext scope.
-      const { useProvideBridge } = require('../react/hooks') as typeof import('../react/hooks');
+      // Pass scopeOverride only when .scoped() set it; otherwise useProvideBridge honours
+      // the ScopeContext scope.
       const opts = scopeOverride ? { scope: scopeOverride } : undefined;
-      useProvideBridge(contract as BridgeContract<unknown>, impl as Partial<unknown>, opts);
+      resolveReactBindings(contract.descriptor.id, 'Contract.useProvide()').useProvide(
+        contract,
+        impl as Partial<unknown>,
+        opts,
+      );
     },
     enumerable: false,
     writable: false,

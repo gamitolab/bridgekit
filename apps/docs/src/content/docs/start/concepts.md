@@ -10,19 +10,18 @@ read cleanly.
 
 ## Contract
 
-A typed surface with a **stable string id** and no implementation. Ids follow a reverse-DNS
-shape, `<owner>.<surface>` (e.g. `example.host`, `example.feature`, `bridgekit.demo-host`),
-enforced by a regex at definition time. A contract declares three kinds of members:
+A typed surface with a **stable string id** and no implementation. Ids are dot-separated
+lowercase segments, `<owner>.<surface>` (e.g. `example.host`, `bridgekit.demo-host`);
+`defineContract` rejects any id that does not match `^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$`. A contract declares three kinds of members:
 **methods**, **streams**, and **state**.
 
 A contract is a runtime-introspectable value, not just a type. That single fact buys a lot:
-typed mocks for free, codegen by reading the descriptor (no fragile AST parsing for the
-schema style), and schema-driven boundary encoding.
+typed mocks, codegen that loads the contract module and reads its descriptor (no AST
+parsing), and schema-driven encoding at the boundary.
 
 ## Provider
 
-The **implementation** of a contract. It can live in Kotlin (a host or feature native
-module) or in JS (a React Native feature). The rule is strict: **exactly one live binding
+The **implementation** of a contract. It can live in Kotlin, in Swift, or in JS. The rule is strict: **exactly one live binding
 per `(contract, scope)`**.
 
 ## Consumer
@@ -37,7 +36,7 @@ Where a binding lives and how it's resolved:
 
 - `global` — one provider for the whole app.
 - `feature(name)` — scoped to a feature.
-- `instance(feature, tag)` — scoped to a specific surface instance (the React root view tag).
+- `instance(feature, tag)` — scoped to one instance of a feature surface.
 
 Resolution walks **instance → feature → global**, so a feature-specific override falls back
 to a global default automatically.
@@ -45,33 +44,38 @@ to a global default automatically.
 ## Binding
 
 A provider registered in a scope. It has a **handle**; closing is handle-scoped. Closing a
-binding cancels its in-flight calls (`CANCELLED`), ends its streams, and transitions its
-state to `Unprovided` on the consuming side.
+native binding ends every stream open on it with one `CONTRACT_NOT_PROVIDED` terminal, and
+consumers see its state as unprovided.
 
 ## State
 
 A **provider-owned** value that is observable and synchronously readable by the other side.
-It is single-writer, **enforced by the router** (`NOT_PROVIDER` if the wrong side writes).
-Its initial value is required in the contract, which seeds both the Kotlin store and the JS
-mirror so reads are total before any provider exists. Availability is part of the value:
+It is single-writer: the native state store rejects a JS write with `NOT_PROVIDER` when native
+owns the binding. Its initial value is required in the contract, which seeds both the native
+store and the JS mirror, so reads return a value before any provider exists. Native consumers
+see availability as part of the value:
 
 ```text
-BridgeValue<T> = Available(value) | Initial(value) | Unprovided(lastKnown)
+BridgeValue<T> = Available(value) | Initial(value) | Replacing(lastKnown) | Unprovided(lastKnown)
 ```
+
+JS consumers read the value with `get()` and the availability with `status()`
+(`'initial' | 'provided' | 'stale' | 'unprovided'`).
 
 ## Stream
 
-A typed, cancellable, **lossless-by-default** flow of values. It replaces both events and
-polling. Backpressure defaults to a bounded buffer (drop-oldest with a logged diagnostic);
-`latestOnly: true` switches to conflation for state-like feeds. BridgeKit collects each
-provider Flow **once** per `(binding, stream, params)` and multiplexes to all subscribers.
+A typed, cancellable flow of values. It replaces both events and polling. Values are
+buffered, not conflated (Android and a JS `for await` consumer keep 64 and drop the oldest;
+iOS does not bound its buffer). `latestOnly` / `sticky` replay the last value to a subscriber
+that joins while the stream is open. Native shares one upstream collection per contract,
+member, scope and parameters across subscribers.
 
 ## Epoch
 
-One **JS-runtime connection generation**. The JS runtime dies and is recreated as part of
-normal production lifecycle, so connecting the dispatcher is an *epoch swap*, not a one-time
-event. Every cross-bridge resource — streams, observers, in-flight calls, held callbacks —
-belongs to an epoch and is cleanly cancelled, failed or replayed when the epoch changes.
+One **JS-runtime connection generation**. The JS runtime can be recreated during the app's
+life, so connecting the dispatcher is an *epoch swap*, not a one-time event. Prior-epoch
+streams and calls are ended or rejected, and JS-provided contracts are unprovided until the new
+bundle registers them. Nothing re-subscribes for you.
 
 ---
 
@@ -83,7 +87,7 @@ belongs to an epoch and is cleanly cancelled, failed or replayed when the epoch 
                  ┌──────────────┴───────────────┐
             PROVIDER                         CONSUMER
        (one per scope)                  (typed proxy)
-       Kotlin or JS impl                useBridge(C) / consume(C)
+   Kotlin, Swift or JS impl             C() / consume(C)
                                 │
                           a BINDING in a SCOPE
                                 │

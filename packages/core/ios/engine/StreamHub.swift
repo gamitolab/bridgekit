@@ -17,7 +17,10 @@ internal struct HubTerminalError {
 /// Union type for a hub terminal signal.
 internal enum HubTerminal {
     case ok
+    /// Provider failure: PROVIDER_ERROR with this message.
     case error(String)
+    /// Any other error code (e.g. METHOD_NOT_FOUND for an unknown stream member).
+    case failure(code: String, message: String)
 }
 
 // MARK: - StreamHub
@@ -38,6 +41,9 @@ internal enum HubTerminal {
 internal final class StreamHub {
 
     private struct HubKey: Hashable {
+        /// The binding serving the stream: a replacement binding never joins the
+        /// entry of the binding it replaced.
+        let bindingUid: UInt64
         let contractId: String
         let member: String
         let scopeKey: String
@@ -99,9 +105,10 @@ internal final class StreamHub {
     // All hub state is guarded by the engine NSRecursiveLock passed at init.
     private var hubs: [HubKey: HubEntry] = [:]
 
-    /// Borrows the engine lock for all mutations (lock hierarchy: engineLock → streamHub state).
+    /// The engine lock for all mutations (lock hierarchy: engineLock → streamHub state).
+    /// Held strongly: upstream and consumer tasks can outlive their Router (B-08).
     /// Upstream Tasks fan out OUTSIDE the lock.
-    private unowned(unsafe) let lock: NSRecursiveLock
+    private let lock: NSRecursiveLock
 
     internal init(lock: NSRecursiveLock) {
         self.lock = lock
@@ -118,6 +125,7 @@ internal final class StreamHub {
     /// Called UNDER the engine lock (Router holds the lock during openStream).
     @discardableResult
     internal func attach(
+        bindingUid: UInt64 = 0,
         contractId: String,
         member: String,
         scope: Scope,
@@ -130,6 +138,7 @@ internal final class StreamHub {
         onEnd: @escaping ([String: Any?]) -> Void
     ) -> Task<Void, Never> {
         let key = HubKey(
+            bindingUid: bindingUid,
             contractId: contractId,
             member: member,
             scopeKey: scope.serialized(),
@@ -199,20 +208,6 @@ internal final class StreamHub {
         return consumerTask
     }
 
-    // MARK: - detach
-
-    /// Cancel upstream when the last consumer leaves.
-    internal func detach(contractId: String, member: String, scope: Scope, paramsHash: Int64, consumerID: UUID) {
-        let key = HubKey(
-            contractId: contractId,
-            member: member,
-            scopeKey: scope.serialized(),
-            paramsHash: paramsHash
-        )
-        guard let entry = hubs[key] else { return }
-        removeConsumer(consumerID, from: entry)
-    }
-
     // MARK: - cancelAll
 
     /// Cancel all active hub entries — called on epoch swap.
@@ -243,10 +238,10 @@ internal final class StreamHub {
     ) async {
         do {
             // `.main` bindings: the provider's stream factory runs on the main thread.
-            let stream = openOnMain
+            let provider = openOnMain
                 ? try await bridgeKitRunOnMain(openStream)
                 : openStream()
-            for try await value in stream {
+            for try await value in Self.bounded(provider) {
                 // Snapshot under the lock, fan out OUTSIDE it.
                 guard let snapshot = consumersForValue(value, of: entry, replay: replay) else {
                     return  // closed by its consumers or cancelAll: nothing to deliver
@@ -258,8 +253,37 @@ internal final class StreamHub {
             finish(entry, .ok, contractId: contractId, member: member, scope: scope)
         } catch is CancellationError {
             // Cooperative cancel — no terminal emitted. Whoever cancelled closed the entry.
+        } catch let e as BridgeUnknownMemberError {
+            finish(
+                entry,
+                .failure(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)' on '\(contractId)': \(e.description)"),
+                contractId: contractId, member: member, scope: scope
+            )
         } catch {
-            finish(entry, .error(error.localizedDescription), contractId: contractId, member: member, scope: scope)
+            finish(entry, .error(bridgeKitErrorText(error)), contractId: contractId, member: member, scope: scope)
+        }
+    }
+
+    /// The provider stream behind a buffer of `Router.STREAM_BUFFER_CAPACITY` values:
+    /// a slow fan-out drops the oldest values (counted in BridgeKitDiagnostics)
+    /// instead of the provider's stream growing without bound. Same policy as
+    /// Android's hub (buffer 64, DROP_OLDEST). Errors and the end pass through;
+    /// cancelling the consumer of the buffer cancels the provider stream.
+    private static func bounded(_ provider: AsyncThrowingStream<Any?, Error>) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(Router.STREAM_BUFFER_CAPACITY)) { continuation in
+            let pump = Task {
+                do {
+                    for try await value in provider {
+                        if case .dropped = continuation.yield(value) {
+                            BridgeKitDiagnostics.recordDrop()
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in pump.cancel() }
         }
     }
 
@@ -334,13 +358,15 @@ internal final class StreamHub {
         case .ok:
             return ["ok": true, "value": nil]
         case .error(let msg):
+            return terminalEnv(.failure(code: "PROVIDER_ERROR", message: msg), contractId: contractId, member: member, scope: scope)
+        case .failure(let code, let msg):
             return [
                 "ok": false,
-                "code": "PROVIDER_ERROR",
+                "code": code,
                 "message": msg,
                 "contractId": contractId,
                 "member": member,
-                "scope": ["kind": scope.serialized()]
+                "scope": Router.scopeToEnvMap(scope)
             ]
         }
     }

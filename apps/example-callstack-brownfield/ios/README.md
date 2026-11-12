@@ -108,9 +108,34 @@ fuse a second runtime — or the weak seam stubs — into the XCFramework.
 `BKTransport*` stay undefined until the host image provides them. The two
 sides meet through the process-wide `BKTransport` C seam.
 
+The host keeps no `BKTransport*` symbol list, keep-alive file, `-Wl,-u` flags
+or strip settings: the BridgeKit library marks the seam functions so that
+dead-strip and the archive-time `strip` keep them. `ENV['BRIDGEKIT_HOST_PROVIDES_RUNTIME'] = '1'`
+in the RN `Podfile` and `-Wl,-undefined,dynamic_lookup` on `ReactNativeFramework`
+(`project.yml`) are the whole setup. An Expo app gets the same two settings
+from the `@gamitolab/bridgekit` config plugin
+(`{ "ios": { "hostProvidesRuntime": true } }`) instead; see the
+[core README](../../../packages/core/README.md#brownfield-native-host--packaged-rn-framework).
+
+The demo host provides its state as `BridgeState` (`counter` in
+`HostApp/bridgekit/BridgekitDemoInitializer.swift`); regenerate
+`HostApp/Generated/` with the CLI after changing a contract.
+
 HostApp stays Node-free and pod-free. Callstack's CLI does not yet copy an
 arbitrary BridgeKit xcframework into `spm-artifacts/` (`KNOWN_ISSUES.md`
 BF-IOS-01); the local package path is the host recipe until that exists.
+
+## Checks
+
+From `packages/core`:
+
+- `scripts/ios-seam-retention-check.sh` — proves the seam functions survive a
+  release link (`-dead_strip`) and `strip` of a host that references only
+  `BKTransportInstall`. macOS only, runs in seconds, no Xcode project.
+- `scripts/ios-nitro-tests.sh` — runs the Nitro-layer `AnyMapCodecTests` on an
+  iOS simulator with NitroModules linked. It rewrites `apps/example/ios`'s
+  `Podfile.lock` and project; discard that diff and run a plain `pod install`
+  afterwards.
 
 ## API Verification Notes
 

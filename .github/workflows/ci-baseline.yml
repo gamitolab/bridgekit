@@ -228,12 +228,6 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # compile-swift.test.ts below loads the committed facade's .swiftinterface,
-      # which is only guaranteed to load in a Swift at least as new as the one
-      # that generated it.
-      - name: Report toolchain against the committed facade
-        uses: ./.github/actions/facade-toolchain
-
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -251,11 +245,10 @@ jobs:
         run: pnpm --filter @gamitolab/bridgekit-cli build
 
       # Only the Darwin-gated Swift harness runs here; the rest of the CLI
-      # suite is covered by the jvm job on Ubuntu. This also doubles as the
-      # facade-staleness gate: it typechecks generated Swift against the
-      # committed packages/core/ios-facade, so a facade missing a symbol the
-      # emitter now calls fails here in under a minute. That is exactly how the
-      # S5 skew surfaced.
+      # suite is covered by the jvm job on Ubuntu. Its typechecks against the
+      # committed packages/core/ios-facade are opt-in
+      # (BRIDGEKIT_FACADE_TYPECHECK=1) and deliberately NOT enabled here: the
+      # facade is not maintained by CI; ios-facade.yml (manual) enables them.
       - name: Run Swift compiler harness
         run: pnpm --filter @gamitolab/bridgekit-cli exec jest --config ./jest.config.cjs compile-swift.test.ts
 
@@ -266,8 +259,9 @@ jobs:
       # The engine is pure Swift — only AnyMapCodec and ios/nitro/* import
       # NitroModules — so it typechecks standalone with no pods, no Xcode project
       # and no React Native. Those files (the Nitro transport) are compiled by
-      # ios-nitro.yml, which builds the BridgeKitNitro pod for real; the facade
-      # archive in ios-facade.yml excludes ios/nitro since #61.
+      # ios-nitro.yml, which builds the BridgeKitNitro pod for real. With the
+      # facade archive manual-only, this step is the automatic iOS-SDK compile
+      # of the public engine.
       - name: Typecheck iOS engine against the iOS SDK
         run: |
           set -euo pipefail

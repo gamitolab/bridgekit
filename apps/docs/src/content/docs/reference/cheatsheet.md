@@ -11,16 +11,19 @@ One-page recall. Follow the links for detail.
 
 | Marker | Schema DSL | Kind | Direction |
 |---|---|---|---|
-| `Sync<P, R>()` | `t.querySync(params, result)` | sync read | native-provided only |
-| `Async<P, R>()` | `t.query(params, result, opts?)` | async call | either |
-| `Void<P>()` | `t.fire(params?)` | fire-and-forget | either |
-| `Stream<V, P>()` | `t.stream(value, opts?)` | stream | either |
-| `State<V>(initial)` | `t.state(value, initial)` | state | either |
+| `Sync(result)` / `Sync(params, result)` | `t.querySync(result)` / `t.querySync(params, result)` | sync read | native-provided only |
+| `Async(result, opts?)` / `Async(params, result, opts?)` | `t.query(result)` / `t.query(params, result, opts?)` | async call | either |
+| `Void()` / `Void(params)` | `t.fire(params?)` | fire-and-forget; never throws or rejects | either |
+| `Stream(value, opts?)` / `Stream(value, params, opts?)` | `t.stream(value, opts?)` | stream | either |
+| `State(value, initial)` | `t.state(value, initial)` | state | either |
+
+Markers take `t` schemas as values (`Async(t.boolean())`); type arguments
+(`Async<boolean>()`) do not compile.
 
 ```ts
 import { defineContract, t } from '@gamitolab/bridgekit/contract';
-// or markers:
-import { Async, Void, Stream, State, Sync, defineContract } from '@gamitolab/bridgekit/contract';
+// markers too:
+import { Async, State, Stream, Sync, Void } from '@gamitolab/bridgekit/contract';
 ```
 
 ## Schema types (`t.*`)
@@ -45,16 +48,22 @@ is **not validated end-to-end** — treat it as experimental, not a proven capab
 
 ## Stream options
 
-```ts
-t.stream(T, { params: t.object({ ... }), latestOnly: true, sticky: true })
+```text
+t.stream(T, { params: t.object({ ... }), latestOnly: true })
+Stream(T, t.object({ ... }), { latestOnly: true })
 ```
+
+`latestOnly` and `sticky` are the same: a late subscriber gets the last value
+first while the stream is open. Neither survives a provider rebind or a JS
+reload; use state for that.
 
 ## JS API
 
 | Symbol | Purpose |
 |---|---|
-| `useBridge(C, opts?)` | typed proxy (React) |
-| `useBridgeState(C, key)` | `{ value, status }` |
+| `useBridge(C, opts?)` | typed proxy of methods and streams (React) |
+| `BridgeKitProvider` | provide a `BridgeKitJs` instance (test or mock mode) to the hooks below |
+| `useBridgeState(C, key)` | `{ value, status }`; `value` is `unknown` |
 | `useBridgeReady(C)` | reactive readiness gate |
 | `useProvideBridge(C, impl)` | provide from JS, auto-unregister |
 | `getDefaultBridgeKit()` | the singleton instance |
@@ -63,16 +72,21 @@ t.stream(T, { params: t.object({ ... }), latestOnly: true, sticky: true })
 | `streamSource((emit, end) => teardown)` | JS-provided stream source |
 | `isBridgeError(e, code?)` | duck-typed error check |
 | `BridgeScopeProvider` | ambient feature/instance scope |
-| Marker hook: `C()`, `C(sel)`, `C.getState()`, `C.scoped(s)`, `C.useProvide(impl)` | Zustand-style |
+| Marker hook: `C()`, `C(sel)`, `C.getState(bk?)`, `C.scoped(s)`, `C.useProvide(impl)` | Zustand-style |
+| `consumer.state.<key>.get()` / `.status()` / `.subscribe(cb)` | typed state handle; unsubscribed reads go to native |
+| `consumer.isProvided()` | the contract has a provider in this scope |
+| `createTestBridge()` / `testProviders()` / `mockBridge(C, impl)` | testing (`@gamitolab/bridgekit/test`) |
 
 ## Kotlin API
 
 | Symbol | Purpose |
 |---|---|
 | `BridgeKit.default` | shared instance |
-| `provide(Contract, scope?) { impl }` | register a lazy provider |
+| `provide(Contract, scope?, dispatch = BridgeDispatch.Engine) { impl }` | register a provider (the factory runs inside the call); `BridgeDispatch.Main` runs fire, async and stream factories on main |
 | `consume(Contract)` | typed proxy (suspend, readiness-bounded) |
-| `tryConsume(C)` / `isProvided(C)` / `awaitProvided(C, t)` | non-suspending alternatives |
+| `tryConsume(C)` / `isProvided(C)` | non-suspending alternatives |
+| `awaitProvided(C, scope?, timeoutMs = 30_000)` | suspend until provided; `false` on timeout |
+| `addJsConnectionListener { epoch -> }` | called on each JS connection and reload; returns `Closeable` |
 | `binding.close(reason?)` | handle-scoped close (defaults to `CloseReason.Final`) |
 | `BridgeKit.default.initialize(host)` | ServiceLoader discovery |
 | `BridgeKit.default.dump()` | live snapshot |
@@ -84,12 +98,14 @@ t.stream(T, { params: t.object({ ... }), latestOnly: true, sticky: true })
 | Symbol | Purpose |
 |---|---|
 | `BridgeKitRuntime.default` | shared instance (installs itself as the native delegate) |
-| `provide(Contract(), scope:) { impl }` | register a provider; returns a `Binding` |
+| `provide(Contract(), scope:, dispatch:) { impl }` | register a provider; returns a `Binding`; `dispatch: .main` runs fire and stream factories on main |
 | `consume(Contract(), scope:)` | typed consumer proxy (native→JS) |
 | `isProvided(C())` / `awaitProvided(C(), timeoutMs:)` | readiness checks |
 | `binding.close(reason:)` / `binding.close()` | de-register the provider |
 | `BridgeValue<T>` | `.available` / `.initial` / `.replacing` / `.unprovided` |
-| `AsyncStream<T>` | stream values and native-owned state getters |
+| `BridgeState<T>` | native-provided state holder (`value`, `update`, `values`) |
+| `AsyncStream<T>` | stream values; client state is `AsyncStream<BridgeValue<T>>` |
+| `addJsConnectionListener { epoch in }` | called on each JS connection and reload; returns a `Binding` |
 | `BridgeKitRuntime.default.dump()` | live snapshot |
 
 Import surface: `import BridgeKit`. The generated Swift files declare the contract objects,
@@ -104,11 +120,11 @@ bridgekit generate \
   --contracts 'src/**/*.contract.ts' \
   --out-dir bridgekit/generated \
   --platform kotlin \                # or: --platform swift
-  [--package <pkg>] [--check] [--into <sibling-path>]
+  [--package <pkg>] [--module <Name>] [--check] [--into <existing-path>]
 ```
 
-`--platform` is `kotlin` (default) or `swift`. Run it once per target; the lock and `--check`
-drift are tracked per platform.
+`--platform` is `kotlin` (default) or `swift`. Run it once per target with its own
+`--out-dir`; each output directory has its own `bridgekit.lock`.
 
 ## Error codes
 
