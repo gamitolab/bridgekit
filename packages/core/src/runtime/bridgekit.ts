@@ -526,12 +526,11 @@ export class BridgeKitJs {
         }
         record.binding = null;
         this._providerRecords.delete(recordKey);
-        for (const key of Object.keys(contract.descriptor.state)) {
-          transport.pushProviderState(contract.descriptor.id, scope, key, undefined);
-        }
-        // Always send unprovide so native marks the contract gone even if stateless.
+        // "Provider gone" is the unprovide announcement alone: native moves the
+        // contract's state to Replacing (observers get gone, last known kept) and then
+        // Unprovided. No per-key write: `undefined` cannot cross a Nitro AnyMap.
         transport.announceUnprovided(contract.descriptor.id, scope);
-        // Transport mirrors unobserved during the pushes above still cache `provided`.
+        // Transport mirrors that cached `provided` while unobserved settle here, with no grace.
         this._mirrors.markUnprovided(contract as BridgeContract<unknown>, scope);
       };
 
