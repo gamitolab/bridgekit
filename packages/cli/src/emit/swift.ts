@@ -25,6 +25,8 @@ import {
 } from './types.js';
 
 export type { EmitResult };
+export { findSwiftNameCollisions, formatSwiftNameCollisions } from './swift-names.js';
+export type { SwiftNameCollision } from './swift-names.js';
 
 // ---- per-method descriptor shapes ------------------------------------------
 
@@ -425,6 +427,31 @@ export function emitSwiftContract(
   resolvedClassName?: string,
   moduleName: string = 'BridgeKit',
 ): EmitResult {
+  return emitSwiftContractDetailed(token, resolvedClassName, moduleName).result;
+}
+
+/** Top-level names a generated contract file declares, with their origin. */
+export interface SwiftDeclaredNames {
+  contractId: string;
+  className: string;
+  /** Generated value types (structs/enums), with the member they came from. */
+  types: Array<{ name: string; member: string }>;
+  /** Module-visible contract declarations: provider/client protocols, definition class. */
+  contractTypes: string[];
+}
+
+export function swiftDeclaredNames(
+  token: RawContractToken,
+  resolvedClassName?: string,
+): SwiftDeclaredNames {
+  return emitSwiftContractDetailed(token, resolvedClassName).names;
+}
+
+function emitSwiftContractDetailed(
+  token: RawContractToken,
+  resolvedClassName?: string,
+  moduleName: string = 'BridgeKit',
+): { result: EmitResult; names: SwiftDeclaredNames } {
   const descriptor = token.descriptor;
   const id = descriptor.id;
   const hash = token.hash;
@@ -471,6 +498,7 @@ export function emitSwiftContract(
   // ---- methods ----
   for (const [memberName, rawDesc] of Object.entries(descriptor.methods)) {
     const desc = rawDesc as MethodDescRaw;
+    typeEmitter.setMember(`methods.${memberName}`);
     const swiftName = escapeSwiftIdentifier(memberName);
     const memberCtx = toPascalCase(memberName);
 
@@ -628,6 +656,7 @@ export function emitSwiftContract(
   // ---- streams ----
   for (const [memberName, rawDesc] of Object.entries(descriptor.streams)) {
     const desc = rawDesc as StreamDescRaw;
+    typeEmitter.setMember(`streams.${memberName}`);
     const swiftName = escapeSwiftIdentifier(memberName);
     const memberCtx = toPascalCase(memberName);
     const valueResult = typeEmitter.emit(desc.value, `${memberCtx}Value`);
@@ -745,6 +774,7 @@ export function emitSwiftContract(
   // ---- state ----
   for (const [memberName, rawDesc] of Object.entries(descriptor.state)) {
     const desc = rawDesc as StateDescRaw;
+    typeEmitter.setMember(`state.${memberName}`);
     const swiftName = escapeSwiftIdentifier(memberName);
     const memberCtx = toPascalCase(memberName);
     const valueResult = typeEmitter.emit(desc.value, memberCtx);
@@ -834,7 +864,13 @@ export function emitSwiftContract(
       schemaUsesBoundaryDecodeThrow((s as StateDescRaw).value),
     );
 
-  return assembleSwiftContractFile({
+  const names: SwiftDeclaredNames = {
+    contractId: id,
+    className,
+    types: typeEmitter.getDeclaredTypes(),
+    contractTypes: [className, `${className}Client`, `${className}Contract`],
+  };
+  const result = assembleSwiftContractFile({
     fileName,
     id,
     hash,
@@ -856,6 +892,7 @@ export function emitSwiftContract(
     needsBridgeKitDecodeError,
     moduleName,
   });
+  return { result, names };
 }
 
 // ---- outbound return expression builders -----------------------------------

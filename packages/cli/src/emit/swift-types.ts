@@ -189,6 +189,9 @@ export class SwiftTypeEmitter {
   private readonly className: string;
   private readonly declarations: Map<string, string> = new Map();
   private readonly nameOrigins: Map<string, SchemaNode> = new Map();
+  /** Contract member (e.g. "methods.get") each declaration was first emitted for. */
+  private readonly declMember: Map<string, string> = new Map();
+  private currentMember = '';
   /** Equatability of each emitted declaration, for repeated references to it. */
   private readonly equatableDecls: Map<string, boolean> = new Map();
 
@@ -200,7 +203,33 @@ export class SwiftTypeEmitter {
    * Return the final declaration name for `node` at `candidateName`.
    * Same shape → same name. Different shape → append 4-char structural-hash suffix.
    */
+  /** Set the contract member whose schema is emitted next (for diagnostics). */
+  setMember(member: string): void {
+    this.currentMember = member;
+  }
+
+  /**
+   * Every top-level type this emitter declares (structs and enums, including
+   * union variant structs), with the contract member it came from.
+   */
+  getDeclaredTypes(): Array<{ name: string; member: string }> {
+    const out: Array<{ name: string; member: string }> = [];
+    for (const [key, decl] of this.declarations) {
+      const member = this.declMember.get(key) ?? '';
+      for (const m of decl.matchAll(/^(?:nonisolated )?(?:struct|enum) ([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+        if (!out.some((t) => t.name === m[1])) out.push({ name: m[1] as string, member });
+      }
+    }
+    return out;
+  }
+
   private allocateName(candidateName: string, node: SchemaNode): string {
+    const allocated = this.allocateNameInner(candidateName, node);
+    if (!this.declMember.has(allocated)) this.declMember.set(allocated, this.currentMember);
+    return allocated;
+  }
+
+  private allocateNameInner(candidateName: string, node: SchemaNode): string {
     const prior = this.nameOrigins.get(candidateName);
     if (prior === undefined) {
       this.nameOrigins.set(candidateName, node);
