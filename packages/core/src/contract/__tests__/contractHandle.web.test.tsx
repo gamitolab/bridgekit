@@ -557,15 +557,15 @@ describe('unobserved handle reads through a native-like loopback', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  test('after unprovide: the mirror value with unprovided, not the last known native value', () => {
+  test('after unprovide: stale with the last known native value, like an observer', () => {
     const { bridgekit, transport } = nativeHost();
     transport.setNative('language', 'es');
     const host = RtContract.getState(bridgekit);
     expect(host.state.language.get()).toBe('es');
     transport.unprovideNative();
     expect(host.isProvided()).toBe(false);
-    expect(host.state.language.status()).toBe('unprovided');
-    expect(host.state.language.get()).toBe('ca');
+    expect(host.state.language.status()).toBe('stale');
+    expect(host.state.language.get()).toBe('es');
   });
 
   test('agrees with useBridgeState on a provided value', () => {
@@ -649,6 +649,7 @@ describe('unobserved handle reads through a native-like loopback', () => {
     jest.spyOn(transport, 'stateRead').mockImplementation(impl as never);
     expect(() => handle.get()).not.toThrow();
     expect(handle.get()).toEqual({ loggedIn: false });
-    expect(handle.status()).toBe('initial');
+    // Connected and provided by readiness: never `initial` once connected.
+    expect(handle.status()).toBe('provided');
   });
 });

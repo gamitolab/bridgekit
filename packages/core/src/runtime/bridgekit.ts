@@ -334,7 +334,11 @@ export class BridgeKitJs {
   constructor(private readonly _transport: BridgeTransport) {
     this.registry = new Registry();
     this.nativeReadiness = new NativeReadinessMirror();
-    this._mirrors = new MirrorRegistry();
+    this._mirrors = new MirrorRegistry(
+      (contractId, scope) =>
+        this.registry.isProvided(contractId, scope) ||
+        this.nativeReadiness.isProvided(contractId, scope),
+    );
     this._dispatcher = new Dispatcher(this.registry, this._contracts, {
       nativeReadiness: this.nativeReadiness,
       getEpoch: () => this._epoch,
@@ -344,6 +348,7 @@ export class BridgeKitJs {
     });
     this.nativeReadiness.subscribe((record) => {
       this._bumpReadinessVersion(record.contractId, record.scopeKey);
+      if (!record.provided) this._mirrors.settleGone(record.contractId);
     });
   }
 
@@ -526,6 +531,8 @@ export class BridgeKitJs {
         }
         // Always send unprovide so native marks the contract gone even if stateless.
         transport.announceUnprovided(contract.descriptor.id, scope);
+        // Transport mirrors unobserved during the pushes above still cache `provided`.
+        this._mirrors.markUnprovided(contract as BridgeContract<unknown>, scope);
       };
 
       // Push preserved provider-owned state so reconnect replay keeps registry,
