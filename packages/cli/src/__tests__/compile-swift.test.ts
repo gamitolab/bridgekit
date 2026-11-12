@@ -1,23 +1,17 @@
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   buildHostLikeStubModule,
   describeOnMac,
+  expectGeneratedProgramRuns,
   expectHostLikeTypecheck,
   expectSwift5AndSwift6MainActor,
   fixturesDir,
   generatedSwiftFiles,
   generateSwift,
   hostLikeTypecheck,
-  makeWorkspace,
-  repoRoot,
-  swiftBridgeKitStubs,
-  swiftcCompileSwift6MainActor,
-  swiftcExecutable,
   swiftcTypecheck,
-  writeGeneratedWithRuntimeStubs,
 } from './swift-harness.js';
 
 function swiftStateRoundTripMain(): string {
@@ -663,30 +657,9 @@ describeOnMac('Swift real compiler harness', () => {
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const workspace = makeWorkspace('state-round-trip-runtime');
-    const programPath = path.join(workspace, 'StateRoundTrip.swift');
-    const binPath = path.join(workspace, 'StateRoundTrip');
-    const generatedSource = readFileSync(swiftFile as string, 'utf8').replace(
-      /^import BridgeKit\n/m,
-      '',
-    );
-    writeFileSync(
-      programPath,
-      [swiftBridgeKitStubs(), generatedSource, swiftStateRoundTripMain()].join('\n'),
-      'utf8',
-    );
-
-    const compile = swiftcExecutable(programPath, binPath);
-    expect(compile.status).toBe(0);
-
-    const run = spawnSync(binPath, [], { cwd: workspace, encoding: 'utf8' });
-    if (run.status !== 0) {
-      throw new Error(
-        `Swift state round-trip runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
-      );
-    }
-    expect(run.status).toBe(0);
-    expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
+    expectGeneratedProgramRuns('StateRoundTrip', [swiftFile as string], swiftStateRoundTripMain(), [
+      '5',
+    ]);
   });
 
   it('typechecks CLI-03 Swift params collision with suffixed caller types', () => {
@@ -752,44 +725,8 @@ export const StateRun = defineContract('compile.state-run', {
     expect(source).not.toContain('stateStreams');
     expect(source).not.toMatch(/BridgeStateSource\([^\n]*Task/);
 
-    const gateWorkspace = makeWorkspace('state-run-swift6-mainactor');
-    const combined = path.join(gateWorkspace, 'GeneratedWithStubs.swift');
-    writeGeneratedWithRuntimeStubs(swiftFile as string, combined);
-    const gate = swiftcCompileSwift6MainActor(combined);
-    if (gate.status !== 0) {
-      throw new Error(
-        `Swift 6 + MainActor compile failed (${gate.status}):\n${gate.stdout}\n${gate.stderr}`,
-      );
-    }
-
-    const workspace = makeWorkspace('state-run-runtime');
-    const programPath = path.join(workspace, 'StateRun.swift');
-    const generatedSource = source.replace(/^import BridgeKit\n/m, '');
-    writeFileSync(
-      programPath,
-      [swiftBridgeKitStubs(), generatedSource, swiftBridgeStateRunMain()].join('\n'),
-      'utf8',
-    );
-    for (const swiftVersion of ['5', '6']) {
-      const bin = path.join(workspace, `StateRun-swift${swiftVersion}`);
-      const compile = spawnSync(
-        '/usr/bin/swiftc',
-        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', bin],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      if (compile.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} BridgeState program failed to compile:\n${compile.stderr}`,
-        );
-      }
-      const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8' });
-      if (run.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} BridgeState runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
-        );
-      }
-      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
-    }
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('StateRun', [swiftFile as string], swiftBridgeStateRunMain());
   });
 
   it('conflates equal re-assignments of an Equatable generated struct in Swift 5 and Swift 6', () => {
@@ -814,63 +751,11 @@ export const StateRun = defineContract('compile.state-run', {
 
     expectSwift5AndSwift6MainActor(swiftFile as string);
 
-    const workspace = makeWorkspace('state-equatable-runtime');
-    const programPath = path.join(workspace, 'StateEquatable.swift');
-    writeFileSync(
-      programPath,
-      [
-        swiftBridgeKitStubs(),
-        source.replace(/^import BridgeKit\n/m, ''),
-        swiftEquatableStateMain(),
-      ].join('\n'),
-      'utf8',
-    );
-    for (const swiftVersion of ['5', '6']) {
-      const bin = path.join(workspace, `StateEquatable-swift${swiftVersion}`);
-      const compile = spawnSync(
-        '/usr/bin/swiftc',
-        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', bin],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      if (compile.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} Equatable program failed to compile:\n${compile.stderr}`,
-        );
-      }
-      const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8' });
-      if (run.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} Equatable runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
-        );
-      }
-      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
-    }
+    expectGeneratedProgramRuns('StateEquatable', [swiftFile as string], swiftEquatableStateMain());
 
     // json types: a struct holding Any? is @unchecked Sendable (B-32).
     expectSwift5AndSwift6MainActor(looseFile as string);
-    const loosePath = path.join(workspace, 'StateLoose.swift');
-    writeFileSync(
-      loosePath,
-      [
-        swiftBridgeKitStubs(),
-        looseSource.replace(/^import BridgeKit\n/m, ''),
-        swiftJsonStateMain(),
-      ].join('\n'),
-      'utf8',
-    );
-    const looseBin = path.join(workspace, 'StateLoose-swift5');
-    const looseCompile = spawnSync(
-      '/usr/bin/swiftc',
-      ['-parse-as-library', '-swift-version', '5', loosePath, '-o', looseBin],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    if (looseCompile.status !== 0) {
-      throw new Error(`Swift 5 json program failed to compile:\n${looseCompile.stderr}`);
-    }
-    const looseRun = spawnSync(looseBin, [], { cwd: workspace, encoding: 'utf8' });
-    if (looseRun.status !== 0) {
-      throw new Error(`Swift 5 json runtime gate failed (${looseRun.status}):\n${looseRun.stderr}`);
-    }
+    expectGeneratedProgramRuns('StateLoose', [looseFile as string], swiftJsonStateMain(), ['5']);
   });
 
   it('typechecks CLI-04 Swift keyword and literal escaping fixture', () => {
@@ -891,42 +776,9 @@ export const StateRun = defineContract('compile.state-run', {
     // The new decode helper must stay valid under the Swift 6 MainActor gate.
     expectSwift5AndSwift6MainActor(swiftFile as string);
 
-    const workspace = makeWorkspace('nested-null-runtime');
-    const programPath = path.join(workspace, 'NestedNull.swift');
-    const binPath = path.join(workspace, 'NestedNull');
-    const generatedSource = readFileSync(swiftFile as string, 'utf8').replace(
-      /^import BridgeKit\n/m,
-      '',
-    );
-    writeFileSync(
-      programPath,
-      [swiftBridgeKitStubs(), generatedSource, swiftNestedNullMain()].join('\n'),
-      'utf8',
-    );
-
     // Build and run in both language modes: consumers compile the generated
     // isBridgeNull helper with whatever Swift mode their app uses.
-    for (const swiftVersion of ['5', '6']) {
-      const versionBin = `${binPath}-swift${swiftVersion}`;
-      const compile = spawnSync(
-        '/usr/bin/swiftc',
-        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', versionBin],
-        { cwd: repoRoot, encoding: 'utf8' },
-      );
-      if (compile.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} nested-null program failed to compile:\n${compile.stderr}`,
-        );
-      }
-
-      const run = spawnSync(versionBin, [], { cwd: workspace, encoding: 'utf8' });
-      if (run.status !== 0) {
-        throw new Error(
-          `Swift ${swiftVersion} nested-null runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
-        );
-      }
-      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
-    }
+    expectGeneratedProgramRuns('NestedNull', [swiftFile as string], swiftNestedNullMain());
   });
 });
 
