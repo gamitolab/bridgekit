@@ -17,11 +17,11 @@ nonisolated private func bridgeKitYieldThrowingSending<T>(_ continuation: AsyncT
 
 // ---- Types -----------------------------------------------------------------
 
-struct GetGreetingParams: Sendable {
+struct GetGreetingParams: Sendable, Equatable {
     var name: String
 }
 
-enum ChooseValueResult: Sendable {
+enum ChooseValueResult: Sendable, Equatable {
     case opt0(String)
     case opt1(Double)
 }

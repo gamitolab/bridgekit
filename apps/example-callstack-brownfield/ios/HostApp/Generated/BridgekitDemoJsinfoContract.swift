@@ -17,7 +17,7 @@ nonisolated private func bridgeKitYieldThrowingSending<T>(_ continuation: AsyncT
 
 // ---- Types -----------------------------------------------------------------
 
-struct GetUserLevelResult: Sendable {
+struct GetUserLevelResult: Sendable, Equatable {
     var level: Double
     var label: String
 }

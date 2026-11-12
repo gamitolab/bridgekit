@@ -17,7 +17,7 @@ nonisolated private func bridgeKitYieldThrowingSending<T>(_ continuation: AsyncT
 
 // ---- Types -----------------------------------------------------------------
 
-struct GreetFromJsParams: Sendable {
+struct GreetFromJsParams: Sendable, Equatable {
     var name: String
 }
 
