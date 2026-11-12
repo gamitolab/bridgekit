@@ -18,13 +18,12 @@ import UIKit
 ///      — starts the JS engine and loads the bundle asynchronously.
 ///      Verified: Context7 /callstack/react-native-brownfield, Swift API reference.
 ///
-///   4. Native UINavigationController with HomeViewController as root — this is the
-///      "existing native app" side; the RN screen is only presented on user action.
+///   4. SceneDelegate creates the window with the native home screen (UIScene
+///      lifecycle; iOS 27 refuses to launch apps without it). The RN screen is
+///      only presented on user action.
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
-  var window: UIWindow?
-
   func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -40,12 +39,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         NSLog("[HostApp] React Native bundle loaded")
       }
     )
-
-    // Step 4: Native home screen is the root — RN is presented on demand.
-    window = UIWindow(frame: UIScreen.main.bounds)
-    let nav = UINavigationController(rootViewController: HomeViewController())
-    window?.rootViewController = nav
-    window?.makeKeyAndVisible()
 
     return true
   }
