@@ -84,12 +84,41 @@ interface BridgeScopeProviderProps {
   children: ReactNode;
 }
 
-interface BridgeKitProviderProps {
+export interface BridgeKitProviderProps {
   bridgeKit: BridgeKitJs;
   children: ReactNode;
 }
 
-/** @internal Test seam for injecting an isolated BridgeKitJs instance. */
+/**
+ * Provides a BridgeKitJs instance to every hook below it: `Contract()`, `Contract(selector)`,
+ * `useProvide`, `useBridge`, `useBridgeState`, `useBridgeReady`, `useProvideBridge` and
+ * `BridgeScopeProvider`. Without it they use the default instance.
+ *
+ * Mock mode: an app can run without a native host (a demo build, a design review, an
+ * e2e seam) by rendering its tree under a provider whose instance holds fake providers.
+ *
+ * @example
+ * ```tsx
+ * import { BridgeKitProvider, createTestBridge } from '@gamitolab/bridgekit';
+ *
+ * const { bridgekit } = createTestBridge();
+ * const host = bridgekit.provide(AmetllerHost, {
+ *   getAccessToken: async () => ({ token: 'mock-token' }),
+ *   trackEvent: () => {},
+ * });
+ * host.setState('session', { loggedIn: true });
+ *
+ * export function MockApp() {
+ *   return (
+ *     <BridgeKitProvider bridgeKit={bridgekit}>
+ *       <App />
+ *     </BridgeKitProvider>
+ *   );
+ * }
+ * ```
+ *
+ * Imperative callers pass the same instance explicitly: `AmetllerHost.getState(bridgekit)`.
+ */
 export function BridgeKitProvider({ bridgeKit, children }: BridgeKitProviderProps): ReactNode {
   return createElement(BridgeKitContext.Provider, { value: bridgeKit }, children);
 }
@@ -126,13 +155,15 @@ export function BridgeScopeProvider({
 // ---- useBridge -------------------------------------------------------------
 
 /**
- * Returns a stable typed proxy for a contract.
+ * Returns a stable typed proxy for a contract's methods and streams.
  * The proxy is stable across renders — safe to destructure.
+ * State is not on this proxy: read it with `useBridgeState`, `Contract()` or
+ * `Contract.getState()`.
  */
 export function useBridge<TShape>(
   contract: BridgeContract<TShape>,
   opts?: { scope?: BridgeScope },
-): TShape {
+): Omit<TShape, 'state'> {
   const bk = useBridgeKit();
   const contextScope = useContext(ScopeContext);
   const scope = opts?.scope ?? contextScope;
