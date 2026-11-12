@@ -662,7 +662,17 @@ export function emitSwiftContract(
       [
         `func ${swiftName}(${paramSig}) -> ${streamType} {`,
         `    let throwing = caller.stream(member: ${swiftStringLiteral(memberName)}, payload: ${encodeStreamParams})`,
-        `    return AsyncStream { cont in Task { do { for try await item in throwing { cont.yield(${decodeStreamItem}) } } catch { bridgeKitReportDecodeError(error, context: ${swiftStringLiteral(`stream.${memberName}`)}); cont.finish() } } }`,
+        `    return AsyncStream { cont in`,
+        `        let pump = Task {`,
+        `            do {`,
+        `                for try await item in throwing { cont.yield(${decodeStreamItem}) }`,
+        `            } catch {`,
+        `                bridgeKitReportDecodeError(error, context: ${swiftStringLiteral(`stream.${memberName}`)})`,
+        `            }`,
+        `            cont.finish()`,
+        `        }`,
+        `        cont.onTermination = { _ in pump.cancel() }`,
+        `    }`,
         `}`,
       ].join('\n'),
     );
@@ -689,12 +699,16 @@ export function emitSwiftContract(
 
     // inbound openStream: provider returns AsyncStream<T>, protocol requires AsyncThrowingStream<Any?, Error>.
     // Bridge by wrapping the provider's AsyncStream in a non-throwing stream yielded into the throwing one.
-    const decodeParamsExpr = streamParamsType
-      ? `${className}Codecs.decode${streamParamsType}(payload ?? [:])`
-      : '';
-    const callExpr = streamParamsType
-      ? `impl.${swiftName}(${decodeParamsExpr})`
-      : `impl.${swiftName}()`;
+    // Params decoding throws while openStream does not: an undecodable payload
+    // ends the stream with the decode error and never reaches the provider.
+    const decodeParamsLines = streamParamsType
+      ? [
+          `    let decoded: ${streamParamsType}`,
+          `    do { decoded = try ${className}Codecs.decode${streamParamsType}(payload ?? [:]) }`,
+          `    catch { return AsyncThrowingStream { $0.finish(throwing: error) } }`,
+        ]
+      : [];
+    const callExpr = streamParamsType ? `impl.${swiftName}(decoded)` : `impl.${swiftName}()`;
     const swift6CallExpr = streamParamsType
       ? `self.impl.${swiftName}(decoded)`
       : `self.impl.${swiftName}()`;
@@ -704,14 +718,13 @@ export function emitSwiftContract(
     streamImpls.push(
       [
         `case ${swiftStringLiteral(memberName)}:`,
+        ...decodeParamsLines,
         `    let src = ${callExpr}`,
         `    return AsyncThrowingStream { cont in Task { for await item in src { cont.yield(${encodeItem}) }; cont.finish() } }`,
       ].join('\n'),
     );
     const swift6StreamCase: string[] = [`case ${swiftStringLiteral(memberName)}:`];
-    if (streamParamsType) {
-      swift6StreamCase.push(`    let decoded = ${decodeParamsExpr}`);
-    }
+    swift6StreamCase.push(...decodeParamsLines);
     // The factory is called synchronously inside openStream (not inside the
     // pump Task) so a `.main` binding runs it on the main thread.
     swift6StreamCase.push(
