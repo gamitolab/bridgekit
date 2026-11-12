@@ -3,7 +3,15 @@
 // src/index.ts — `bridgekit` entry point
 // ---------------------------------------------------------------------------
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { glob } from 'node:fs/promises';
 import path from 'node:path';
 import { checkDrift, listPrunableGeneratedOrphans } from './check.js';
@@ -43,6 +51,9 @@ function printHelp(): void {
       '  --into <path>         Mirror output to this path after generating',
       '  --platform <k|s>      Target platform: kotlin (default) or swift',
       '  --module <Name>       Swift import module (default: BridgeKit)',
+      '  --swift-access <lvl>  Swift access level: internal (default), public or package',
+      '  --header <text|@file> Text placed above the generated marker in every file',
+      '  --footer <text|@file> Text placed after the last line of every file',
       '',
       'Usage (compat)',
       '  bridgekit compat <old.lock> <new.lock> [--json]',
@@ -70,9 +81,25 @@ interface BridgekitOptions {
   into?: string;
   platform: 'kotlin' | 'swift';
   moduleName: string;
+  swiftAccess?: SwiftAccessOption;
+  header?: string;
+  footer?: string;
 }
 
-function parseArgs(args: string[]): BridgekitOptions {
+type SwiftAccessOption = 'internal' | 'public' | 'package';
+const SWIFT_ACCESS_LEVELS: readonly SwiftAccessOption[] = ['internal', 'public', 'package'];
+
+/** `--header`/`--footer` value: literal text, or `@path` read relative to cwd (final newline dropped). */
+function readTextOption(value: string, option: string, cwd: string): string {
+  if (!value.startsWith('@')) return value;
+  const filePath = path.resolve(cwd, value.slice(1));
+  if (!existsSync(filePath)) {
+    throw new CliError(`${option} file not found: ${filePath}`);
+  }
+  return readFileSync(filePath, 'utf8').replace(/\r?\n$/, '');
+}
+
+function parseArgs(args: string[], cwd: string): BridgekitOptions {
   const opts: BridgekitOptions = {
     contracts: '**/*.contract.ts',
     outDir: 'bridgekit/generated',
@@ -116,11 +143,40 @@ function parseArgs(args: string[]): BridgekitOptions {
         opts.moduleName = readOptionValue(args, i, '--module');
         i++;
         break;
+      case '--swift-access': {
+        const level = readOptionValue(args, i, '--swift-access');
+        i++;
+        if (!(SWIFT_ACCESS_LEVELS as readonly string[]).includes(level)) {
+          throw new CliError(
+            `--swift-access must be 'internal', 'public' or 'package', got: ${level}`,
+          );
+        }
+        opts.swiftAccess = level as SwiftAccessOption;
+        break;
+      }
+      case '--header':
+        opts.header = readTextOption(readOptionValue(args, i, '--header'), '--header', cwd);
+        i++;
+        break;
+      case '--footer':
+        opts.footer = readTextOption(readOptionValue(args, i, '--footer'), '--footer', cwd);
+        i++;
+        break;
       default:
         throw new CliError(`Unknown option: ${arg}`);
     }
   }
 
+  if (opts.swiftAccess !== undefined && opts.platform !== 'swift') {
+    throw new CliError('--swift-access applies only to --platform swift');
+  }
+  // TEMPORARY until the Swift emitter options are merged in: never ignore an explicit option.
+  if (
+    opts.platform === 'swift' &&
+    (opts.swiftAccess !== undefined || opts.header !== undefined || opts.footer !== undefined)
+  ) {
+    throw new CliError('--swift-access, --header and --footer are not wired to Swift output yet');
+  }
   return opts;
 }
 
@@ -203,6 +259,7 @@ function emitKotlinWithCollisionCheck(
       token,
       contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
       contractNames.get(token.descriptor.id),
+      { header: opts.header, footer: opts.footer },
     ),
   );
   const report = findKotlinTypeCollisions(results);
@@ -355,7 +412,7 @@ export async function runBridgekitCommand(args: string[]): Promise<number> {
       printHelp();
       return 0;
     }
-    const opts = parseArgs(rest);
+    const opts = parseArgs(rest, process.cwd());
     return runGenerate(opts, process.cwd());
   }
 
