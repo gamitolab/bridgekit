@@ -193,19 +193,19 @@ nonisolated private final class BridgekitDemoFeatureInboundAdapter: InboundContr
             return String(try await impl.getLargeCounter())
         case "chooseValue":
             return BridgekitDemoFeatureCodecs.encodeChooseValueResult(try await impl.chooseValue())
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 
@@ -227,19 +227,19 @@ private class BridgekitDemoFeatureInboundAdapter: InboundContractAdapter {
             return String(try await impl.getLargeCounter())
         case "chooseValue":
             return BridgekitDemoFeatureCodecs.encodeChooseValueResult(try await impl.chooseValue())
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitDecodeError(field: "member", expectedType: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
-        default: return AsyncThrowingStream { $0.finish() }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 
