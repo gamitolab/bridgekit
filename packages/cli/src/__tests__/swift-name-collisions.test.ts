@@ -6,10 +6,7 @@
 import { findSwiftNameCollisions, formatSwiftNameCollisions } from '../emit/swift.js';
 import type { RawContractToken } from '../load.js';
 
-function token(
-  id: string,
-  members: Partial<RawContractToken['descriptor']>,
-): RawContractToken {
+function token(id: string, members: Partial<RawContractToken['descriptor']>): RawContractToken {
   return {
     hash: `hash-${id}`,
     descriptor: {

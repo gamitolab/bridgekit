@@ -253,7 +253,9 @@ export class SwiftTypeEmitter {
     const out: Array<{ name: string; member: string }> = [];
     for (const [key, decl] of this.declarations) {
       const member = this.declMember.get(key) ?? '';
-      for (const m of decl.matchAll(/^(?:nonisolated )?(?:public |package )?(?:struct|enum) ([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+      for (const m of decl.matchAll(
+        /^(?:nonisolated )?(?:public |package )?(?:struct|enum) ([A-Za-z_][A-Za-z0-9_]*)/gm,
+      )) {
         if (!out.some((t) => t.name === m[1])) out.push({ name: m[1] as string, member });
       }
     }
@@ -309,7 +311,13 @@ export class SwiftTypeEmitter {
       case 'void':
         return { typeName: 'Void', declarations: [], nullable: false, equatable: false };
       case 'json':
-        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false, sendable: false };
+        return {
+          typeName: 'Any?',
+          declarations: [],
+          nullable: true,
+          equatable: false,
+          sendable: false,
+        };
 
       case 'optional': {
         const inner = this.emit((node as OptionalNode).inner, contextName, true);
@@ -398,7 +406,13 @@ export class SwiftTypeEmitter {
         return this.emitOneOfNode(node as OneOfNode, contextName, nullable);
 
       default:
-        return { typeName: 'Any?', declarations: [], nullable: true, equatable: false, sendable: false };
+        return {
+          typeName: 'Any?',
+          declarations: [],
+          nullable: true,
+          equatable: false,
+          sendable: false,
+        };
     }
   }
 
@@ -514,9 +528,12 @@ export class SwiftTypeEmitter {
       this.equatableDecls.set(enumName, enumEquatable);
       this.declarations.set(
         enumName,
-        [`${this.access}enum ${enumName}: ${conformances(enumEquatable)} {`, ...cases, `}`, ...structs].join(
-          '\n',
-        ),
+        [
+          `${this.access}enum ${enumName}: ${conformances(enumEquatable)} {`,
+          ...cases,
+          `}`,
+          ...structs,
+        ].join('\n'),
       );
     }
     return {
@@ -569,7 +586,11 @@ export class SwiftTypeEmitter {
       this.equatableDecls.set(enumName, equatable);
       this.declarations.set(
         enumName,
-        typeDecl([`${this.access}enum ${enumName}: ${conformances(equatable, sendable)} {`, ...cases, `}`]),
+        typeDecl([
+          `${this.access}enum ${enumName}: ${conformances(equatable, sendable)} {`,
+          ...cases,
+          `}`,
+        ]),
       );
     }
     return {

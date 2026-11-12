@@ -1,6 +1,13 @@
 // swift-harness.ts — shared helpers for the Swift real-compiler tests.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 export const describeOnMac = process.platform === 'darwin' ? describe : describe.skip;
@@ -467,7 +474,9 @@ export function expectGeneratedProgramRuns(
       { cwd: repoRoot, encoding: 'utf8' },
     );
     if (compile.status !== 0) {
-      throw new Error(`Swift ${swiftVersion} ${name} program failed to compile:\n${compile.stderr}`);
+      throw new Error(
+        `Swift ${swiftVersion} ${name} program failed to compile:\n${compile.stderr}`,
+      );
     }
     // A hung program (an AsyncStream that never finishes) fails instead of blocking.
     const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8', timeout: 60_000 });

@@ -25,9 +25,9 @@ import {
   type UnionNode,
 } from './types.js';
 
-export type { EmitResult, SwiftAccessLevel };
-export { findSwiftNameCollisions, formatSwiftNameCollisions } from './swift-names.js';
 export type { SwiftNameCollision } from './swift-names.js';
+export { findSwiftNameCollisions, formatSwiftNameCollisions } from './swift-names.js';
+export type { EmitResult, SwiftAccessLevel };
 
 // ---- per-method descriptor shapes ------------------------------------------
 
@@ -203,7 +203,8 @@ export function assembleSwiftContractFile(parts: {
     moduleName,
     options,
   } = parts;
-  const access = (options.accessLevel ?? 'internal') === 'internal' ? '' : `${options.accessLevel} `;
+  const access =
+    (options.accessLevel ?? 'internal') === 'internal' ? '' : `${options.accessLevel} `;
 
   const lines: string[] = [];
   if (options.header !== undefined) lines.push(options.header);
@@ -356,9 +357,7 @@ export function assembleSwiftContractFile(parts: {
     for (const impl of inboundImpls) {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
-    inner.push(
-      `        default: throw ${swiftUnknownMemberError(id)}`,
-    );
+    inner.push(`        default: throw ${swiftUnknownMemberError(id)}`);
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');
@@ -367,9 +366,7 @@ export function assembleSwiftContractFile(parts: {
     for (const impl of syncImpls) {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
-    inner.push(
-      `        default: throw ${swiftUnknownMemberError(id)}`,
-    );
+    inner.push(`        default: throw ${swiftUnknownMemberError(id)}`);
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');

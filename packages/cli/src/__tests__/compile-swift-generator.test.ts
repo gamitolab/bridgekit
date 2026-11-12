@@ -11,12 +11,12 @@ import type { RawContractToken } from '../load.js';
 import {
   buildHostLikeStubModule,
   describeOnMac,
-  makeWorkspace,
-  repoRoot,
   expectGeneratedProgramRuns,
   expectSwift5AndSwift6MainActor,
   generatedSwiftFiles,
   generateSwift,
+  makeWorkspace,
+  repoRoot,
   SWIFT_PROGRAM_PRELUDE,
 } from './swift-harness.js';
 
@@ -238,7 +238,13 @@ function compileGeneratedModule(
   options: SwiftEmitOptions,
   swiftVersion: '5' | '6',
 ): { status: number | null; output: string; source: string } {
-  const source = emitSwiftContract(accessToken, 'fixtures', undefined, 'BridgeKit', options).content;
+  const source = emitSwiftContract(
+    accessToken,
+    'fixtures',
+    undefined,
+    'BridgeKit',
+    options,
+  ).content;
   const workspace = makeWorkspace(`access-${options.accessLevel ?? 'internal'}-${swiftVersion}`);
   const stubs = buildHostLikeStubModule();
   const generatedPath = path.join(workspace, 'Generated.swift');
@@ -250,9 +256,19 @@ function compileGeneratedModule(
   const emit = spawnSync(
     '/usr/bin/swiftc',
     [
-      '-emit-module', '-parse-as-library', '-module-name', 'Generated', '-swift-version', swiftVersion,
-      ...strict, ...pkg, '-I', stubs, generatedPath,
-      '-emit-module-path', path.join(workspace, 'Generated.swiftmodule'),
+      '-emit-module',
+      '-parse-as-library',
+      '-module-name',
+      'Generated',
+      '-swift-version',
+      swiftVersion,
+      ...strict,
+      ...pkg,
+      '-I',
+      stubs,
+      generatedPath,
+      '-emit-module-path',
+      path.join(workspace, 'Generated.swiftmodule'),
     ],
     { cwd: repoRoot, encoding: 'utf8' },
   );
@@ -261,7 +277,18 @@ function compileGeneratedModule(
   }
   const consume = spawnSync(
     '/usr/bin/swiftc',
-    ['-typecheck', '-swift-version', swiftVersion, ...strict, ...pkg, '-I', stubs, '-I', workspace, consumerPath],
+    [
+      '-typecheck',
+      '-swift-version',
+      swiftVersion,
+      ...strict,
+      ...pkg,
+      '-I',
+      stubs,
+      '-I',
+      workspace,
+      consumerPath,
+    ],
     { cwd: repoRoot, encoding: 'utf8' },
   );
   return { status: consume.status, output: `${consume.stdout}\n${consume.stderr}`, source };
