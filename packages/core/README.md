@@ -391,10 +391,10 @@ Then:
 
 1. Generate host contracts: `bridgekit generate --platform swift --out-dir ios/HostApp/Generated`
 2. Package RN: `pnpm package:ios`
-3. In the **host** Xcode project, add the remote package. URL `https://github.com/gamitolab/bridgekit.git`, exact tag `0.3.0-alpha.5`, product `BridgeKit`, package `bridgekit`:
+3. In the **host** Xcode project, add the remote package. URL `https://github.com/gamitolab/bridgekit.git`, exact tag `0.3.0-alpha.6`, product `BridgeKit`, package `bridgekit`:
 
 ```swift
-.package(url: "https://github.com/gamitolab/bridgekit.git", exact: "0.3.0-alpha.5")
+.package(url: "https://github.com/gamitolab/bridgekit.git", exact: "0.3.0-alpha.6")
 .product(name: "BridgeKit", package: "bridgekit")
 ```
 
