@@ -98,10 +98,25 @@ export function Async(a: AnySchema, b?: AnySchema | AsyncOpts, c?: AsyncOpts): Q
 }
 
 // ---- Void (fire) -----------------------------------------------------------
+// Fire-and-forget: the call returns `void`, never throws and never rejects. A
+// failure (no provider method, provider error, invalid params, transport error)
+// is dropped and reported in every build: `diagnostics.getCounters().firesDropped`
+// grows, one `console.warn` per contract.member and failure code, and
+// `diagnostics.onFireDropped(listener)` sees every drop.
+//
+// Use `Async` instead when the caller must know the call succeeded (it needs the
+// outcome, has to retry, or must show an error to the user): `Async` rejects
+// with a typed BridgeError. A `Void` failure is only visible to diagnostics.
 
-/** Fire-and-forget — no params. */
+/**
+ * Fire-and-forget — no params. Never throws or rejects; failures are reported through
+ * `diagnostics.onFireDropped`. Use `Async` when the caller must handle a failure.
+ */
 export function Void(): FireDescriptor;
-/** Fire-and-forget — with params. */
+/**
+ * Fire-and-forget — with params. Never throws or rejects; failures are reported through
+ * `diagnostics.onFireDropped`. Use `Async` when the caller must handle a failure.
+ */
 export function Void<P extends ObjectSchema>(params: P): FireWithParamsDescriptor<P>;
 export function Void(params?: ObjectSchema): FireDescriptor {
   return params === undefined ? { kind: 'fire' } : { kind: 'fire', params };

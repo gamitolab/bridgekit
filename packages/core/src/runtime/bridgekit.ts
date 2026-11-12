@@ -533,16 +533,15 @@ export class BridgeKitJs {
                 return;
               }
               // --- FALL-THROUGH: transport path ---
+              const dropFire = (code: BridgeError['code'], message: string) => {
+                diagnostics.reportFireDropped({ contractId: desc.id, member: prop, code, message });
+              };
               let payload: unknown;
               try {
                 payload = _encodePayload(methodDesc, params);
               } catch (err) {
-                diagnostics.incrementFiresDropped();
-                if (isBridgeKitDev()) {
-                  console.warn(
-                    `[bridgekit] fire ${desc.id}.${prop} dropped: ${_encodeBridgeError(err, desc.id, prop, scope).message}`,
-                  );
-                }
+                const error = _encodeBridgeError(err, desc.id, prop, scope);
+                dropFire(error.code, error.message);
                 return;
               }
               const env = {
@@ -555,19 +554,21 @@ export class BridgeKitJs {
                 epoch: this._epoch,
                 contractHash: contract.hash,
               };
-              this._transport
-                .invoke(env)
-                .then((res) => {
-                  if (!res.ok) {
-                    diagnostics.incrementFiresDropped();
-                    if (isBridgeKitDev()) {
-                      console.warn(`[bridgekit] fire ${desc.id}.${prop} failed: ${res.code}`);
-                    }
-                  }
-                })
-                .catch(() => {
-                  diagnostics.incrementFiresDropped();
-                });
+              let invocation: Promise<ResultEnvelope>;
+              try {
+                invocation = this._transport.invoke(env);
+              } catch (err) {
+                dropFire('PROVIDER_ERROR', `transport invoke threw: ${String(err)}`);
+                return;
+              }
+              invocation.then(
+                (res) => {
+                  if (!res.ok) dropFire(res.code, res.message);
+                },
+                (err: unknown) => {
+                  dropFire('PROVIDER_ERROR', `transport invoke rejected: ${String(err)}`);
+                },
+              );
             };
           }
 
