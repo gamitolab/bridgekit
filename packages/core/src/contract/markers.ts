@@ -185,6 +185,16 @@ export interface StateHandle<V> {
   subscribe(cb: (v: V) => void): () => void;
 }
 
+/**
+ * Per-call options for an `Async` member.
+ *
+ * - `timeoutMs`: overrides the member's timeout; `null` disables it.
+ * - `signal`: JS-side only. Aborting rejects the promise with CANCELLED and releases
+ *   the JS bookkeeping (abort listener, timeout timer); nothing is sent to the
+ *   provider, which keeps running. Its late result, success or failure, is discarded
+ *   without an unhandled rejection. An already-aborted signal rejects at once and the
+ *   call never reaches the provider. Do not rely on abort to stop native work.
+ */
 export interface CallOpts {
   timeoutMs?: number | null;
   signal?: AbortSignal;

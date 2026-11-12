@@ -218,6 +218,15 @@ export function getAmbientScope(): BridgeScope {
 
 // ---- BridgeCallOpts -------------------------------------------------------
 
+/**
+ * Per-call options for an Async member.
+ *
+ * `signal` is JS-side only: aborting rejects the returned promise with CANCELLED and
+ * releases the JS bookkeeping (abort listener, timeout timer), but nothing is sent to
+ * the provider, which keeps running. Its late result, success or failure, is
+ * discarded without an unhandled rejection. An already-aborted signal rejects at
+ * once and the call never reaches the provider.
+ */
 export interface BridgeCallOpts {
   timeoutMs?: number | null;
   signal?: AbortSignal;
@@ -696,6 +705,16 @@ export class BridgeKitJs {
                   ? methodDesc.timeoutMs
                   : undefined;
 
+            // An already-aborted signal never reaches native (AbortSignal is JS-side only).
+            if (callOpts?.signal?.aborted) {
+              return Promise.reject(
+                createBridgeError(
+                  'CANCELLED',
+                  '[bridgekit] CANCELLED: AbortSignal already aborted',
+                ),
+              );
+            }
+
             let invocation = this._transport.invoke(env);
 
             let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -722,15 +741,6 @@ export class BridgeKitJs {
 
             if (callOpts?.signal) {
               const signal = callOpts.signal;
-              if (signal.aborted) {
-                if (timerId !== undefined) clearTimeout(timerId);
-                return Promise.reject(
-                  createBridgeError(
-                    'CANCELLED',
-                    '[bridgekit] CANCELLED: AbortSignal already aborted',
-                  ),
-                );
-              }
               abortSignal = signal;
               invocation = Promise.race([
                 invocation,
