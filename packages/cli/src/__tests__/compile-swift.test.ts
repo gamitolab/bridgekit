@@ -146,9 +146,50 @@ function writeGeneratedWithRuntimeStubs(generatedPath: string, destPath: string)
   writeFileSync(destPath, `${swiftBridgeKitStubs()}\n${generated}`, 'utf8');
 }
 
+// Host-like typecheck. The committed facade re-exports Foundation (its umbrella
+// header imports it with `export *`) and the stub files start with
+// `import Foundation`, so both hid a generated file that used NSNull without
+// importing Foundation. A host on the SPM BridgeKit module gets no implicit
+// Foundation: build the stubs as a separate `BridgeKit` module (no re-export)
+// and typecheck the generated file against it, as a host target compiles it.
+function expectHostLikeTypecheck(generatedPath: string): void {
+  const workspace = makeWorkspace('host-like');
+  const stubsPath = path.join(workspace, 'BridgeKit.swift');
+  writeFileSync(stubsPath, swiftBridgeKitStubs(), 'utf8');
+  const emit = spawnSync(
+    '/usr/bin/swiftc',
+    [
+      '-emit-module',
+      '-parse-as-library',
+      '-module-name',
+      'BridgeKit',
+      '-swift-version',
+      '5',
+      stubsPath,
+      '-emit-module-path',
+      path.join(workspace, 'BridgeKit.swiftmodule'),
+    ],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  if (emit.status !== 0) {
+    throw new Error(`stub BridgeKit module failed to build:\n${emit.stderr}`);
+  }
+  for (const swiftVersion of ['5', '6']) {
+    const args = ['-typecheck', '-swift-version', swiftVersion, '-I', workspace, generatedPath];
+    if (swiftVersion === '6') args.splice(3, 0, '-strict-concurrency=complete');
+    const check = spawnSync('/usr/bin/swiftc', args, { cwd: repoRoot, encoding: 'utf8' });
+    if (check.status !== 0) {
+      throw new Error(
+        `Host-like Swift ${swiftVersion} typecheck failed (${check.status}):\n${check.stdout}\n${check.stderr}`,
+      );
+    }
+  }
+}
+
 function expectSwift5AndSwift6MainActor(generatedPath: string): void {
   const swift5 = swiftcTypecheck(generatedPath);
   expect(swift5.status).toBe(0);
+  expectHostLikeTypecheck(generatedPath);
 
   const workspace = makeWorkspace('swift6-mainactor');
   const combined = path.join(workspace, 'GeneratedWithStubs.swift');
@@ -912,6 +953,7 @@ describeOnMac('Swift real compiler harness', () => {
 
     expect(result.status).toBe(0);
     expect(output.trim()).toBe('');
+    expectHostLikeTypecheck(swiftFile as string);
   });
 
   it('executes CLI-02 Swift state provider encode and caller decode round-trip', () => {
@@ -967,6 +1009,7 @@ describeOnMac('Swift real compiler harness', () => {
       expect(result.status).toBe(0);
       expect(`${result.stdout}\n${result.stderr}`.trim()).toBe('');
     }
+    for (const swiftFile of swiftFiles) expectHostLikeTypecheck(swiftFile);
   });
 
   it('typechecks an N0c ping/dismiss/state contract in Swift 5 and Swift 6 + MainActor', () => {
@@ -1186,6 +1229,7 @@ export const StateLoose = defineContract('compile.state-loose', {
     const result = swiftcTypecheck(swiftFile as string);
 
     expect(result.status).toBe(0);
+    expectHostLikeTypecheck(swiftFile as string);
   });
 
   it('executes B-02 Swift decode of nested null as present nil, NSNull and absent key', () => {

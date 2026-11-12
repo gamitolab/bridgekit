@@ -3,6 +3,7 @@
 // Contract hash: d0f9e5e7
 
 import BridgeKit
+import Foundation
 
 #if swift(>=6.0)
 nonisolated private func bridgeKitYieldSending<T>(_ continuation: AsyncStream<T>.Continuation, _ value: T) {
