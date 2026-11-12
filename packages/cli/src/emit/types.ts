@@ -489,6 +489,11 @@ export class KotlinTypeEmitter {
     return { typeName: nullable ? `${sealedName}?` : sealedName, declarations: [], nullable };
   }
 
+  /** Names of the top-level declarations emitted so far, in emission order. */
+  getDeclarationNames(): string[] {
+    return [...this.declarations.keys()];
+  }
+
   getDeclarations(): string[] {
     return Array.from(this.declarations.values());
   }

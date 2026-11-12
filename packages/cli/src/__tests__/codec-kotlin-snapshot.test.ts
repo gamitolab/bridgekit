@@ -76,7 +76,7 @@ describe('Kotlin codec snapshots', () => {
     const kotlin = emitRecordContract();
 
     expect(kotlin).toContain(
-      'k.toString() to ((v as? String) ?: throw BridgeKitDecodeException("values", "String"))',
+      'k0.toString() to ((v0 as? String) ?: throw BridgeKitDecodeException((if (path.isEmpty()) "values" else path + ".values") + "." + k0, "String"))',
     );
   });
 
@@ -87,11 +87,11 @@ describe('Kotlin codec snapshots', () => {
       '"getCounter" -> {\n                    impl.getCounter().toString()\n                }',
     );
     expect(kotlin).toContain(
-      'return when (val v = result) { is String -> v.toLong(); else -> throw BridgeKitDecodeException("result", "Long") }',
+      'return when (val v = result) { is String -> v.toLongOrNull() ?: throw BridgeKitDecodeException("result", "Long"); else -> throw BridgeKitDecodeException("result", "Long") }',
     );
     expect(kotlin).toContain('map["count"] = value.count.toString()');
     expect(kotlin).toContain(
-      'count = when (val v = raw["count"]) { is String -> v.toLong(); else -> throw BridgeKitDecodeException("count", "Long") },',
+      'count = when (val v = raw["count"]) { is String -> v.toLongOrNull() ?: throw BridgeKitDecodeException((if (path.isEmpty()) "count" else path + ".count"), "Long"); else -> throw BridgeKitDecodeException((if (path.isEmpty()) "count" else path + ".count"), "Long") },',
     );
   });
 
@@ -110,11 +110,13 @@ describe('Kotlin codec snapshots', () => {
       `is ChooseResult.Opt1 -> mapOf("@t" to "${objectTag}", "@v" to FixtureCodecCodecs.encodeChooseResultOpt1(value.value))`,
     );
     expect(kotlin).toContain(
-      'val tag = raw["@t"] as? String ?: throw BridgeKitDecodeException("@t", "ChooseResult")',
+      'val tag = raw["@t"] as? String ?: throw BridgeKitDecodeException((if (path.isEmpty()) "@t" else path + ".@t"), "ChooseResult")',
     );
     expect(kotlin).toContain(`"${stringTag}" -> ChooseResult.Opt0(`);
     expect(kotlin).toContain(`"${objectTag}" -> ChooseResult.Opt1(`);
-    expect(kotlin).toContain('else -> throw BridgeKitDecodeException("@t=$tag", "ChooseResult")');
+    expect(kotlin).toContain(
+      'else -> throw BridgeKitDecodeException((if (path.isEmpty()) "@t" else path + ".@t") + "=" + tag, "ChooseResult")',
+    );
     expect(kotlin).toContain('val v = raw["@v"]');
     expect(kotlin).not.toContain('"@k"');
   });
