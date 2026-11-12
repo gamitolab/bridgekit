@@ -76,6 +76,20 @@ where `<version>` is the CLI version that wrote it (files from releases before
 version passes when the rest of the file is identical. When a CLI upgrade
 changes generated code, the body differs and `--check` fails as usual.
 
+### Type-name collisions
+
+Generated type names come from member names (`get` → `GetParams`,
+`GetResult`) without a contract prefix, and are never renamed (renaming would
+break hosts on regenerate). When several contracts share one output package
+(`--package`), `generate` and `--check` therefore fail before writing anything
+if two contracts declare the same type name, naming both contracts and
+members. Resolve it by generating one of the contracts in its own run with a
+different `--package`, or by renaming one of the members. A generated type
+that shadows a type the generated code itself uses (`String`, `Map`, `List`,
+`Instant`, …) also fails; one that shadows another common Kotlin type
+(`Error`, `Result`, `Pair`, …) only prints a warning, because it compiles but
+host code in that package then sees the generated type.
+
 ### `bridgekit.lock`
 
 ```json

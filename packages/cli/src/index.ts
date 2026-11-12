@@ -10,7 +10,12 @@ import { checkDrift, listPrunableGeneratedOrphans } from './check.js';
 import { CliError } from './cliError.js';
 import { runCompat } from './compat.js';
 import { resolveContractNames } from './emit/assemble.js';
-import { contractIdToPackage, emitKotlinContract } from './emit/kotlin.js';
+import {
+  contractIdToPackage,
+  emitKotlinContract,
+  findKotlinTypeCollisions,
+  type KotlinEmitResult,
+} from './emit/kotlin.js';
 import { emitSwiftContract } from './emit/swift.js';
 import type { RawContractToken } from './load.js';
 import { loadContractsFromFile } from './load.js';
@@ -183,6 +188,35 @@ function pruneGeneratedOrphans(
   return removed;
 }
 
+/**
+ * Emit Kotlin for every contract and fail before anything is written (or checked)
+ * when two generated types share a name in one package or shadow a Kotlin type the
+ * generated code uses (B-30). Existing names are never changed.
+ */
+function emitKotlinWithCollisionCheck(
+  tokens: RawContractToken[],
+  contractNames: Map<string, string>,
+  opts: BridgekitOptions,
+): KotlinEmitResult[] {
+  const results = tokens.map((token) =>
+    emitKotlinContract(
+      token,
+      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
+      contractNames.get(token.descriptor.id),
+    ),
+  );
+  const report = findKotlinTypeCollisions(results);
+  for (const warning of report.warnings) {
+    process.stderr.write(warn(`Warning: ${warning}\n`));
+  }
+  if (report.errors.length > 0) {
+    throw new CliError(
+      `Generated Kotlin type names collide:\n${report.errors.map((e) => `  ${e}`).join('\n')}`,
+    );
+  }
+  return results;
+}
+
 async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number> {
   // Validate --into if provided
   if (opts.into !== undefined) {
@@ -224,22 +258,17 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
 
   // Emit contracts (Kotlin or Swift)
   const contractNames = resolveContractNames(tokens.map((token) => token.descriptor.id));
-  const emitResults = tokens.map((token) => {
-    const className = contractNames.get(token.descriptor.id);
-    if (opts.platform === 'swift') {
-      return emitSwiftContract(
-        token,
-        contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
-        className,
-        opts.moduleName,
-      );
-    }
-    return emitKotlinContract(
-      token,
-      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
-      className,
-    );
-  });
+  const emitResults =
+    opts.platform === 'swift'
+      ? tokens.map((token) =>
+          emitSwiftContract(
+            token,
+            contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
+            contractNames.get(token.descriptor.id),
+            opts.moduleName,
+          ),
+        )
+      : emitKotlinWithCollisionCheck(tokens, contractNames, opts);
 
   // Build lock
   const lock = buildLock(tokens, opts.platform);
