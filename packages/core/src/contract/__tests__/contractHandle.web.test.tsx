@@ -334,8 +334,10 @@ describe('reserved consumer member names', () => {
   test.each([
     ['method', 'isProvided'],
     ['method', 'state'],
+    ['method', 'supports'],
     ['stream', 'isProvided'],
     ['stream', 'state'],
+    ['stream', 'supports'],
   ])('defineContract rejects a %s named "%s"', (kind, name) => {
     const shape =
       kind === 'method'
@@ -344,6 +346,27 @@ describe('reserved consumer member names', () => {
     expect(() =>
       defineContract(`contract-handle.reserved-${kind}-${name.toLowerCase()}.test`, shape),
     ).toThrow(`reserved`);
+  });
+
+  test('the reserved-name error lists every reserved consumer member', () => {
+    expect(() =>
+      defineContract('contract-handle.reserved-message.test', {
+        methods: { supports: Async(t.string()) },
+      } as never),
+    ).toThrow(
+      '[bridgekit] defineContract("contract-handle.reserved-message.test"): methods.supports uses a reserved name. ' +
+        'The contract consumer already exposes "isProvided", "state", "supports"; rename this member.',
+    );
+  });
+
+  test('a state key named supports stays a state handle; supports() is still the capability check', () => {
+    const C = defineContract('contract-handle.reserved-state-supports.test', {
+      state: { supports: State(t.boolean(), true) },
+    });
+    const { bridgekit } = createTestBridge();
+    const host = C.getState(bridgekit);
+    expect(host.state.supports.get()).toBe(true);
+    expect(host.supports('supports')).toBeUndefined();
   });
 
   test('a state key named isProvided stays a state handle (no collision under .state)', () => {

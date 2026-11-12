@@ -20,7 +20,7 @@ import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
 import type { Registry } from './registry';
 import { serializeScope } from './registry';
-import type { BridgeTransport } from './transport';
+import type { BridgeTransport, MemberHashes } from './transport';
 
 /**
  * Status of a state mirror value.
@@ -395,6 +395,8 @@ export class LocalStateMirror<T> {
 export interface NativeReadinessEntry {
   contractId: string;
   scope: BridgeScope;
+  /** Host-declared member hashes (G-05); undefined = no member info (older host). */
+  memberHashes?: MemberHashes;
 }
 
 export interface NativeReadinessDelta extends NativeReadinessEntry {
@@ -424,16 +426,21 @@ function candidateScopes(scope: BridgeScope): BridgeScope[] {
 /** Consumer-side mirror for native provider readiness, hydrated from connect and deltas. */
 export class NativeReadinessMirror {
   private readonly _records = new Map<string, NativeReadinessRecord>();
+  // Kept apart from _records so dump() and subscriber payloads stay unchanged.
+  private readonly _memberHashes = new Map<string, MemberHashes>();
   private readonly _subscribers = new Set<NativeReadinessSubscriber>();
 
   hydrate(entries: NativeReadinessEntry[]): void {
     const previous = new Map(this._records);
     const nextKeys = new Set<string>();
     this._records.clear();
+    this._memberHashes.clear();
     for (const entry of entries) {
       const scopeKey = serializeScope(entry.scope);
       const key = this._key(entry.contractId, scopeKey);
       nextKeys.add(key);
+      if (entry.memberHashes !== undefined) this._memberHashes.set(key, entry.memberHashes);
+      else this._memberHashes.delete(key);
       this._records.set(key, {
         contractId: entry.contractId,
         provided: true,
@@ -462,6 +469,12 @@ export class NativeReadinessMirror {
       seq: delta.seq,
     };
     this._records.set(key, next);
+    // A provide replaces the member info (none when the delta carries none); unprovide drops it.
+    if (delta.op === 'provide' && delta.memberHashes !== undefined) {
+      this._memberHashes.set(key, delta.memberHashes);
+    } else {
+      this._memberHashes.delete(key);
+    }
     this._notify(next);
   }
 
@@ -470,6 +483,19 @@ export class NativeReadinessMirror {
       const record = this._records.get(this._key(contractId, serializeScope(candidate)));
       return record?.provided === true;
     });
+  }
+
+  /**
+   * Member hashes of the native provider that `isProvided` resolves for this scope: the
+   * first provided candidate scope (instance, feature, global). Undefined when no native
+   * provider is live there or it sent no member info.
+   */
+  memberHashesFor(contractId: string, scope: BridgeScope): MemberHashes | undefined {
+    for (const candidate of candidateScopes(scope)) {
+      const key = this._key(contractId, serializeScope(candidate));
+      if (this._records.get(key)?.provided === true) return this._memberHashes.get(key);
+    }
+    return undefined;
   }
 
   subscribe(cb: NativeReadinessSubscriber): () => void {

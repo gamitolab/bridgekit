@@ -13,7 +13,11 @@ import type { AnySchema, Infer, ObjectSchema } from './schema';
 import { t } from './schema';
 
 // Names the consumer object (Contract() / Contract.getState()) defines itself.
-const RESERVED_CONSUMER_MEMBERS: readonly ReservedConsumerMember[] = ['isProvided', 'state'];
+const RESERVED_CONSUMER_MEMBERS: readonly ReservedConsumerMember[] = [
+  'isProvided',
+  'state',
+  'supports',
+];
 
 // ---- method descriptors ---------------------------------------------------
 
@@ -346,7 +350,7 @@ export function defineContract(
       if (Object.hasOwn(members, name)) {
         throw new Error(
           `[bridgekit] defineContract("${id}"): ${section}.${name} uses a reserved name. ` +
-            `The contract consumer already exposes ${RESERVED_CONSUMER_MEMBERS.map((n) => `"${n}"`).join(' and ')}; ` +
+            `The contract consumer already exposes ${RESERVED_CONSUMER_MEMBERS.map((n) => `"${n}"`).join(', ')}; ` +
             'rename this member.',
         );
       }

@@ -10,7 +10,7 @@ import type { AnySchema } from '../contract/schema';
 import { diagnostics } from './diagnostics';
 import { type Binding, type Registry, serializeScope } from './registry';
 import type { NativeReadinessMirror } from './stateMirror';
-import type { BridgeTransport, JsDispatcher } from './transport';
+import type { BridgeTransport, JsDispatcher, ReadinessEnvelope } from './transport';
 
 type StreamProducerEntry = {
   generationToken?: ReplayGenerationToken;
@@ -107,7 +107,7 @@ export class Dispatcher implements JsDispatcher {
   private _streamLatestValues = new Map<string, StreamLatestEntry>();
   private _liveReplayGenerations = new Set<ReplayGenerationToken>();
   private _isReadinessHydrating = false;
-  private _readinessHydrationQueue: Array<CallEnvelope & { op: 'provide' | 'unprovide' }> = [];
+  private _readinessHydrationQueue: Array<ReadinessEnvelope & { op: 'provide' | 'unprovide' }> = [];
 
   constructor(
     private readonly _registry: Registry,
@@ -392,7 +392,8 @@ export class Dispatcher implements JsDispatcher {
 
   onStateWrite(env: CallEnvelope): ResultEnvelope {
     if (env.op === 'provide' || env.op === 'unprovide') {
-      this._applyReadinessDelta({ ...env, op: env.op });
+      // Native readiness deltas may carry the host's member hashes (ReadinessEnvelope).
+      this._applyReadinessDelta({ ...(env as ReadinessEnvelope), op: env.op });
       return { ok: true };
     }
 
@@ -499,7 +500,7 @@ export class Dispatcher implements JsDispatcher {
     return this._opts.strictHashCheck === true ? { ok: false, result } : { ok: true };
   }
 
-  private _applyReadinessDelta(env: CallEnvelope & { op: 'provide' | 'unprovide' }): void {
+  private _applyReadinessDelta(env: ReadinessEnvelope & { op: 'provide' | 'unprovide' }): void {
     if (this._isReadinessHydrating) {
       this._readinessHydrationQueue.push(env);
       return;
@@ -514,6 +515,7 @@ export class Dispatcher implements JsDispatcher {
       contractId: env.contractId,
       scope: env.scope,
       seq: env.seq,
+      memberHashes: env.memberHashes,
     });
   }
 
