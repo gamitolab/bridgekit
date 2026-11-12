@@ -1,0 +1,185 @@
+name: iOS Brownfield Package
+
+# Packages apps/example-callstack-brownfield the way a real brownfield host does,
+# then builds the Node-free native host against the result:
+#
+#   1. xcodegen generate         (ios/project.yml: ReactNativeFramework + RNAppHost)
+#   2. pod install               (Podfile sets BRIDGEKIT_HOST_PROVIDES_RUNTIME=1)
+#   3. pnpm package:ios          (brownfield package:ios, Release, device + simulator
+#                                 XCFrameworks under ios/.brownfield/package/build)
+#   4. xcodegen + xcodebuild     (ios/HostApp: links those XCFrameworks + the local
+#                                 BridgeKit Swift package, compiles the generated
+#                                 contract Swift, Release, simulator, unsigned)
+#
+# Why it exists: two regressions reached a fix branch while every fast check
+# was green, and only a Release package caught them:
+#   - generated Swift missing `import Foundation` (compiled only in step 4:
+#     package:ios builds ReactNativeFramework, not ios/HostApp/Generated);
+#   - ios/nitro/AnyMapCodec.swift breaking the whole-module Release type-check of
+#     the BridgeKitNitro pod when NitroModules is built with library evolution in
+#     a brownfield framework graph (step 3). ios-nitro.yml builds Debug in a
+#     plain app graph and cannot see that.
+#
+# Expected runner time: 35-60 minutes on a GitHub-hosted macOS runner (two
+# Release archives of React Native from source plus Hermes, then the host
+# build). It is not on every pull request: it runs when something that can break
+# packaging changes, on main, on every core release (release.yml calls it), and
+# on demand.
+#
+# Caching: only the CocoaPods download cache, keyed on the example's
+# Podfile.lock. Pods/, DerivedData and the .brownfield output are NOT cached:
+# they embed the BridgeKit sources under test, and a stale copy could hide
+# exactly the regressions this job exists to catch.
+on:
+  pull_request:
+    paths:
+      - 'packages/core/ios/**'
+      - 'packages/core/nitrogen/**'
+      - 'packages/core/nitro.json'
+      - 'packages/core/BridgeKitNitro.podspec'
+      - 'packages/core/Package.swift'
+      - 'packages/core/scripts/**'
+      - 'packages/core/plugin/**'
+      - 'packages/cli/src/emit/swift*'
+      - 'apps/example-callstack-brownfield/**'
+      - 'Package.swift'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/ios-brownfield-package.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/core/ios/**'
+      - 'packages/core/nitrogen/**'
+      - 'packages/core/nitro.json'
+      - 'packages/core/BridgeKitNitro.podspec'
+      - 'packages/core/Package.swift'
+      - 'packages/core/scripts/**'
+      - 'packages/core/plugin/**'
+      - 'packages/cli/src/emit/swift*'
+      - 'apps/example-callstack-brownfield/**'
+      - 'Package.swift'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/ios-brownfield-package.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (release.yml passes the release commit)'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+
+concurrency:
+  group: ios-brownfield-package-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 22.15.0
+  EXAMPLE: apps/example-callstack-brownfield
+  LANG: en_US.UTF-8
+  LC_ALL: en_US.UTF-8
+
+jobs:
+  package:
+    name: Package Callstack brownfield example (Release) + build host
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # xcodegen is not on the GitHub macOS images; CocoaPods is.
+      - name: Install xcodegen
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+
+      - name: Report toolchain
+        run: |
+          xcodebuild -version
+          swiftc --version
+          pod --version
+          xcodegen --version
+          node --version
+
+      # Regenerate the host's contract Swift with the CLI under test, so step 4
+      # compiles what the emitter produces now, not only what was committed.
+      - name: Build core + CLI and regenerate host Swift
+        run: |
+          set -euo pipefail
+          pnpm --filter @gamitolab/bridgekit build
+          pnpm --filter @gamitolab/bridgekit-cli build
+          pnpm --filter bridgekit-example-callstack-brownfield generate:ios
+
+      - name: Generate the RN workspace project (xcodegen)
+        working-directory: ${{ env.EXAMPLE }}/ios
+        run: xcodegen generate --spec project.yml
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('apps/example-callstack-brownfield/ios/Podfile.lock') }}
+          restore-keys: cocoapods-${{ runner.os }}-
+
+      - name: pod install (host-provides-runtime mode)
+        working-directory: ${{ env.EXAMPLE }}/ios
+        run: pod install
+
+      - name: Package XCFrameworks (Release, device + simulator)
+        working-directory: ${{ env.EXAMPLE }}
+        run: pnpm package:ios
+
+      - name: List packaged XCFrameworks
+        working-directory: ${{ env.EXAMPLE }}/ios/.brownfield/package/build
+        run: |
+          set -euo pipefail
+          ls -1
+          test -d ReactNativeFramework.xcframework
+          test -d ReactBrownfield.xcframework
+
+      # Informational: in host-provides-runtime mode the packaged framework must
+      # not define the public runtime's BKTransport* seam (the host does), only
+      # reference it. Reported, not enforced, until a first run shows the
+      # exact symbol layout of the packaged static framework.
+      - name: Report BKTransport seam symbols in the packaged framework
+        working-directory: ${{ env.EXAMPLE }}/ios/.brownfield/package/build
+        run: |
+          set -uo pipefail
+          for bin in ReactNativeFramework.xcframework/*/ReactNativeFramework.framework/ReactNativeFramework; do
+            [ -f "$bin" ] || continue
+            defined="$(nm -gU "$bin" 2>/dev/null | grep -c ' _BKTransport' || true)"
+            undefined="$(nm -gu "$bin" 2>/dev/null | grep -c '_BKTransport' || true)"
+            echo "$bin: defined _BKTransport*=$defined undefined _BKTransport*=$undefined"
+          done
+
+      - name: Generate the native host project (xcodegen)
+        working-directory: ${{ env.EXAMPLE }}/ios/HostApp
+        run: xcodegen generate --spec project.yml
+
+      # The host is Node-free and pod-free: packaged XCFrameworks + the local
+      # BridgeKit Swift package. Simulator build, no signing needed.
+      - name: Build the native host against the package (Release, simulator)
+        working-directory: ${{ env.EXAMPLE }}/ios/HostApp
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project HostApp.xcodeproj \
+            -scheme HostApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/hostapp-dd" \
+            CODE_SIGNING_ALLOWED=NO
