@@ -13,7 +13,6 @@
 
 import type { AnyMap } from 'react-native-nitro-modules';
 import { NitroModules } from 'react-native-nitro-modules';
-
 import type { CallEnvelope, ResultEnvelope } from '../contract/protocol';
 import type { BridgeHost } from '../specs/BridgeHost.nitro';
 import type { BridgeState } from '../specs/BridgeState.nitro';
@@ -29,6 +28,7 @@ import type {
   ReadinessEnvelope,
   StateSnapshotEntry,
 } from './transport';
+import { wireScope } from './wireScope';
 
 // ---- AnyMap helpers ---------------------------------------------------------
 
@@ -40,7 +40,7 @@ function envelopeToMap(env: CallEnvelope): Record<string, unknown> {
     member: env.member,
     correlationId: env.correlationId,
     epoch: env.epoch,
-    scope: env.scope as unknown,
+    scope: wireScope(env.scope) as unknown,
   };
   if (env.payload !== undefined) {
     map.payload = env.payload;
@@ -91,7 +91,7 @@ function resultToMap(res: ResultEnvelope): Record<string, unknown> {
   };
   if (res.contractId !== undefined) map.contractId = res.contractId;
   if (res.member !== undefined) map.member = res.member;
-  if (res.scope !== undefined) map.scope = res.scope;
+  if (res.scope !== undefined) map.scope = wireScope(res.scope);
   if (res.details !== undefined) map.details = res.details;
   return map;
 }

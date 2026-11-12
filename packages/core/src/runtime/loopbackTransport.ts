@@ -20,6 +20,7 @@ import { nextCorrelationId } from './correlationId';
 import { toEnvelopeNumber } from './envelopeNumbers';
 import { serializeScope } from './registry';
 import type { BridgeTransport, ConnectResult, JsDispatcher, StateSnapshotEntry } from './transport';
+import { wireScope } from './wireScope';
 
 // ---- Nitro AnyMap wire ------------------------------------------------------
 
@@ -89,7 +90,7 @@ function envelopeToWire(env: CallEnvelope): Record<string, unknown> {
     member: env.member,
     correlationId: env.correlationId,
     epoch: env.epoch,
-    scope: env.scope as unknown,
+    scope: wireScope(env.scope) as unknown,
   };
   if (env.payload !== undefined) map.payload = env.payload;
   if (env.contractHash !== undefined) map.contractHash = env.contractHash;
@@ -130,7 +131,7 @@ function crossResult(res: ResultEnvelope): ResultEnvelope {
     map.message = res.message;
     if (res.contractId !== undefined) map.contractId = res.contractId;
     if (res.member !== undefined) map.member = res.member;
-    if (res.scope !== undefined) map.scope = res.scope;
+    if (res.scope !== undefined) map.scope = wireScope(res.scope);
     if (res.details !== undefined) map.details = res.details;
   }
   const out = crossWire(map) as Record<string, unknown>;
