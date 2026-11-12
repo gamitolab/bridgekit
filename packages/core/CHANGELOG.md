@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [0.3.0-alpha.6] - 2026-11-12
+
+### Added
+
 - Swift `BridgeState<Value>`: a thread-safe state holder (`value`, `update`,
   `values`) that publishes to the engine synchronously, in assignment order.
   It is the Swift counterpart of Kotlin's `MutableStateFlow`.
@@ -22,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - JS contract handle: `state.<key>.status()`, `isProvided()` and
   `Contract.getState(bridgekit)` to bind a consumer to a given instance, for
   example one from `createTestBridge()`.
+- `BridgeKitProvider` is public and exported from `@gamitolab/bridgekit/react`
+  and the package root, so an app can render its tree against a chosen bridge
+  (for example one from `createTestBridge()` with fake providers).
 - An Expo config plugin (`@gamitolab/bridgekit` in `plugins`) that sets
   host-provides-runtime mode and fails loudly when it cannot apply.
 - `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests` with NitroModules
@@ -34,8 +45,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `BridgeState<T>` instead of `AsyncStream<T>`. Regenerate bindings and hold
   each state in a `BridgeState`.
 
+- **Breaking (Android, implementers only):** `BridgeKitApi.provide` gained a
+  `dispatch` parameter. Call sites compile unchanged; a class that implements
+  `BridgeKitApi` itself, such as a hand-written fake, must add it.
+- `useBridge()` no longer lists `state` in its type; it was never present at
+  runtime. Read state through `useBridgeState` or the contract handle.
+- The iOS facade (`ios-facade`) is no longer verified by CI. It still ships,
+  and its check runs on demand (`RELEASING.md`).
+
 ### Fixed
 
+- The `BridgeKitNitro` pod compiles in whole-module Release builds when
+  NitroModules is built with library evolution, as in a packaged brownfield
+  framework. The first nested-null conversion broke that build.
+- The Callstack and Expo brownfield examples install, build and package again
+  (missing embedded frameworks, an unopenable host project, an iOS deployment
+  target below what Expo requires).
+- Android documentation states that `provide` runs the factory inside the call
+  when the contract declares state.
 - A JS state handle read with no subscriber returns the live native value and
   status through one synchronous read. Before, `get()` returned the contract's
   initial value until something subscribed.
