@@ -10,7 +10,16 @@ name: Release
 #   - the tag must match the package.json version exactly;
 #   - the version must not already exist on npm;
 #   - the CHANGELOG must document the version;
+#   - the tagged commit must be on main;
+#   - a CLI release needs the exact core version it pins to be on npm already;
+#   - the release runs every gate a pull request runs (ci-baseline.yml is called,
+#     not copied), plus the Nitro-layer tests and the brownfield Release package
+#     for core. The iOS facade workflow
+#     is manual-only and gates nothing (see RELEASING.md);
 #   - prereleases never move the `latest` dist-tag.
+#
+# After a core publish it creates the bare SPM tag (X.Y.Z, no prefix) on the
+# same commit, because the root Package.swift is consumed through that tag.
 
 on:
   push:
@@ -28,27 +37,28 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Read-only by default; the publish job adds id-token for npm provenance and
+# the SPM tag job adds contents: write. Called workflows inherit only this.
 permissions:
   contents: read
-  id-token: write # npm provenance
 
 env:
   NODE_VERSION: 22.15.0
 
 jobs:
-  # The full xcframework archive is too slow for pull requests, so this is where
-  # it is mandatory: a release must never ship a facade nobody rebuilt.
-  ios-facade:
-    if: startsWith(github.ref_name, 'core-v') || startsWith(inputs.tag, 'core-v')
-    uses: ./.github/workflows/ios-facade.yml
-
-  release:
-    name: Publish
-    needs: [ios-facade]
-    # `needs` on a conditional job would otherwise skip the release for cli-v tags.
-    if: always() && needs.ios-facade.result != 'failure' && needs.ios-facade.result != 'cancelled'
+  # Cheap checks first: a stray or malformed tag must not spend macOS minutes.
+  verify:
+    name: Verify tag
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      kind: ${{ steps.resolve.outputs.kind }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      pkg_dir: ${{ steps.resolve.outputs.pkg_dir }}
+      pkg_name: ${{ steps.resolve.outputs.pkg_name }}
+      version: ${{ steps.resolve.outputs.version }}
+      dist_tag: ${{ steps.resolve.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,12 +67,14 @@ jobs:
 
       - name: Resolve package from tag
         id: resolve
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="$TAG"
           case "$tag" in
-            core-v*) pkg_dir=packages/core; pkg_name='@gamitolab/bridgekit'; version="${tag#core-v}" ;;
-            cli-v*)  pkg_dir=packages/cli;  pkg_name='@gamitolab/bridgekit-cli'; version="${tag#cli-v}" ;;
+            core-v*) kind=core; pkg_dir=packages/core; pkg_name='@gamitolab/bridgekit'; version="${tag#core-v}" ;;
+            cli-v*)  kind=cli;  pkg_dir=packages/cli;  pkg_name='@gamitolab/bridgekit-cli'; version="${tag#cli-v}" ;;
             *) echo "::error::Unrecognised release tag '$tag'. Expected core-vX.Y.Z or cli-vX.Y.Z."; exit 1 ;;
           esac
 
@@ -75,39 +87,155 @@ jobs:
             *)         dist_tag=latest ;;
           esac
 
+          # The commit the tag names, not github.sha: on workflow_dispatch
+          # github.sha is the dispatching branch, not the release.
+          sha="$(git rev-parse "refs/tags/$tag^{commit}")"
+          if [ "$sha" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Checked-out HEAD is not the commit tag $tag points at ($sha)."
+            exit 1
+          fi
+
           {
+            echo "kind=$kind"
+            echo "tag=$tag"
+            echo "sha=$sha"
             echo "pkg_dir=$pkg_dir"
             echo "pkg_name=$pkg_name"
             echo "version=$version"
             echo "dist_tag=$dist_tag"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing $pkg_name@$version under dist-tag '$dist_tag'"
+          echo "Releasing $pkg_name@$version from $sha under dist-tag '$dist_tag'"
 
-      - name: Verify tag matches package.json version
+      - name: Verify tagged commit is on main
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+          TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          declared="$(node -p "require('./${{ steps.resolve.outputs.pkg_dir }}/package.json').version")"
-          if [ "$declared" != "${{ steps.resolve.outputs.version }}" ]; then
-            echo "::error::Tag says ${{ steps.resolve.outputs.version }} but ${{ steps.resolve.outputs.pkg_dir }}/package.json says $declared."
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then
+            echo "::error::$TAG points at $SHA, which is not on main. Merge the release commit to main first, then tag a commit on main."
+            exit 1
+          fi
+          echo "ok: $SHA is on main"
+
+      - name: Verify tag matches package.json version
+        env:
+          PKG_DIR: ${{ steps.resolve.outputs.pkg_dir }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          declared="$(node -p "require('./$PKG_DIR/package.json').version")"
+          if [ "$declared" != "$VERSION" ]; then
+            echo "::error::Tag says $VERSION but $PKG_DIR/package.json says $declared."
             exit 1
           fi
 
       - name: Verify version is not already published
+        env:
+          PKG_NAME: ${{ steps.resolve.outputs.pkg_name }}
+          VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           set -euo pipefail
-          if npm view "${{ steps.resolve.outputs.pkg_name }}@${{ steps.resolve.outputs.version }}" version >/dev/null 2>&1; then
-            echo "::error::${{ steps.resolve.outputs.pkg_name }}@${{ steps.resolve.outputs.version }} is already on npm."
+          if npm view "$PKG_NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::error::$PKG_NAME@$VERSION is already on npm."
             exit 1
           fi
 
       - name: Verify CHANGELOG documents this version
+        env:
+          PKG_DIR: ${{ steps.resolve.outputs.pkg_dir }}
+          VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           set -euo pipefail
-          changelog="${{ steps.resolve.outputs.pkg_dir }}/CHANGELOG.md"
-          if ! grep -qF "## [${{ steps.resolve.outputs.version }}]" "$changelog"; then
-            echo "::error::$changelog has no '## [${{ steps.resolve.outputs.version }}]' entry."
+          changelog="$PKG_DIR/CHANGELOG.md"
+          if ! grep -qF "## [$VERSION]" "$changelog"; then
+            echo "::error::$changelog has no '## [$VERSION]' entry."
             exit 1
           fi
+
+      # The CLI depends on core through `workspace:*`, which pnpm publishes as
+      # the exact version in packages/core/package.json at this commit. If that
+      # core version is not on npm, the published CLI cannot be installed.
+      - name: Verify the core version the CLI pins is already on npm
+        if: steps.resolve.outputs.kind == 'cli'
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          spec="$(node -p "require('./packages/cli/package.json').dependencies['@gamitolab/bridgekit']")"
+          core="$(node -p "require('./packages/core/package.json').version")"
+          case "$spec" in
+            workspace:*) pinned="$core" ;;
+            *) pinned="$spec" ;;
+          esac
+          if [ "$pinned" != "$VERSION" ]; then
+            echo "::error::cli-v$VERSION would depend on @gamitolab/bridgekit@$pinned. Both packages share one version (RELEASING.md); bump packages/core to $VERSION first."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if npm view "@gamitolab/bridgekit@$pinned" version >/dev/null 2>&1; then
+              echo "ok: @gamitolab/bridgekit@$pinned is on npm"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::@gamitolab/bridgekit@$pinned is not on npm. Release core first: push core-v$pinned, wait for its Release run to publish, then re-run this one."
+          exit 1
+
+  # The same jobs a pull request runs, for both packages: the CLI suite needs
+  # the jvm and swift jobs (Kotlin and Swift compiler harnesses) as much as core.
+  ci:
+    name: PR gates
+    needs: [verify]
+    uses: ./.github/workflows/ci-baseline.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
+  # Path-filtered on pull requests; unconditional for a core release.
+  ios-nitro:
+    needs: [verify]
+    if: needs.verify.outputs.kind == 'core'
+    uses: ./.github/workflows/ios-nitro.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
+  # Release-packages the Callstack brownfield example and builds its native
+  # host: the only check that sees whole-module Release builds of the
+  # BridgeKitNitro pod in a framework graph. A broken package is a broken release.
+  ios-brownfield-package:
+    needs: [verify]
+    if: needs.verify.outputs.kind == 'core'
+    uses: ./.github/workflows/ios-brownfield-package.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
+  release:
+    name: Publish
+    needs: [verify, ci, ios-nitro, ios-brownfield-package]
+    # ios-nitro and ios-brownfield-package are skipped for cli tags; for core
+    # both must succeed.
+    if: >-
+      always() &&
+      needs.verify.result == 'success' &&
+      needs.ci.result == 'success' &&
+      (needs.verify.outputs.kind == 'cli' ||
+       (needs.ios-nitro.result == 'success' && needs.ios-brownfield-package.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify checkout is the verified commit
+        env:
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
 
       - uses: pnpm/action-setup@v4
 
@@ -120,47 +248,79 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run Biome check
-        run: pnpm check
-
+      # Gates already ran in the `ci` job on this exact commit; this only
+      # produces the artifacts that get packed (prepack builds the package too).
       - name: Build workspaces
         run: pnpm build
 
-      - name: Typecheck workspaces
-        run: pnpm -r typecheck
-
-      - name: Run core test suites
-        run: |
-          pnpm --filter @gamitolab/bridgekit test:web
-          pnpm --filter @gamitolab/bridgekit test:native
-
-      - name: Verify generated bindings are in sync
-        run: |
-          pnpm --filter bridgekit-example generate --check
-          pnpm --filter bridgekit-example generate:ios --check
-          pnpm --filter bridgekit-example-callstack-brownfield generate --check
-          pnpm --filter bridgekit-example-callstack-brownfield generate:ios --check
-          pnpm --filter bridgekit-example-expo-brownfield generate --check
-          pnpm --filter bridgekit-example-expo-brownfield generate:ios --check
-
       - name: Publish to npm
-        working-directory: ${{ steps.resolve.outputs.pkg_dir }}
+        working-directory: ${{ needs.verify.outputs.pkg_dir }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
         run: |
           pnpm publish \
             --access public \
-            --tag "${{ steps.resolve.outputs.dist_tag }}" \
+            --tag "$DIST_TAG" \
             --no-git-checks \
             --provenance
 
       - name: Summary
+        env:
+          PKG_NAME: ${{ needs.verify.outputs.pkg_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          SHA: ${{ needs.verify.outputs.sha }}
         run: |
           {
             echo "### Published"
             echo
-            echo "- Package: \`${{ steps.resolve.outputs.pkg_name }}\`"
-            echo "- Version: \`${{ steps.resolve.outputs.version }}\`"
-            echo "- dist-tag: \`${{ steps.resolve.outputs.dist_tag }}\`"
-            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Package: \`$PKG_NAME\`"
+            echo "- Version: \`$VERSION\`"
+            echo "- dist-tag: \`$DIST_TAG\`"
+            echo "- Commit: \`$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Hosts consume the root Package.swift through a bare tag (`.package(url:...,
+  # exact: "X.Y.Z")`). It must name the same commit as core-vX.Y.Z, or SPM hosts
+  # build different Swift than the npm package ships. Separate job so the write
+  # token never coexists with dependency installs or the npm publish, and so it
+  # can be re-run on its own if the push fails after a successful publish.
+  spm-tag:
+    name: SPM tag
+    needs: [verify, release]
+    if: needs.verify.outputs.kind == 'core' && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Create or verify the bare SPM tag
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          SHA: ${{ needs.verify.outputs.sha }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # An annotated tag lists its commit under ^{}; a lightweight one does not.
+          existing="$(git ls-remote origin "refs/tags/$VERSION^{}" | awk '{print $1}')"
+          if [ -z "$existing" ]; then
+            existing="$(git ls-remote origin "refs/tags/$VERSION" | awk '{print $1}')"
+          fi
+          if [ -n "$existing" ]; then
+            if [ "$existing" = "$SHA" ]; then
+              echo "ok: SPM tag $VERSION already points at $SHA"
+              exit 0
+            fi
+            echo "::error::SPM tag $VERSION points at $existing, but $TAG is $SHA. Not moving it: SwiftPM pins resolved tags by commit, so moving a published tag breaks hosts. Investigate, then delete and re-run this job only if no host has resolved it."
+            exit 1
+          fi
+          git tag "$VERSION" "$SHA"
+          git push origin "refs/tags/$VERSION"
+          echo "Created SPM tag $VERSION at $SHA"
+          echo "- SPM tag: \`$VERSION\` -> \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"

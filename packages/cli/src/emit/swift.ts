@@ -103,10 +103,6 @@ function swift6YieldHelpers(): string[] {
   ];
 }
 
-function swiftPumpStem(memberName: string): string {
-  return `bk${toPascalCase(memberName)}`;
-}
-
 /** Unwrap optional/nullable to the first structured/primitive inner node. */
 function unwrapWrappers(node: SchemaNode): SchemaNode {
   let inner = node;
@@ -114,30 +110,6 @@ function unwrapWrappers(node: SchemaNode): SchemaNode {
     inner = (inner as OptionalNode | NullableNode).inner;
   }
   return inner;
-}
-
-// ---- schemaUsesDate --------------------------------------------------------
-// Same recursion as Kotlin version — Date/Data both require import Foundation.
-
-function schemaUsesDate(node: SchemaNode | null | undefined): boolean {
-  if (!node) return false;
-  if (node.kind === 'date' || node.kind === 'binary') return true;
-  if (node.kind === 'object') {
-    return Object.values((node as ObjectNode).fields).some(schemaUsesDate);
-  }
-  if (node.kind === 'array') return schemaUsesDate((node as ArrayNode).item);
-  if (node.kind === 'optional' || node.kind === 'nullable') {
-    return schemaUsesDate((node as OptionalNode | NullableNode).inner);
-  }
-  if (node.kind === 'record') return schemaUsesDate((node as RecordNode).value);
-  if (node.kind === 'union') {
-    return Object.values((node as UnionNode).variants).some((variant) =>
-      Object.values(variant.fields).some(schemaUsesDate),
-    );
-  }
-  if (node.kind === 'tuple') return (node as TupleNode).items.some(schemaUsesDate);
-  if (node.kind === 'oneOf') return (node as OneOfNode).options.some(schemaUsesDate);
-  return false;
 }
 
 // ---- schemaUsesBoundaryDecodeThrow -----------------------------------------
@@ -191,7 +163,6 @@ export function assembleSwiftContractFile(parts: {
   outboundImplsSwift6: string[];
   stateInitials: string[];
   stateSourceEntries: string[];
-  needsFoundationImport: boolean;
   needsBridgeKitDecodeError: boolean;
   moduleName: string;
 }): EmitResult {
@@ -214,7 +185,6 @@ export function assembleSwiftContractFile(parts: {
     outboundImplsSwift6,
     stateInitials,
     stateSourceEntries,
-    needsFoundationImport,
     needsBridgeKitDecodeError,
     moduleName,
   } = parts;
@@ -227,9 +197,11 @@ export function assembleSwiftContractFile(parts: {
   lines.push(`// Contract hash: ${hash}`);
   lines.push('');
   lines.push(`import ${moduleName}`);
-  if (needsFoundationImport) {
-    lines.push('import Foundation');
-  }
+  // Always: generated code uses Foundation beyond Date/Data (NSNull in the
+  // nested-null decode helper, NSNumber coercions). A host target on the SPM
+  // BridgeKit module gets no Foundation re-export; only the facade's Clang
+  // umbrella header happens to provide one.
+  lines.push('import Foundation');
   if (needsBridgeKitDecodeError || encodeDecodeFns.length > 0) {
     // BridgeKitDecodeError is part of BridgeKit module; import is already covered.
     // No additional import needed — BridgeKitDecodeError is in BridgeKit.
@@ -837,14 +809,6 @@ export function emitSwiftContract(
     );
   }
 
-  const needsFoundationImport =
-    Object.values(descriptor.methods).some((m) => {
-      const d = m as MethodDescRaw;
-      return schemaUsesDate(d.params ?? null) || schemaUsesDate(d.result ?? null);
-    }) ||
-    Object.values(descriptor.streams).some((s) => schemaUsesDate((s as StreamDescRaw).value)) ||
-    Object.values(descriptor.state).some((s) => schemaUsesDate((s as StateDescRaw).value));
-
   const needsBridgeKitDecodeError =
     Object.values(descriptor.methods).some((m) => {
       const d = m as MethodDescRaw;
@@ -876,7 +840,6 @@ export function emitSwiftContract(
     outboundImplsSwift6,
     stateInitials,
     stateSourceEntries,
-    needsFoundationImport,
     needsBridgeKitDecodeError,
     moduleName,
   });

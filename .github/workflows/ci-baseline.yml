@@ -4,16 +4,31 @@ name: CI Baseline
 # - node: every pure-Node check on one runner (single install, single build).
 # - jvm: CLI Jest suite (Kotlin harness included) + the Android Gradle gates,
 #   sharing one Gradle daemon and the local build cache.
-# - swift: only the Darwin-gated Swift compiler harness (everything else is
-#   already covered on Ubuntu by the jvm/node jobs).
+# - swift: only the Darwin-gated checks (Swift compiler harness, iOS engine
+#   typecheck + tests, seam checks); everything else is covered on Ubuntu by
+#   the jvm/node jobs.
+#
+# release.yml calls this workflow before publishing (workflow_call), so a
+# release runs exactly the gates a pull request runs. Add new PR gates here,
+# not in release.yml, and parity holds by construction.
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (release.yml passes the release commit)'
+        required: false
+        type: string
+        default: ''
 
+# Explicit prefix instead of github.workflow: when release.yml calls this
+# workflow, github.workflow is the caller's name ("Release"), and group names are
+# case-insensitive, so it would collide with the caller's own release-<ref> group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-baseline-${{ inputs.ref || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -29,6 +44,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: pnpm/action-setup@v4
 
@@ -84,6 +101,21 @@ jobs:
       - name: Run native Jest project
         run: pnpm --filter @gamitolab/bridgekit test:native
 
+      # The Expo config plugin (app.plugin.js -> plugin/withBridgeKit.js) runs in
+      # plain Node, outside the RN/web Jest projects above.
+      - name: Run Expo config plugin tests
+        run: pnpm --filter @gamitolab/bridgekit test:plugin
+
+      # scripts/bridgekit_runtime_mode.rb ships in the package and is loaded by
+      # both podspecs and the CocoaPods injector. minitest is a bundled gem, but
+      # distro Rubies sometimes split it out.
+      - name: Run CocoaPods runtime-mode Ruby test
+        run: |
+          set -euo pipefail
+          ruby --version
+          ruby -e 'require "minitest/autorun"' -e 'exit!(0)' 2>/dev/null || sudo gem install minitest --no-document
+          pnpm --filter @gamitolab/bridgekit test:ruby
+
       - name: Verify core package contents
         working-directory: packages/core
         run: npm pack --dry-run --ignore-scripts=false
@@ -118,6 +150,15 @@ jobs:
           fi
           grep -q "package/ios-facade/.*\.swiftinterface" "$tmp/core-list.txt"
 
+          # Expo config plugin and the runtime-mode helper the podspecs load.
+          grep -Fx "package/app.plugin.js" "$tmp/core-list.txt"
+          grep -Fx "package/plugin/withBridgeKit.js" "$tmp/core-list.txt"
+          grep -Fx "package/scripts/bridgekit_runtime_mode.rb" "$tmp/core-list.txt"
+          if grep -q "package/plugin/__tests__" "$tmp/core-list.txt"; then
+            echo "plugin tests must not ship" >&2
+            exit 1
+          fi
+
           cli_tarball="$(cd packages/cli && npm pack --json --pack-destination "$tmp" | node -e "const c=require('fs').readFileSync(0,'utf8');const i=c.lastIndexOf('\n[');process.stdout.write(JSON.parse(c.slice(i>=0?i+1:c.indexOf('[')))[0].filename)")"
           tar -tzf "$tmp/$cli_tarball" > "$tmp/cli-list.txt"
           grep -Fx "package/dist/index.js" "$tmp/cli-list.txt"
@@ -138,6 +179,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: pnpm/action-setup@v4
 
@@ -182,6 +225,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: pnpm/action-setup@v4
 
@@ -200,11 +245,10 @@ jobs:
         run: pnpm --filter @gamitolab/bridgekit-cli build
 
       # Only the Darwin-gated Swift harness runs here; the rest of the CLI
-      # suite is covered by the jvm job on Ubuntu. This also doubles as the
-      # facade-staleness gate: it typechecks generated Swift against the
-      # committed packages/core/ios-facade, so a facade missing a symbol the
-      # emitter now calls fails here in under a minute. That is exactly how the
-      # S5 skew surfaced.
+      # suite is covered by the jvm job on Ubuntu. Its typechecks against the
+      # committed packages/core/ios-facade are opt-in
+      # (BRIDGEKIT_FACADE_TYPECHECK=1) and deliberately NOT enabled here: the
+      # facade is not maintained by CI; ios-facade.yml (manual) enables them.
       - name: Run Swift compiler harness
         run: pnpm --filter @gamitolab/bridgekit-cli exec jest --config ./jest.config.cjs compile-swift.test.ts
 
@@ -214,8 +258,10 @@ jobs:
       #
       # The engine is pure Swift — only AnyMapCodec and ios/nitro/* import
       # NitroModules — so it typechecks standalone with no pods, no Xcode project
-      # and no React Native. Those four files are covered by the full archive in
-      # ios-facade.yml.
+      # and no React Native. Those files (the Nitro transport) are compiled by
+      # ios-nitro.yml, which builds the BridgeKitNitro pod for real. With the
+      # facade archive manual-only, this step is the automatic iOS-SDK compile
+      # of the public engine.
       - name: Typecheck iOS engine against the iOS SDK
         run: |
           set -euo pipefail
@@ -241,3 +287,9 @@ jobs:
       # Framework-style Clang module import of BKTransport.h (no bridging header).
       - name: Typecheck Nitro seam without a bridging header
         run: bash packages/core/scripts/ios-linkage-check.sh
+
+      # The 13 BKTransport* symbols must survive a host's -dead_strip + strip:
+      # React Native binds them at load time with -undefined dynamic_lookup.
+      # clang + ld + strip only, a few seconds.
+      - name: Verify BKTransport seam symbols survive dead-strip and strip
+        run: bash packages/core/scripts/ios-seam-retention-check.sh

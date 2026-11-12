@@ -38,7 +38,6 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -363,13 +362,10 @@ class BridgeDispatchTest {
         val host = RecordingConnectHost()
         BridgeKit(localRouter).provide(ConnectHostContract, dispatch = dispatch) { host }
 
-        // Wait for the provider change to reach the engine, so the result does not depend on
-        // when the engine's state collector first runs (it races provide() today).
-        // The fixture's collector stores the provider's raw value (see report), so the
-        // settled value is the raw Connectivity.
+        // Wait for the provider change to reach the engine.
         val readEnv = connectHostEnv("connectivity")
         host.connectivity.value = Connectivity(online = true)
-        val settled = mapOf("ok" to true, "value" to mapOf("v" to Connectivity(online = true)))
+        val settled = mapOf("ok" to true, "value" to mapOf("v" to mapOf("online" to true)))
         val deadline = System.currentTimeMillis() + 5_000
         var after = localRouter.stateRead(readEnv)
         while (after != settled && System.currentTimeMillis() < deadline) {
@@ -389,9 +385,7 @@ class BridgeDispatchTest {
         val main = stateUnder(BridgeDispatch.Main)
         val engine = stateUnder(BridgeDispatch.Engine)
 
-        // Compared with Engine, not with a literal: the fixture's state collector stores the
-        // provider's raw value today (see report), and dispatch must not change any of it.
-        assertNotNull(main.second)
+        assertEquals(mapOf("online" to true), main.second)
         assertEquals(engine, main)
     }
 }

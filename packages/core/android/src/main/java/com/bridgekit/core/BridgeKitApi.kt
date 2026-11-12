@@ -8,6 +8,14 @@ import com.bridgekit.runtime.BridgeContractDefinition
  * the concrete [BridgeKit] class.
  */
 interface BridgeKitApi {
+    /**
+     * Register a native provider for [definition] in [scope] and return its [Binding].
+     *
+     * [factory] runs exactly once, inside this call, on the caller's thread, for every
+     * contract (with or without state). [eager] does not defer it today and is kept for
+     * source compatibility. [dispatch] picks where JS calls into the provider run; see
+     * [BridgeDispatch].
+     */
     fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope = Scope.Global,

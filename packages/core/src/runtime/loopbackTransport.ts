@@ -127,9 +127,12 @@ export class LoopbackTransport implements BridgeTransport {
   // ---- stateRead -----------------------------------------------------------
 
   stateRead(env: CallEnvelope): ResultEnvelope {
-    // In loopback, state reads go through the dispatcher's registry.
-    // Synchronous read is approximated by checking the registry directly.
-    // (Full impl in BridgeKitJs.state() which reads the mirror.)
+    // Mirrors native stateRead (Router.kt stateRead -> okEnv(mapOf("v" to
+    // value.valueOrNull())); Router.swift stateRead the same; StateStore.read returns
+    // Initial(null) when nothing is stored; BridgeValue.valueOrNull returns lastKnown for
+    // Replacing/Unprovided). So: always ok; the stored value; the last known value after
+    // the provider went away; null when nothing was ever stored. Never CONTRACT_NOT_PROVIDED.
+    // BRIDGE_NOT_READY before connect stands in for native's not-ready delegate.
     const dispatcher = this._dispatcher;
     if (!dispatcher) {
       return {
@@ -138,18 +141,11 @@ export class LoopbackTransport implements BridgeTransport {
         message: '[bridgekit] BRIDGE_NOT_READY: no dispatcher for stateRead',
       };
     }
-    // We need a sync path — loopback routes to the loopback registry state store
-    const value = this._stateStore.get(
-      `${env.contractId}|${JSON.stringify(env.scope)}|${env.member}`,
-    );
-    if (value === undefined) {
-      return {
-        ok: false,
-        code: 'CONTRACT_NOT_PROVIDED',
-        message: '[bridgekit] state not available',
-      };
-    }
-    return { ok: true, value };
+    const key = `${env.contractId}|${JSON.stringify(env.scope)}|${env.member}`;
+    const current = this._stateStore.get(key);
+    if (current !== undefined) return { ok: true, value: current };
+    const lastKnown = this._lastKnown.get(key);
+    return { ok: true, value: lastKnown === undefined ? null : lastKnown };
   }
 
   // ---- stateObserve --------------------------------------------------------
@@ -188,6 +184,7 @@ export class LoopbackTransport implements BridgeTransport {
     }
     const key = `${env.contractId}|${JSON.stringify(env.scope)}|${env.member}`;
     this._stateStore.set(key, env.payload);
+    if (env.payload !== undefined) this._lastKnown.set(key, env.payload);
     // Notify all observers for this key
     for (const entry of this._obsEntries.values()) {
       if (
@@ -204,6 +201,8 @@ export class LoopbackTransport implements BridgeTransport {
   // ---- loopback state store (mirrors the "native side" state in loopback) ----
 
   private readonly _stateStore = new Map<string, unknown>();
+  // Last value ever stored per key; survives the provider going away (native lastKnown).
+  private readonly _lastKnown = new Map<string, unknown>();
 
   /** Called by BridgeKitJs when a JS provider sets state via Binding.setState */
   notifyStateChange(
@@ -214,6 +213,7 @@ export class LoopbackTransport implements BridgeTransport {
   ): void {
     const storeKey = `${contractId}|${JSON.stringify(scope)}|${key}`;
     this._stateStore.set(storeKey, value);
+    if (value !== undefined) this._lastKnown.set(storeKey, value);
     for (const entry of this._obsEntries.values()) {
       if (
         entry.contractId === contractId &&

@@ -32,8 +32,20 @@ The packages are released independently with package-specific tags:
 
 - Core package: `core-vX.Y.Z`
 - CLI package: `cli-vX.Y.Z`
+- Swift Package Manager: `X.Y.Z` (bare, no prefix). Created by the release
+  workflow, never by hand; see [SPM tag](#spm-tag).
 
 The tag is the release trigger and the single source of truth for what ships.
+Tag a commit that is already on `main`; the workflow refuses any other.
+
+### Order: core, then CLI
+
+`@gamitolab/bridgekit-cli` depends on `@gamitolab/bridgekit` through
+`workspace:*`, which pnpm publishes as the exact core version committed in
+`packages/core/package.json`. Release core first and wait for its run to
+publish; a `cli-vX.Y.Z` run fails before any build if
+`@gamitolab/bridgekit@X.Y.Z` is not on npm, or if the CLI would pin a core
+version other than its own.
 
 ## dist-tag policy
 
@@ -54,60 +66,116 @@ the `beta` tag.
 
 ## Release checklist
 
-1. Install from a clean checkout with `pnpm install --frozen-lockfile`.
-2. Run `pnpm -r typecheck`.
-3. Run `pnpm --filter @gamitolab/bridgekit test`.
-4. Run `pnpm build`.
-5. Verify package contents with the same pack assertions as CI:
+1. Bump `packages/core/package.json` and `packages/cli/package.json` to the
+   same version. For core, also update `PACKAGE_VERSION` in
+   `src/runtime/defaultInstance{,.native}.ts`
+   (`packages/core/src/__tests__/package-version.web.test.ts` enforces it).
+2. Add a `## [X.Y.Z] - YYYY-MM-DD` section to each package `CHANGELOG.md`.
+3. Merge to `main` through a pull request, so `CI Baseline` has run on it.
+4. Tag and push core: `git tag core-vX.Y.Z <sha-on-main> && git push origin core-vX.Y.Z`.
+5. Wait for the `Release` run to finish (publish and SPM tag).
+6. Tag and push the CLI on the same commit: `cli-vX.Y.Z`.
 
-   ```sh
-   set -euo pipefail
-   tmp="$(mktemp -d)"
-   core_tarball="$(cd packages/core && npm pack --json --pack-destination "$tmp" | node -e "const c=require('fs').readFileSync(0,'utf8');const i=c.lastIndexOf('\n[');process.stdout.write(JSON.parse(c.slice(i>=0?i+1:c.indexOf('[')))[0].filename)")"
-   tar -tzf "$tmp/$core_tarball" > "$tmp/core-list.txt"
-   grep -Fx "package/dist/commonjs/index.js" "$tmp/core-list.txt"
-   grep -Fx "package/dist/typescript/index.d.ts" "$tmp/core-list.txt"
-   grep -Fx "package/LICENSE" "$tmp/core-list.txt"
-   grep -Fx "package/android/build.gradle.kts" "$tmp/core-list.txt"
-   grep -q "package/android/src/main" "$tmp/core-list.txt"
-   if grep -q "android/src/test" "$tmp/core-list.txt"; then
-     exit 1
-   fi
+The iOS facade is not part of this checklist; see [iOS facade](#ios-facade-not-maintained-by-ci).
 
-   cli_tarball="$(cd packages/cli && npm pack --json --pack-destination "$tmp" | node -e "const c=require('fs').readFileSync(0,'utf8');const i=c.lastIndexOf('\n[');process.stdout.write(JSON.parse(c.slice(i>=0?i+1:c.indexOf('[')))[0].filename)")"
-   tar -tzf "$tmp/$cli_tarball" > "$tmp/cli-list.txt"
-   grep -Fx "package/dist/index.js" "$tmp/cli-list.txt"
-   grep -Fx "package/LICENSE" "$tmp/cli-list.txt"
-   ```
-
-6. Update the relevant package `CHANGELOG.md` entries.
-7. Create the relevant package tag: `core-vX.Y.Z` or `cli-vX.Y.Z`.
-8. Push the tag. `.github/workflows/release.yml` takes over from here.
+To check package contents locally, the authoritative assertions are the
+"Verify publish tarball contents" step in `.github/workflows/ci-baseline.yml`;
+copy them from there rather than from a document that can drift.
 
 ## Automated publish
 
 Publishing is tag-driven. Do not run `pnpm publish` by hand — every gate that
 protects release provenance lives in the workflow.
 
-```sh
-# 1. Bump the version in packages/<pkg>/package.json.
-#    For core, also update PACKAGE_VERSION in src/runtime/defaultInstance{,.native}.ts
-#    (packages/core/src/__tests__/package-version.web.test.ts enforces the match).
-# 2. Add the matching '## [X.Y.Z] - YYYY-MM-DD' section to packages/<pkg>/CHANGELOG.md.
-# 3. Commit both, then:
-git tag core-v0.1.0-alpha.1
-git push origin core-v0.1.0-alpha.1
-```
-
 The workflow refuses to publish unless all of the following hold:
 
+- the tagged commit is on `main`;
 - the tag version matches the committed `package.json` version exactly;
 - that version does not already exist on npm;
 - the package `CHANGELOG.md` contains a `## [X.Y.Z]` heading for it;
-- Biome, build, typecheck, core web + native suites, and the six
-  `generate --check` drift gates all pass.
+- for `cli-v*`: the exact core version the CLI pins is already on npm;
+- every `CI Baseline` job passes on the tagged commit. `release.yml` calls
+  `ci-baseline.yml` itself, so a release runs exactly the gates a pull request
+  runs (Biome, build, typecheck, core web + native + Expo plugin suites, the
+  Ruby runtime-mode test, tarball contents, the six `generate --check` drift
+  gates, the CLI Jest suite with the Kotlin gate, the Gradle gates, and the
+  Swift job: compiler harness, iOS engine typecheck, `swift test`, seam
+  linkage and symbol retention). New PR gates belong in `ci-baseline.yml`;
+- for `core-v*` also: `iOS Nitro` (builds the BridgeKitNitro pod in
+  `apps/example` and runs its XCTests) and `iOS Brownfield Package`
+  (Release-packages `apps/example-callstack-brownfield` with
+  `brownfield package:ios`, device + simulator, then builds its Node-free
+  native host against the XCFrameworks). Both are path-filtered on pull
+  requests and unconditional for a core release. The package job takes
+  roughly 35-60 minutes.
 
 It then publishes with npm provenance under the dist-tag derived above.
+
+## iOS facade (not maintained by CI)
+
+`packages/core/ios-facade/` is a generated, C++-clean `BridgeKit.framework`
+skeleton (Swift interface, module map, headers, no binary). Nobody consumes it
+today, so CI does not maintain it: no pull request, push or release waits on
+it or can fail because of it, and it can drift from `packages/core/ios`. It
+still ships in the npm package; the files, `scripts/build-ios-xcframework.sh`
+and `.github/workflows/ios-facade.yml` are kept so it can be brought back if a
+consumer appears.
+
+To regenerate it (macOS with Xcode and CocoaPods, about 30 minutes):
+
+```sh
+pnpm install --frozen-lockfile
+packages/core/scripts/build-ios-xcframework.sh
+git add packages/core/ios-facade && git commit -m "chore: regenerate the iOS facade"
+```
+
+To check it, run the `iOS Facade` workflow by hand (Actions → iOS Facade → Run
+workflow, on the branch to check). It archives the xcframework, compares the
+committed facade's declarations with a fresh build, checks the interface is
+C++-clean, and runs the CLI's facade typechecks
+(`BRIDGEKIT_FACADE_TYPECHECK=1`, set only in that workflow). Locally:
+`BRIDGEKIT_FACADE_TYPECHECK=1 pnpm --filter @gamitolab/bridgekit-cli exec jest --config ./jest.config.cjs compile-swift.test.ts`.
+
+A facade generated with one Swift may not load in an older one: the current
+copy was printed by Swift 6.4.2 (Xcode 27.2) with module selectors
+(`Swift::Int64`). The workflow reports both toolchains first.
+
+## SPM tag
+
+Swift Package Manager hosts depend on the root `Package.swift` through a bare
+tag:
+
+```swift
+.package(url: "https://github.com/gamitolab/bridgekit.git", exact: "X.Y.Z")
+```
+
+After a successful core publish, the `SPM tag` job in `release.yml` creates
+`X.Y.Z` on the same commit as `core-vX.Y.Z`. If `X.Y.Z` already exists on that
+commit the job passes; if it exists on another commit the job fails and does
+not move it.
+
+Why the workflow and not a manual step: before this, bare tags were made by
+hand and `0.3.0-alpha.5` points at `6b47ac0` while `core-v0.3.0-alpha.5`
+points at `670dec8`: two commits for one version. The SPM-visible sources
+(`Package.swift`, `packages/core/ios`) happen to be identical between them,
+but nothing guaranteed it. Creating the tag after publish means it only ever exists for
+a version that shipped, at the commit that shipped.
+
+Trade-offs:
+
+- The job needs `contents: write`. It is a separate job with no dependency
+  install, so that token never coexists with third-party install scripts or
+  the npm publish.
+- A tag pushed with `GITHUB_TOKEN` does not trigger other workflows. Nothing
+  needs it to: `release.yml` only listens to `core-v*` and `cli-v*`.
+- If the job fails after npm already has the version (network, a tag
+  ruleset), npm and SPM are briefly out of step. Re-run only the `SPM tag`
+  job; it is idempotent. If a tag ruleset blocks `github-actions[bot]`, allow
+  it for bare `X.Y.Z` tags, or create the tag by hand on the exact
+  `core-vX.Y.Z` commit (`git tag X.Y.Z core-vX.Y.Z^{commit}`).
+- Existing tags are never moved, including the mismatched `0.3.0-alpha.5`.
+  SwiftPM records the resolved commit, so moving a published tag breaks hosts
+  that already resolved it.
 
 `CI Baseline` carries the complementary guard: a pull request that changes
 `packages/<pkg>/src` fails if that package still declares an already-published

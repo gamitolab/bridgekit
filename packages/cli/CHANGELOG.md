@@ -10,12 +10,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+### Fixed
+
+## [0.3.0-alpha.6] - 2026-11-12
+
+### Added
+
+### Changed
+
 - **Breaking (iOS hosts):** the Swift emitter generates `BridgeState<T>` for
   provider state and adapters that attach to it synchronously. Hosts must
   regenerate and replace their `AsyncStream` state members.
 
+- Generated Swift value types are `Equatable` when every member is, so a
+  `BridgeState` holding one drops an equal re-assignment, as a Kotlin
+  `StateFlow` does. Types that carry `t.json()` values stay non-Equatable.
+
 ### Fixed
 
+- Generated Swift always imports Foundation. A contract with a nullable member
+  used `NSNull` without it and failed to compile in a host target that had no
+  other Foundation import.
 - Generated Swift codecs decode an explicit `null` as nil for nullable and
   optional slots at every depth (object fields, array items, record values,
   tuple slots, union fields). A present key holding nil, `NSNull`, a nil
