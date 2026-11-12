@@ -32,7 +32,7 @@ function printHelp(): void {
       '  --contracts <glob>    Glob for contract files (default: **/*.contract.ts)',
       '  --out-dir <path>      Output directory (default: bridgekit/generated)',
       '  --package <pkg>       Kotlin package override (default: derived from contract id)',
-      '  --check               Diff against out-dir instead of writing; exit 1 on drift',
+      '  --check               Diff against out-dir (and the --into mirror) instead of writing; exit 1 on drift',
       '  --into <path>         Mirror output to this path after generating',
       '  --platform <k|s>      Target platform: kotlin (default) or swift',
       '  --module <Name>       Swift import module (default: BridgeKit)',
@@ -240,9 +240,16 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
   const previousLock = readLock(outDir);
   const previousGeneratedFiles = generatedFileNamesFromLock(previousLock, opts.platform);
 
-  // --check mode: diff and exit
+  // --check mode: diff and exit. With --into, the mirror is verified too: it is
+  // what the host app actually compiles, so a stale mirror is drift.
   if (opts.check) {
     const diffs = checkDrift(emitResults, lock, outDir);
+    if (opts.into !== undefined) {
+      const intoPath = path.resolve(cwd, opts.into);
+      for (const d of checkDrift(emitResults, lock, intoPath)) {
+        diffs.push({ file: `${intoPath}: ${d.file}`, reason: d.reason });
+      }
+    }
     if (diffs.length === 0) {
       process.stdout.write(ok('No drift detected. Contract bindings are up to date.\n'));
       return 0;
