@@ -46,19 +46,21 @@ targets:
     platform: iOS
     deploymentTarget: "15.1"
 
+    # Listed one by one: with `path: .` xcodegen 2.46 puts bridgekit/ and
+    # Generated/ in two groups and Xcode refuses to open the project.
+    # Storyboard, asset catalog and privacy manifest land in Resources.
     sources:
-      - path: .
-        excludes:
-          # Exclude this project.yml itself and README
-          - "project.yml"
-          - "README-hostapp.md"
-          # Exclude lock file
-          - "**/*.lock"
-
-    resources:
+      - AppDelegate.swift
+      - HomeViewController.swift
       - LaunchScreen.storyboard
       - Assets.xcassets
       - PrivacyInfo.xcprivacy
+      - path: Info.plist
+        buildPhase: none
+      - path: bridgekit
+      - path: Generated
+        excludes:
+          - "*.lock"
 
     settings:
       base:
