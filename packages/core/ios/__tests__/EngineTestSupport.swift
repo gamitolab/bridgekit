@@ -37,6 +37,8 @@ final class SupportAdapter: InboundContractAdapter {
     var invokeHandler: (String, [String: Any?]?) async throws -> Any? = { _, _ in nil }
     var syncHandler: (String, [String: Any?]?) throws -> Any? = { _, _ in nil }
     var initials: [String: Any?] = [:]
+    /// When set, streams finish normally after this many values.
+    var streamLimit: Int?
 
     init(tag: String = "p") { self.tag = tag }
 
@@ -50,11 +52,16 @@ final class SupportAdapter: InboundContractAdapter {
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         let counter = self.counter
         let tag = self.tag
+        let limit = self.streamLimit
         return AsyncThrowingStream { continuation in
             counter.open()
             let producer = Task {
                 var i = 0
                 while !Task.isCancelled {
+                    if let limit, i >= limit {
+                        continuation.finish()
+                        return
+                    }
                     continuation.yield("\(tag)-\(i)")
                     i += 1
                     try? await Task.sleep(nanoseconds: 5_000_000)

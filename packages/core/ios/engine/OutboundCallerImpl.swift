@@ -10,7 +10,9 @@ internal final class OutboundCallerImpl: OutboundCaller {
 
     private let contractId: String
     private let scope: Scope
-    private unowned(unsafe) let router: Router
+    /// Strong: a consumer proxy may outlive a non-default runtime (B-08). No cycle,
+    /// the Router does not reference its callers.
+    private let router: Router
     private let readinessTimeoutMs: UInt64
     private let callTimeoutMs: UInt64
 

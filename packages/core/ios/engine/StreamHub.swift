@@ -102,9 +102,10 @@ internal final class StreamHub {
     // All hub state is guarded by the engine NSRecursiveLock passed at init.
     private var hubs: [HubKey: HubEntry] = [:]
 
-    /// Borrows the engine lock for all mutations (lock hierarchy: engineLock → streamHub state).
+    /// The engine lock for all mutations (lock hierarchy: engineLock → streamHub state).
+    /// Held strongly: upstream and consumer tasks can outlive their Router (B-08).
     /// Upstream Tasks fan out OUTSIDE the lock.
-    private unowned(unsafe) let lock: NSRecursiveLock
+    private let lock: NSRecursiveLock
 
     internal init(lock: NSRecursiveLock) {
         self.lock = lock

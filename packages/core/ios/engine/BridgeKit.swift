@@ -185,7 +185,9 @@ public final class BridgeKitRuntime: BridgeKitApi {
 
 private final class BindingHandle: Binding {
     private let entry: BindingEntry
-    private unowned(unsafe) let router: Router
+    /// Strong: a handle may outlive a non-default runtime (B-08). No cycle, the
+    /// Router does not reference its handles.
+    private let router: Router
 
     init(entry: BindingEntry, router: Router) {
         self.entry = entry

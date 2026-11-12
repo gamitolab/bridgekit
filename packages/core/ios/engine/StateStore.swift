@@ -37,8 +37,8 @@ internal final class StateStore {
     private var observers: [String: Observer] = [:]
     private var obsCounter: Int64 = 0
 
-    // Borrowed reference to the engine lock.
-    private unowned(unsafe) let lock: NSRecursiveLock
+    // The engine lock, held strongly: state tasks can outlive their Router (B-08).
+    private let lock: NSRecursiveLock
 
     internal init(lock: NSRecursiveLock, replacingGraceMs: UInt64 = 250) {
         self.lock = lock
