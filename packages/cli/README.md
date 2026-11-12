@@ -31,7 +31,7 @@ Emit native files from contract definitions.
 | `--contracts <glob>` | `**/*.contract.ts` | Glob for contract files |
 | `--out-dir <path>` | `bridgekit/generated` | Output directory |
 | `--platform <k\|s>` | `kotlin` | Target platform: `kotlin` or `swift` |
-| `--package <pkg>` | derived from contract id | Package override (Kotlin package; also used for the Swift output path) |
+| `--package <pkg>` | derived from contract id | Kotlin package override (ignored for Swift) |
 | `--module <Name>` | `BridgeKit` | Swift only: the module the generated files `import` |
 | `--into <path>` | — | Copy the generated output (including `bridgekit.lock`) to a second, existing directory |
 | `--check` | — | Regenerate in memory and compare with `out-dir` instead of writing; exits `1` on drift |
