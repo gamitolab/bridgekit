@@ -102,6 +102,8 @@
     "nitrogen": "nitrogen && node scripts/patch-nitrogen-namespaces.js",
     "test": "pnpm test:web && pnpm test:native",
     "test:native": "jest --config ./jest.config.cjs --selectProjects native",
+    "test:plugin": "jest --config plugin/jest.config.js",
+    "test:ruby": "ruby scripts/__tests__/bridgekit_runtime_mode_test.rb",
     "test:web": "jest --config ./jest.config.cjs --selectProjects web"
   },
   "engines": {
