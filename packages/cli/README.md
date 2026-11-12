@@ -47,8 +47,29 @@ the file runs, so contracts cannot pull in app code.
 `--check` compares bytes, not compatibility. It exits `1` when a generated file
 is missing, differs from what the current contracts produce, or is left over
 from a contract that no longer exists; when `bridgekit.lock` is missing,
-malformed or disagrees on a contract hash; or when the glob matches no contract.
-It does not classify a change as additive or breaking.
+malformed or disagrees on a contract hash, a member hash, the member list or
+the platform; or when the glob matches no contract. It does not classify a
+change as additive or breaking.
+
+### `bridgekit.lock`
+
+```json
+{
+  "lockVersion": 2,
+  "generator": "0.3.0",
+  "platform": "kotlin",
+  "contracts": {
+    "app.profile": { "hash": "1a2b3c4d", "members": { "methods.get": "5e6f7a8b" } }
+  }
+}
+```
+
+`generator` is the CLI version that wrote the lock and `lockVersion` its
+layout. Both are metadata: `--check` never compares them, so upgrading the CLI
+does not fail `--check` by itself. Locks written before `lockVersion` 2 (no
+`lockVersion`, no `generator`, sometimes no `platform`) still read; `--check`
+skips the fields they lack and compares the rest. The next `generate` rewrites
+the lock in the current layout.
 
 ### Examples
 
@@ -75,7 +96,8 @@ bridgekit generate --into ../MyNativeApp/features/myfeature/bridgekit
 `generate` loads each contract in a child Node process (using native type
 stripping), collects the contract descriptors, and runs the platform emitter
 (`kotlin` or `swift`). `bridgekit.lock` in the output directory records each
-contract's hash and per-member hashes, so `--check` can detect drift in CI. The CLI is self-contained — its only runtime dependency is
+contract's hash and per-member hashes, so `--check` can detect drift in CI. The
+CLI is self-contained — its only runtime dependency is
 `chalk`.
 
 The worker sends descriptors over a private, versioned tagged protocol on fd 3.

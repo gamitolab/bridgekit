@@ -1,4 +1,7 @@
 {
+  "lockVersion": 2,
+  "generator": "0.3.0-alpha.6",
+  "platform": "kotlin",
   "contracts": {
     "bridgekit.demo-feature": {
       "hash": "2fd30620",
@@ -45,6 +48,5 @@
         "state.mood": "cfab7f4e"
       }
     }
-  },
-  "platform": "kotlin"
+  }
 }
