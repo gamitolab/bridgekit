@@ -39,6 +39,8 @@ final class SupportAdapter: InboundContractAdapter {
     var initials: [String: Any?] = [:]
     /// When set, streams finish normally after this many values.
     var streamLimit: Int?
+    /// When true, streams fail with SupportFailure after their first value.
+    var streamError = false
 
     init(tag: String = "p") { self.tag = tag }
 
@@ -53,6 +55,7 @@ final class SupportAdapter: InboundContractAdapter {
         let counter = self.counter
         let tag = self.tag
         let limit = self.streamLimit
+        let fails = self.streamError
         return AsyncThrowingStream { continuation in
             counter.open()
             let producer = Task {
@@ -60,6 +63,10 @@ final class SupportAdapter: InboundContractAdapter {
                 while !Task.isCancelled {
                     if let limit, i >= limit {
                         continuation.finish()
+                        return
+                    }
+                    if fails, i >= 1 {
+                        continuation.finish(throwing: SupportFailure())
                         return
                     }
                     continuation.yield("\(tag)-\(i)")
@@ -76,6 +83,10 @@ final class SupportAdapter: InboundContractAdapter {
 }
 
 final class SupportProvider {}
+
+struct SupportFailure: LocalizedError {
+    var errorDescription: String? { "provider exploded" }
+}
 
 /// Public-API contract whose inbound adapter is a given SupportAdapter.
 final class SupportContract: BridgeContractDefinition<SupportProvider, Void> {

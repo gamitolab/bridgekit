@@ -101,8 +101,17 @@ internal final class Router {
 
     // MARK: Native→JS stream pump tracking
 
-    // streamId → (epoch, task, end gate)
-    private var streamPumpJobs: [String: (Int64, Task<Void, Never>, StreamEndGate)] = [:]
+    /// One open native→JS stream.
+    private struct StreamPump {
+        let epoch: Int64
+        let task: Task<Void, Never>
+        let gate: StreamEndGate
+        /// The serving binding, to forget the stream there when it ends (B-20).
+        weak var binding: BindingEntry?
+    }
+
+    // streamId → pump. Guarded by lock.
+    private var streamPumpJobs: [String: StreamPump] = [:]
 
     // MARK: In-flight native→JS calls
 
@@ -275,14 +284,15 @@ internal final class Router {
         let newEpoch = epochCounter
 
         // Collect stale IDs first, then cancel (avoid mutating while iterating).
-        let staleStreamIds = streamPumpJobs.compactMap { sid, pair -> String? in
-            pair.0 < newEpoch ? sid : nil
+        let staleStreamIds = streamPumpJobs.compactMap { sid, pump -> String? in
+            pump.epoch < newEpoch ? sid : nil
         }
         for sid in staleStreamIds {
-            if let job = streamPumpJobs.removeValue(forKey: sid) {
+            if let pump = streamPumpJobs.removeValue(forKey: sid) {
                 // The JS runtime that opened it is gone: end silently.
-                _ = job.2.claim()
-                job.1.cancel()
+                _ = pump.gate.claim()
+                pump.binding?.removeStreamJob(sid)
+                pump.task.cancel()
             }
         }
 
@@ -450,10 +460,11 @@ internal final class Router {
         // Exactly one terminal per stream, whichever comes first: the upstream
         // terminal, the binding closing, or a silent end (closeStream, epoch swap).
         let gate = StreamEndGate()
-        let deliverEnd: ([String: Any?]) -> Void = { [weak self] endEnv in
+        let deliverEnd: ([String: Any?]) -> Void = { [weak self, weak binding] endEnv in
             guard gate.claim() else { return }
             self?.lock.lock()
             self?.streamPumpJobs.removeValue(forKey: streamId)
+            binding?.removeStreamJob(streamId)
             self?.lock.unlock()
             onEnd(endEnv)
         }
@@ -472,7 +483,7 @@ internal final class Router {
             onEnd: deliverEnd
         )
 
-        streamPumpJobs[streamId] = (streamEpoch, consumerTask, gate)
+        streamPumpJobs[streamId] = StreamPump(epoch: streamEpoch, task: consumerTask, gate: gate, binding: binding)
 
         // Closing the binding ends the stream with CONTRACT_NOT_PROVIDED, so JS
         // onEnd fires instead of the stream hanging.
@@ -499,11 +510,12 @@ internal final class Router {
 
     func closeStream(streamId: String) {
         lock.lock()
-        let entry = streamPumpJobs.removeValue(forKey: streamId)
+        let pump = streamPumpJobs.removeValue(forKey: streamId)
+        pump?.binding?.removeStreamJob(streamId)
         lock.unlock()
         // Consumer-initiated: no terminal, and a later binding close must not send one.
-        _ = entry?.2.claim()
-        entry?.1.cancel()
+        _ = pump?.gate.claim()
+        pump?.task.cancel()
     }
 
     // MARK: emitFromJs

@@ -343,7 +343,7 @@ internal final class StreamHub {
                 "message": msg,
                 "contractId": contractId,
                 "member": member,
-                "scope": ["kind": scope.serialized()]
+                "scope": Router.scopeToEnvMap(scope)
             ]
         }
     }

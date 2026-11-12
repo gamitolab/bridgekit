@@ -150,6 +150,14 @@ internal final class BindingEntry {
         return true
     }
 
+    /// Forget a stream that ended (B-20). Called under the engine lock.
+    internal func removeStreamJob(_ streamId: String) {
+        streamJobs.removeValue(forKey: streamId)
+    }
+
+    /// Number of registered streams (diagnostics and tests).
+    internal var streamJobCount: Int { streamJobs.count }
+
     /// Remove and return every registered stream job, for the caller to terminate.
     internal func takeStreamJobs() -> [StreamJob] {
         let jobs = Array(streamJobs.values)
