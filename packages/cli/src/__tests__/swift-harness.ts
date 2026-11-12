@@ -295,8 +295,24 @@ export function swift6NonisolatedRuntimeHelpers(src: string): string {
     .replaceAll('\npublic func ', '\nnonisolated public func ');
 }
 
+// The real engine BridgeKitError (the error generated adapters throw for an
+// unknown member), sliced out of the engine file it lives in.
+const bridgeKitErrorSourcePath = path.join(
+  repoRoot,
+  'packages/core/ios/engine/OutboundCallerImpl.swift',
+);
+
+function bridgeKitErrorSource(): string {
+  const file = readFileSync(bridgeKitErrorSourcePath, 'utf8');
+  const start = file.indexOf('public struct BridgeKitError');
+  const end = file.indexOf('\n}\n', start);
+  if (start < 0 || end < 0) throw new Error('BridgeKitError not found in OutboundCallerImpl.swift');
+  return file.slice(start, end + 3);
+}
+
 export function swiftBridgeKitStubs(): string {
   const decodeErrorSource = readFileSync(decodeErrorSourcePath, 'utf8');
+  const errorSource = bridgeKitErrorSource();
   const bridgeStateSource = readFileSync(bridgeStateSourcePath, 'utf8').replace(
     /^import Foundation\n/m,
     '',
@@ -310,8 +326,10 @@ import Foundation
 
 #if swift(>=6.0)
 ${swift6NonisolatedRuntimeHelpers(decodeErrorSource)}
+nonisolated ${errorSource}
 #else
 ${decodeErrorSource}
+${errorSource}
 #endif
 
 #if swift(>=6.0)

@@ -55,6 +55,16 @@ interface StateDescRaw {
 const CODEGEN_VERSION = '1';
 
 /**
+ * The error a generated inbound adapter raises for a member the provider does
+ * not have, for methods, sync methods and streams alike: METHOD_NOT_FOUND, as
+ * on Android. Single place to change when the engine names a dedicated error.
+ * `member` is the adapter's parameter name in the generated code.
+ */
+function swiftUnknownMemberError(contractId: string): string {
+  return `BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\\(member)'", contractId: ${swiftStringLiteral(contractId)}, member: member)`;
+}
+
+/**
  * Swift `#if` must wrap a complete declaration. Splitting `class Foo {` across
  * `#endif` then members is a parse error. Duplicate the type: Swift 6 gets
  * `nonisolated` on the header (and on init/inbound/outbound); Swift 5 does not.
@@ -347,7 +357,7 @@ export function assembleSwiftContractFile(parts: {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
     inner.push(
-      `        default: throw BridgeKitDecodeError(field: "member", expectedType: member)`,
+      `        default: throw ${swiftUnknownMemberError(id)}`,
     );
     inner.push(`        }`);
     inner.push(`    }`);
@@ -358,7 +368,7 @@ export function assembleSwiftContractFile(parts: {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
     inner.push(
-      `        default: throw BridgeKitDecodeError(field: "member", expectedType: member)`,
+      `        default: throw ${swiftUnknownMemberError(id)}`,
     );
     inner.push(`        }`);
     inner.push(`    }`);
@@ -371,7 +381,9 @@ export function assembleSwiftContractFile(parts: {
     for (const impl of streamCases) {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
-    inner.push(`        default: return AsyncThrowingStream { $0.finish() }`);
+    inner.push(
+      `        default: return AsyncThrowingStream { $0.finish(throwing: ${swiftUnknownMemberError(id)}) }`,
+    );
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');

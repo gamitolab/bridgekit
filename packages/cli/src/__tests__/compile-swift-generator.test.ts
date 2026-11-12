@@ -267,6 +267,53 @@ function compileGeneratedModule(
   return { status: consume.status, output: `${consume.stdout}\n${consume.stderr}`, source };
 }
 
+// ---- Unknown member parity -----------------------------------------------------
+
+const UNKNOWN_MEMBER_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const Members = defineContract('compile.members', {
+  methods: { ask: t.query(t.string()), now: t.querySync(t.number()) },
+  streams: { ticks: t.stream(t.number()) },
+});
+`;
+
+const UNKNOWN_MEMBER_MAIN = `${SWIFT_PROGRAM_PRELUDE}
+final class Provider: CompileMembers, @unchecked Sendable {
+    func ask() async throws -> String { "a" }
+    func now() throws -> Double { 1 }
+    func ticks() -> AsyncStream<Double> { AsyncStream { $0.finish() } }
+}
+
+func requireMethodNotFound(_ error: Error?, _ what: String) {
+    guard let e = error as? BridgeKitError else { fail("\\(what): expected BridgeKitError, got \\(String(describing: error))") }
+    require(e.code == "METHOD_NOT_FOUND", "\\(what): code \\(e.code)")
+    require(e.member == "nope", "\\(what): member \\(String(describing: e.member))")
+}
+
+final class Runner: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    nonisolated func invoke() async -> Error? {
+        do { _ = try await adapter.invoke(member: "nope", payload: nil); return nil } catch { return error }
+    }
+    nonisolated func stream() async -> Error? {
+        do { for try await _ in adapter.openStream(member: "nope", payload: nil) {}; return nil } catch { return error }
+    }
+}
+
+@main
+struct MembersMain {
+    static func main() async {
+        let adapter = CompileMembersContract().inbound(Provider())
+        let runner = Runner(adapter)
+        requireMethodNotFound(await runner.invoke(), "invoke")
+        var syncError: Error? = nil
+        do { _ = try adapter.invokeSync(member: "nope", payload: nil) } catch { syncError = error }
+        requireMethodNotFound(syncError, "invokeSync")
+        requireMethodNotFound(await runner.stream(), "openStream")
+    }
+}
+`;
+
 describeOnMac('Swift generator shapes', () => {
   it('B-31: stream params are decoded for the provider and encoded by the client (Swift 5 and 6)', () => {
     const outDir = generateSwift(
@@ -321,5 +368,13 @@ describeOnMac('Swift generator shapes', () => {
     if (result.status !== 0) throw new Error(result.output);
     expect(result.source.startsWith(`${header}\n`)).toBe(true);
     expect(result.source.endsWith(`${footer}\n`)).toBe(true);
+  });
+
+  it('unknown members throw METHOD_NOT_FOUND for methods, sync methods and streams', () => {
+    const outDir = generateSwift({ 'members.contract.ts': UNKNOWN_MEMBER_CONTRACT }, 'members');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('Members', [swiftFile as string], UNKNOWN_MEMBER_MAIN);
   });
 });
