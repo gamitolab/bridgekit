@@ -834,12 +834,22 @@ internal final class Router {
                 return
             }
 
-            // Timeout task.
+            // Timeout task: resolve false, then leave the park buffer (dropping the
+            // key if this was its last waiter).
             Task {
                 try? await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
                 once.resume(returning: false)
+                self.lock.lock()
+                self.parkBuffer.removeWaiter(contractId: contractId, scope: scope, cont: once)
+                self.lock.unlock()
             }
         }
+    }
+
+    /// Park keys currently holding waiters (tests).
+    internal var parkedKeyCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return parkBuffer.keyCount
     }
 
     internal func isProvided(contractId: String, scope: Scope) -> Bool {

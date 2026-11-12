@@ -143,3 +143,16 @@ func supportCallbacks(
         onStateWrite: onStateWrite
     )
 }
+
+/// `supportWait` for async tests. RunLoop.run(until:) returns at once on a Swift
+/// concurrency thread (no run loop sources), so async tests must sleep instead.
+func supportWaitAsync(timeout: TimeInterval = 2.0, _ predicate: () -> Bool) async {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !predicate(), Date() < deadline {
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+}
+
+func supportSettleAsync(_ seconds: TimeInterval) async {
+    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+}

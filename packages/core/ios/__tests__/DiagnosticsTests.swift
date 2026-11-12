@@ -90,6 +90,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(lines.first?.contains("SEAM_ENCODE_FAILED") == true, "\(lines)")
     }
 
+    func test_decodeFailuresReportedByGeneratedCodeAreCountedAndTraced() {
+        var lines: [String] = []
+        BridgeKitDiagnostics.devTracing = true
+        BridgeKitDiagnostics.traceSinkForTesting = { lines.append($0) }
+        bridgeKitReportDecodeError(BridgeKitDecodeError(field: "status", expectedType: "String"), context: "state.status")
+        XCTAssertEqual(BridgeKitDiagnostics.decodeFailureCount, 1)
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines.first?.hasPrefix("decode||state.status||VALIDATION_FAILED|") == true, "\(lines)")
+    }
+
     func test_tracingIsOffUnlessEnabled() {
         var lines: [String] = []
         BridgeKitDiagnostics.devTracing = false
@@ -110,8 +120,8 @@ final class DiagnosticsTests: XCTestCase {
 
     func test_dumpIncludesTheCounters() {
         BridgeKitDiagnostics.recordDrop()
-        XCTAssertEqual(BridgeKitDiagnostics.dumpCounters(), "calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0")
-        XCTAssertTrue(router().dump().contains("calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0"))
+        XCTAssertEqual(BridgeKitDiagnostics.dumpCounters(), "calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0 decodeFailures=0")
+        XCTAssertTrue(router().dump().contains("calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0 decodeFailures=0"))
         BridgeKitDiagnostics.reset()
         XCTAssertEqual(BridgeKitDiagnostics.dropCount, 0)
     }
