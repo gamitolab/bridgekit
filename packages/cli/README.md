@@ -24,7 +24,8 @@ This exposes a `bridgekit` binary.
 bridgekit generate [options]
 ```
 
-Emit native files from contract definitions.
+Emit native files from contract definitions. `bridgekit compat` compares two
+lock files; see [below](#bridgekit-compat-is-this-bundle-safe-for-hosts-already-in-the-stores).
 
 | Option | Default | Description |
 | ------ | ------- | ----------- |
@@ -97,6 +98,46 @@ bridgekit generate --check
 # Generate locally and mirror into a host native app
 bridgekit generate --into ../MyNativeApp/features/myfeature/bridgekit
 ```
+
+## `bridgekit compat`: is this bundle safe for hosts already in the stores?
+
+```sh
+bridgekit compat <old.lock> <new.lock> [--json]
+```
+
+Native hosts ship through the app stores; the JS bundle ships over the air. A
+new bundle runs against every host version users still have installed, so
+before shipping an OTA update, compare the lock each published host was built
+with (`old`) against the lock the new bundle's contracts produce (`new`).
+Every change is classified per contract and per member:
+
+| Change | Verdict | Why |
+| ------ | ------- | --- |
+| member added | compatible | older hosts lack it; the bundle must not depend on it there |
+| member removed | breaking | an older host or a newer bundle hits `METHOD_NOT_FOUND` |
+| member hash changed | breaking | the member's signature changed |
+| contract added | compatible | |
+| contract removed | breaking | same as a removed member, for every member |
+
+Exit codes: `0` nothing breaking, `1` something breaking, `2` a lock could
+not be read (missing, not JSON, no `contracts`). `--json` prints only the
+report as JSON on stdout. Locks without member hashes fall back to the
+contract hash and report a breaking `contract-changed`.
+
+In CI, before publishing an OTA bundle, check it against the lock of every
+host release still supported. Commit the generated output (lock included)
+in the host repository, so a release tag holds the lock that host was built
+with:
+
+```sh
+LOCK=android/app/src/main/java/com/myapp/bridgekit/generated/bridgekit.lock
+for tag in android-v1.4.0 android-v1.5.0; do
+  git show "$tag:$LOCK" > "/tmp/$tag.lock"
+  bridgekit compat "/tmp/$tag.lock" "$LOCK" || exit 1
+done
+```
+
+Run it for the iOS lock too: hosts on both platforms must accept the bundle.
 
 ## How it works
 

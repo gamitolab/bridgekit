@@ -8,6 +8,7 @@ import { glob } from 'node:fs/promises';
 import path from 'node:path';
 import { checkDrift, listPrunableGeneratedOrphans } from './check.js';
 import { CliError } from './cliError.js';
+import { runCompat } from './compat.js';
 import { resolveContractNames } from './emit/assemble.js';
 import { contractIdToPackage, emitKotlinContract } from './emit/kotlin.js';
 import { emitSwiftContract } from './emit/swift.js';
@@ -27,6 +28,7 @@ function printHelp(): void {
       '',
       'Subcommands',
       '  generate    Emit Kotlin/Swift files from contract definitions',
+      '  compat      Compare two bridgekit.lock files and classify each change',
       '',
       'Options (generate)',
       '  --contracts <glob>    Glob for contract files (default: **/*.contract.ts)',
@@ -37,12 +39,17 @@ function printHelp(): void {
       '  --platform <k|s>      Target platform: kotlin (default) or swift',
       '  --module <Name>       Swift import module (default: BridgeKit)',
       '',
+      'Usage (compat)',
+      '  bridgekit compat <old.lock> <new.lock> [--json]',
+      '  Exit 0: no breaking change. Exit 1: something is breaking. Exit 2: unreadable lock.',
+      '',
       'Examples',
       '  bridgekit generate',
       '  bridgekit generate --contracts "src/**/*.contract.ts" --out-dir android/bridgekit',
       '  bridgekit generate --check',
       '  bridgekit generate --platform swift --out-dir ios/bridgekit',
       '  bridgekit generate --into ../Android.Application/features/lia/bridgekit',
+      '  bridgekit compat host-1.4.0/bridgekit.lock android/bridgekit/bridgekit.lock',
       '',
     ].join('\n'),
   );
@@ -321,6 +328,14 @@ export async function runBridgekitCommand(args: string[]): Promise<number> {
     }
     const opts = parseArgs(rest);
     return runGenerate(opts, process.cwd());
+  }
+
+  if (subcommand === 'compat') {
+    if (rest.includes('--help') || rest.includes('-h')) {
+      printHelp();
+      return 0;
+    }
+    return runCompat(rest);
   }
 
   throw new CliError(`Unknown bridgekit subcommand: ${subcommand}`);

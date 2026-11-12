@@ -62,7 +62,9 @@ describe('generate --check --into', () => {
       run(args(['--check', '--into', `${tempDir}/mirror`])),
     );
     expect(result).toBe(1);
-    expect(stderr).toContain(`${path.join(tempDir, 'mirror')}: DemoMirrorContract.kt: content differs`);
+    expect(stderr).toContain(
+      `${path.join(tempDir, 'mirror')}: DemoMirrorContract.kt: content differs`,
+    );
     expect(stderr).not.toMatch(/^ {2}DemoMirrorContract\.kt: content differs/m);
   });
 
