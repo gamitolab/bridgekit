@@ -56,6 +56,17 @@ public extension BridgeKitApi {
 // a module named "BridgeKit" produces `namespace BridgeKit { class BridgeKit }`,
 // causing ambiguous `_impl` lookups in the Nitro C++ bridge.
 
+/// One JS runtime per process. BridgeKit serves a single connected JS runtime at a
+/// time: when a JS runtime connects (a new bundle, a reload, or a second React
+/// Native runtime), it replaces the previous one. Everything that belonged to the
+/// previous runtime is dropped at that moment and never calls into it again:
+/// - native→JS streams it opened are cancelled without a terminal;
+/// - its state observers are removed;
+/// - its JS-provided contracts become unprovided until the new runtime provides them;
+/// - native→JS calls in flight to it fail with BRIDGE_NOT_READY, and JS→native
+///   streams it was feeding end with BRIDGE_NOT_READY;
+/// - anything it still sends with its old epoch is rejected with BRIDGE_NOT_READY.
+/// Running two JS runtimes against one process at the same time is not supported.
 public final class BridgeKitRuntime: BridgeKitApi {
 
     /// Shared default instance. Use for production.
