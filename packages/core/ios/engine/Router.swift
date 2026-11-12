@@ -298,7 +298,7 @@ internal final class Router {
         } catch let e as BridgeUnknownMemberError {
             return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.description)", contractId, member, scope)
         } catch {
-            return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(error.localizedDescription)", contractId, member, scope)
+            return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(type(of: error)): \(bridgeKitErrorText(error))", contractId, member, scope)
         }
     }
 
@@ -932,7 +932,7 @@ internal final class Router {
         } catch let e as BridgeUnknownMemberError {
             return Self.errEnv("METHOD_NOT_FOUND", "Unknown member '\(member)' on '\(contractId)': \(e.description)", contractId, member, scope)
         } catch {
-            return Self.errEnv("PROVIDER_ERROR", "\(type(of: error)): \(error.localizedDescription)", contractId, member, scope)
+            return Self.errEnv("PROVIDER_ERROR", "\(type(of: error)): \(bridgeKitErrorText(error))", contractId, member, scope)
         }
     }
 

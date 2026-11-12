@@ -70,12 +70,38 @@ internal final class OutboundCallerImpl: OutboundCaller {
             code: "BRIDGE_NOT_READY",
             message: "JS runtime reloaded while the call to '\(member)' on '\(contractId)' was in flight",
             contractId: contractId,
-            member: member
+            member: member,
+            scope: scope
         )
         let tracking = InFlightTracking()
         defer { if let id = tracking.id { router.untrackInFlight(id) } }
 
-        let raw: [String: Any?] = try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
+        let raw: [String: Any?]
+        do {
+            raw = try await sendInvoke(env: env, callbacks: callbacks, epoch: epoch, reloaded: reloaded, tracking: tracking)
+        } catch let e as BridgeKitError where e.code == "TIMEOUT" {
+            throw BridgeKitError(
+                code: "TIMEOUT",
+                message: "JS call to '\(member)' on '\(contractId)' timed out after \(callTimeoutMs)ms",
+                contractId: contractId,
+                member: member,
+                scope: scope
+            )
+        }
+
+        if raw["ok"] as? Bool == true { return raw["value"] }
+        throw BridgeKitError.fromEnvelope(raw, contractId: contractId)
+    }
+
+    private func sendInvoke(
+        env: [String: Any?],
+        callbacks: JsDispatcherCallbacks,
+        epoch: Int64,
+        reloaded: BridgeKitError,
+        tracking: InFlightTracking
+    ) async throws -> [String: Any?] {
+        let member = env["member"] as? String ?? ""
+        return try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[String: Any?], Error>) in
                 let once = OnceContinuation<[String: Any?]>(cont)
                 // A JS reload fails the call now instead of at its timeout (B-19).
@@ -88,8 +114,10 @@ internal final class OutboundCallerImpl: OutboundCaller {
                     if let err = err {
                         once.resume(throwing: BridgeKitError(
                             code: "PROVIDER_ERROR",
-                            message: err.localizedDescription,
-                            contractId: self.contractId
+                            message: bridgeKitErrorText(err),
+                            contractId: self.contractId,
+                            member: member,
+                            scope: self.scope
                         ))
                     } else if let ok = ok {
                         once.resume(returning: ok)
@@ -97,15 +125,14 @@ internal final class OutboundCallerImpl: OutboundCaller {
                         once.resume(throwing: BridgeKitError(
                             code: "PROVIDER_ERROR",
                             message: "null result from JS",
-                            contractId: self.contractId
+                            contractId: self.contractId,
+                            member: member,
+                            scope: self.scope
                         ))
                     }
                 }
             }
         }
-
-        if raw["ok"] as? Bool == true { return raw["value"] }
-        throw BridgeKitError.fromEnvelope(raw, contractId: contractId)
     }
 
     // MARK: - invokeSync
@@ -319,21 +346,51 @@ public struct BridgeKitError: Error, CustomStringConvertible {
     public let message: String
     public let contractId: String?
     public let member: String?
+    public let scope: Scope?
 
-    public init(code: String, message: String, contractId: String? = nil, member: String? = nil) {
+    public init(code: String, message: String, contractId: String? = nil, member: String? = nil, scope: Scope? = nil) {
         self.code = code
         self.message = message
         self.contractId = contractId
         self.member = member
+        self.scope = scope
     }
 
-    public var description: String { "BridgeKitError(\(code)): \(message)" }
+    /// Same text as Android's BridgeKitException message:
+    /// "<code>: <message> [contract=<id>, member=<m>, scope=<s>]".
+    public var description: String {
+        var text = "\(code): \(message)"
+        if let contractId { text += " [contract=\(contractId)" }
+        if let member { text += ", member=\(member)" }
+        if let scope { text += ", scope=\(scope.serialized())" }
+        if contractId != nil { text += "]" }
+        return text
+    }
 
+    /// An error envelope as an error. A missing code is PROVIDER_ERROR, as on Android.
     static func fromEnvelope(_ env: [String: Any?], contractId: String? = nil) -> BridgeKitError {
         BridgeKitError(
-            code: env["code"] as? String ?? "UNKNOWN",
-            message: env["message"] as? String ?? "Unknown error",
-            contractId: contractId ?? env["contractId"] as? String
+            code: env["code"] as? String ?? "PROVIDER_ERROR",
+            message: env["message"] as? String ?? "Unknown bridgekit error",
+            contractId: env["contractId"] as? String ?? contractId,
+            member: env["member"] as? String,
+            scope: (env["scope"] as? [String: Any?]).map(Scope.from(envelopeMap:))
         )
     }
+}
+
+/// The text of an error for an envelope message: its errorDescription if it is a
+/// LocalizedError, otherwise its description. Never Foundation's generic
+/// "The operation couldn't be completed" (what localizedDescription returns for a
+/// plain Swift error). Matches Android using the exception's message.
+internal func bridgeKitErrorText(_ error: Error) -> String {
+    if let localized = error as? LocalizedError, let text = localized.errorDescription {
+        return text
+    }
+    // A genuine Foundation/Objective-C error carries its text in localizedDescription.
+    if type(of: error) is NSError.Type {
+        return (error as NSError).localizedDescription
+    }
+    // A Swift error: its description (CustomStringConvertible) or its value.
+    return String(describing: error)
 }

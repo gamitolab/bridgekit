@@ -260,7 +260,7 @@ internal final class StreamHub {
                 contractId: contractId, member: member, scope: scope
             )
         } catch {
-            finish(entry, .error(error.localizedDescription), contractId: contractId, member: member, scope: scope)
+            finish(entry, .error(bridgeKitErrorText(error)), contractId: contractId, member: member, scope: scope)
         }
     }
 
