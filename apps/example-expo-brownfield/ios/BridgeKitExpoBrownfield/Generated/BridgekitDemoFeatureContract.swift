@@ -138,19 +138,19 @@ nonisolated private final class BridgekitDemoFeatureInboundAdapter: InboundContr
         case "getGreeting":
             let decoded = try BridgekitDemoFeatureCodecs.decodeGetGreetingParams(payload ?? [:])
             return try await impl.getGreeting(decoded)
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
-        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)) }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 
@@ -168,19 +168,19 @@ private class BridgekitDemoFeatureInboundAdapter: InboundContractAdapter {
         case "getGreeting":
             let decoded = try BridgekitDemoFeatureCodecs.decodeGetGreetingParams(payload ?? [:])
             return try await impl.getGreeting(decoded)
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
         switch member {
-        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-feature", member: member)) }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 

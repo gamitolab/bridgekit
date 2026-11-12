@@ -218,13 +218,13 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
             try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
@@ -241,7 +241,7 @@ nonisolated private final class BridgekitDemoReverseInboundAdapter: InboundContr
             }
             continuation.onTermination = { _ in pump.cancel() }
             return stream
-        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)) }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 
@@ -267,13 +267,13 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
             let decoded = try BridgekitDemoReverseCodecs.decodeOnNativeEventParams(payload ?? [:])
             try await bridgeKitDispatch { self.impl.onNativeEvent(decoded) }
             return nil
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
     func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? {
         switch member {
-        default: throw BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)
+        default: throw BridgeUnknownMemberError(member: member)
         }
     }
 
@@ -282,7 +282,7 @@ private class BridgekitDemoReverseInboundAdapter: InboundContractAdapter {
         case "jsCounter":
             let src = impl.jsCounter()
             return AsyncThrowingStream { cont in Task { for await item in src { cont.yield(item) }; cont.finish() } }
-        default: return AsyncThrowingStream { $0.finish(throwing: BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\(member)'", contractId: "bridgekit.demo-reverse", member: member)) }
+        default: return AsyncThrowingStream { $0.finish(throwing: BridgeUnknownMemberError(member: member)) }
         }
     }
 
