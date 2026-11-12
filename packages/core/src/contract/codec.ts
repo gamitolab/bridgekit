@@ -228,6 +228,10 @@ function isOptionalSchema(schema: AnySchema): schema is OptionalSchema {
   return schema.kind === 'optional';
 }
 
+function isOptionalNullableSchema(schema: AnySchema): boolean {
+  return isOptionalSchema(schema) && schema.inner.kind === 'nullable';
+}
+
 function encodeCollectionItem(schema: AnySchema, value: unknown): unknown {
   const encoded = encode(schema, value);
   // Positional null represents both an optional gap and a nullable null, matching
@@ -408,7 +412,8 @@ export function decode(schema: AnySchema, value: unknown): unknown {
 
     case 'optional': {
       // Positional null represents both optional gaps and nullable nulls in collections;
-      // optional(nullable(T)) therefore decodes both wire null cases to undefined.
+      // optional(nullable(T)) therefore decodes both wire null cases to undefined there.
+      // Object keys keep the distinction (absent vs null): see the 'object' case.
       if (value === undefined || value === null) return undefined;
       return decode((schema as OptionalSchema).inner, value);
     }
@@ -425,6 +430,11 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       const result: Record<string, unknown> = {};
       for (const [key, fieldSchema] of Object.entries(objectSchema.fields)) {
         const fieldValue = (value as Record<string, unknown>)[key];
+        // optional(nullable(T)): a present null key is a real null, not an absent key.
+        if (fieldValue === null && isOptionalNullableSchema(fieldSchema)) {
+          result[key] = null;
+          continue;
+        }
         const decoded = decode(fieldSchema, fieldValue);
         if (decoded !== undefined) {
           result[key] = decoded;

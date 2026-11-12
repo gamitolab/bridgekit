@@ -1336,3 +1336,54 @@ describe('W2 T10 — t.oneOf() round-trip (primitive union, @t/@v envelope)', ()
     expect(wire['@t']).toMatch(/^number:[0-9a-f]{8}$/);
   });
 });
+
+describe('B-26 — optional(nullable(T)) object keys keep an explicit null', () => {
+  const schema = t.object({ id: t.string(), note: t.optional(t.nullable(t.string())) });
+
+  it('round-trips an explicit null as null (key present)', () => {
+    const value = { id: 'a', note: null };
+    expect(validate(schema, value)).toEqual({ ok: true });
+    const wire = encode(schema, value) as Record<string, unknown>;
+    expect(wire).toStrictEqual({ id: 'a', note: null });
+    const decoded = decode(schema, wire) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a', note: null });
+    expect('note' in decoded).toBe(true);
+  });
+
+  it('keeps an absent key absent', () => {
+    const value = { id: 'a' };
+    expect(validate(schema, value)).toEqual({ ok: true });
+    const wire = encode(schema, value) as Record<string, unknown>;
+    expect('note' in wire).toBe(false);
+    const decoded = decode(schema, wire) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a' });
+    expect('note' in decoded).toBe(false);
+  });
+
+  it('treats an explicit undefined as absent', () => {
+    const wire = encode(schema, { id: 'a', note: undefined }) as Record<string, unknown>;
+    expect('note' in wire).toBe(false);
+    expect('note' in (decode(schema, wire) as Record<string, unknown>)).toBe(false);
+  });
+
+  it('round-trips a present value', () => {
+    const wire = encode(schema, { id: 'a', note: 'x' });
+    expect(decode(schema, wire)).toStrictEqual({ id: 'a', note: 'x' });
+  });
+
+  it('keeps an explicit null inside a union variant', () => {
+    const union = t.union('type', {
+      memo: t.object({ note: t.optional(t.nullable(t.string())) }),
+    });
+    const wire = encode(union, { type: 'memo', note: null });
+    expect(wire).toStrictEqual({ type: 'memo', note: null });
+    expect(decode(union, wire)).toStrictEqual({ type: 'memo', note: null });
+  });
+
+  it('still drops a wire null for optional(T) whose inner does not allow null', () => {
+    const plain = t.object({ id: t.string(), count: t.optional(t.number()) });
+    const decoded = decode(plain, { id: 'a', count: null }) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a' });
+    expect('count' in decoded).toBe(false);
+  });
+});
