@@ -99,11 +99,18 @@ describe('generate --platform swift options', () => {
     expect(stderr).toContain('AppUserContract.swift: content differs');
   });
 
+  // Two CLI runs (generate, then --check), each spawning one loader per contract file.
+  // The file-wide 30 s budget from helpers/inProcessCli covers a loaded machine;
+  // under Jest's 5 s default this test timed out in parallel full-suite runs.
   test('colliding Swift type names fail before anything is written', async () => {
     writeFile(path.join(tempDir, 'contracts/order.contract.ts'), contract('app.order'));
-    const outcome = run(args([]));
-    await expect(outcome).rejects.toThrow(/Swift name collisions \(1\)/);
-    await expect(run(args([]))).rejects.toThrow(/'GetParams' is also declared by contract/);
+    const failure = await run(args([])).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/Swift name collisions \(1\)/);
+    expect((failure as Error).message).toMatch(/'GetParams' is also declared by contract/);
     expect(existsSync(path.join(tempDir, 'out'))).toBe(false);
     await expect(run(args(['--check']))).rejects.toThrow(/Swift name collisions/);
   });

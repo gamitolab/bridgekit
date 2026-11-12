@@ -212,7 +212,7 @@ class CompileDecodeErrorsRuntimeTest {
 
     private fun item(
         id: Any? = "1",
-        blob: Any? = null,
+        blob: Any? = "AAE=",
         counts: Any? = mapOf("a" to "1"),
         pair: Any? = listOf("p", "2"),
     ): Map<String, Any?> = mapOf("id" to id, "at" to 0.0, "blob" to blob, "counts" to counts, "pair" to pair)
@@ -258,7 +258,7 @@ class CompileDecodeErrorsRuntimeTest {
         assertEquals("items[0].id", inboundFailure(save("items" to listOf(item(id = 7.0)))).field)
         assertEquals("grid[1][1]", inboundFailure(save("grid" to listOf(listOf("1"), listOf("2", 3.0)))).field)
         assertEquals("shape.kind", inboundFailure(save("shape" to mapOf("kind" to "triangle"))).field)
-        assertEquals("items[0].blob", inboundFailure(save("items" to listOf(item(blob = 42.0)))).field)
+        assertEquals("items[0].blob", inboundFailure(save("items" to listOf(item(blob = "AQ*D")))).field)
         assertEquals("items[0].counts.a", inboundFailure(save("items" to listOf(item(counts = mapOf("a" to "x"))))).field)
         assertEquals("items[0].pair[1]", inboundFailure(save("items" to listOf(item(pair = listOf("p", "z"))))).field)
         assertEquals("items[0].pair", inboundFailure(save("items" to listOf(item(pair = listOf("p"))))).field)
@@ -388,6 +388,110 @@ private class RecordingCaller : OutboundCaller {
   );
 }
 
+function writeKotlinBinaryRuntimeTest(fixturesDir: string): void {
+  writeFileSync(
+    path.join(fixturesDir, 'CompileBinaryRuntimeTest.kt'),
+    `package com.bridgekit.generated.fixtures
+
+import com.bridgekit.runtime.BridgeKitDecodeException
+import com.bridgekit.runtime.BridgeValue
+import com.bridgekit.runtime.OutboundCaller
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class CompileBinaryRuntimeTest {
+    private val received = mutableListOf<ByteArray>()
+    private val adapter = CompileBinaryContract.inbound(
+        object : CompileBinary {
+            override suspend fun echo(params: EchoParams): ByteArray {
+                received += params.blob
+                return params.blob
+            }
+        }
+    )
+
+    private fun client(wire: Any?) = CompileBinaryContract.outbound(BlobCaller(wire))
+
+    // wire, bytes, padded re-encoding (same table as the Swift generator test)
+    private val valid = listOf(
+        Triple("AQ==", byteArrayOf(1), "AQ=="),
+        Triple("AQ", byteArrayOf(1), "AQ=="),
+        Triple("AQI=", byteArrayOf(1, 2), "AQI="),
+        Triple("AQI", byteArrayOf(1, 2), "AQI="),
+        Triple("AQID", byteArrayOf(1, 2, 3), "AQID"),
+        Triple("", byteArrayOf(), ""),
+        Triple("AAEC/v8=", byteArrayOf(0, 1, 2, 254.toByte(), 255.toByte()), "AAEC/v8="),
+        Triple("+/+/", byteArrayOf(0xfb.toByte(), 0xff.toByte(), 0xbf.toByte()), "+/+/"),
+    )
+
+    private val invalid = listOf(
+        "AQ*D", "A", "AQ=", "AQ==AQ==", "AQ===", "=AQ=", "A=Q=", "AQIDA",
+        " AQ==", "AQ== ", "AQ\\nID", "AQ\\r\\n", "\\tAQID", "AQ-_", "AQ%3D",
+    )
+
+    @Test
+    fun providerAcceptsPaddedAndUnpaddedAndEmitsPadded() = runBlocking {
+        for ((wire, bytes, padded) in valid) {
+            received.clear()
+            val out = adapter.invoke("echo", mapOf("blob" to wire))
+            assertArrayEquals("inbound '$wire'", bytes, received.single())
+            assertEquals("inbound '$wire' emitted", padded, out)
+        }
+    }
+
+    @Test
+    fun clientAcceptsPaddedAndUnpadded() = runBlocking {
+        for ((wire, bytes, _) in valid) {
+            assertArrayEquals("outbound '$wire'", bytes, client(wire).echo(EchoParams(blob = byteArrayOf())))
+        }
+    }
+
+    @Test
+    fun clientEncodesParamsPadded() = runBlocking {
+        val caller = BlobCaller("")
+        CompileBinaryContract.outbound(caller).echo(EchoParams(blob = byteArrayOf(1, 2)))
+        assertEquals(mapOf("blob" to "AQI="), caller.lastPayload)
+    }
+
+    @Test
+    fun everythingElseIsAValidationErrorWithThePath() {
+        for (wire in invalid) {
+            val inbound = assertThrows("inbound '$wire' must fail", BridgeKitDecodeException::class.java) {
+                runBlocking { adapter.invoke("echo", mapOf("blob" to wire)) }
+            }
+            assertEquals("blob", inbound.field)
+            assertEquals("ByteArray", inbound.expectedType)
+            val outbound = assertThrows("outbound '$wire' must fail", BridgeKitDecodeException::class.java) {
+                runBlocking { client(wire).echo(EchoParams(blob = byteArrayOf())) }
+            }
+            assertEquals("result", outbound.field)
+        }
+    }
+}
+
+private class BlobCaller(private val wire: Any?) : OutboundCaller {
+    var lastPayload: Map<String, Any?>? = null
+    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? {
+        lastPayload = payload
+        return wire
+    }
+    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = wire
+    override fun fire(member: String, payload: Map<String, Any?>?) = Unit
+    override fun stream(member: String, payload: Map<String, Any?>?): Flow<Any?> = emptyFlow()
+    override fun state(member: String): StateFlow<BridgeValue<Any?>> = MutableStateFlow(BridgeValue.Available(wire))
+}
+`,
+    'utf8',
+  );
+}
+
 function runGradleRuntimeTest(fixturesDir: string) {
   return spawnSync(
     './gradlew',
@@ -406,6 +510,7 @@ describe('Kotlin real compiler harness', () => {
           path.join(fixturesDir, 'stream-params.fixture.ts'),
           'utf8',
         ),
+        'binary.contract.ts': readFileSync(path.join(fixturesDir, 'binary.fixture.ts'), 'utf8'),
       },
       goodFixturesDir,
     );
@@ -432,6 +537,10 @@ describe('Kotlin real compiler harness', () => {
       'caller.stream("ticks", CompileStreamParamsCodecs.encodeTicksParams(params))',
     );
     expect(streams).toContain('caller.stream("plain", null)');
+    const binary = readFileSync(path.join(goodFixturesDir, 'CompileBinaryContract.kt'), 'utf8');
+    // android.util.Base64 skips foreign characters and is a null stub in JVM unit tests.
+    expect(binary).not.toContain('android.util.Base64');
+    expect(binary).toContain('fun decodeBridgeBase64(value: String): ByteArray?');
   });
 
   it('generates future RED fixture sources for state, collision, and keyword slices', () => {
@@ -491,9 +600,11 @@ describe('Kotlin real compiler harness', () => {
           path.join(fixturesDir, 'stream-params.fixture.ts'),
           'utf8',
         ),
+        'binary.contract.ts': readFileSync(path.join(fixturesDir, 'binary.fixture.ts'), 'utf8'),
       },
       stateRuntimeFixturesDir,
     );
+    writeKotlinBinaryRuntimeTest(stateRuntimeFixturesDir);
     writeKotlinDecodeErrorsRuntimeTest(stateRuntimeFixturesDir);
     writeKotlinStreamParamsRuntimeTest(stateRuntimeFixturesDir);
     writeKotlinStateRoundTripTest(stateRuntimeFixturesDir);

@@ -28,7 +28,7 @@ export function schemaNeedsCodec(node: SchemaNode): boolean {
       return true;
     // C-2: scalar types that require boundary codec transformation.
     // date: epoch-ms Long → Instant (boundaryDecode uses Instant.ofEpochMilli).
-    // binary: base64 String → ByteArray (boundaryDecode uses Base64.decode).
+    // binary: Base64 String ↔ ByteArray through the generated strict helpers (BASE64_HELPERS).
     // enum: Int wire value → enum class via fromWire() (boundaryDecode already handles).
     // int64: defensive — Long passes through natively but uniform rule + Swift-portable.
     // encodeExpr and boundaryDecode already have correct cases for all four; only
@@ -154,7 +154,7 @@ export class CodecWalker {
 
       case 'binary': {
         // encode ByteArray → base64 string
-        return `android.util.Base64.encodeToString(${expr}, android.util.Base64.NO_WRAP)`;
+        return `${this.base64Helpers()}.encodeBridgeBase64(${expr})`;
       }
 
       case 'enum': {
@@ -238,7 +238,7 @@ export class CodecWalker {
         return `java.time.Instant.ofEpochMilli(when (val v = ${raw}) { is Number -> v.toLong(); else -> ${fail('Instant')} })`;
 
       case 'binary':
-        return `try { android.util.Base64.decode(${raw} as? String ?: ${fail('ByteArray')}, android.util.Base64.NO_WRAP) } catch (e: IllegalArgumentException) { ${fail('ByteArray')} }`;
+        return `${this.base64Helpers()}.decodeBridgeBase64(${raw} as? String ?: ${fail('ByteArray')}) ?: ${fail('ByteArray')}`;
 
       case 'enum': {
         const typeName = this.typeName(node, ctxName);
@@ -260,6 +260,15 @@ export class CodecWalker {
       default:
         return raw;
     }
+  }
+
+  /** Registers the Base64 helpers once and returns the object that holds them. */
+  private base64Helpers(): string {
+    if (!this.registered.has(BASE64_HELPERS_KEY)) {
+      this.registered.add(BASE64_HELPERS_KEY);
+      this.register(BASE64_HELPERS);
+    }
+    return `${this.className}Codecs`;
   }
 
   // ---- composite registration --------------------------------------------
@@ -507,3 +516,61 @@ function pathTerm(expr: string): string {
   const member = /^\(if \(path\.isEmpty\(\)\) "(?:[^"\\]|\\.)*" else path \+ "(?:[^"\\]|\\.)*"\)$/;
   return simple.test(expr) || member.test(expr) ? expr : `(${expr})`;
 }
+
+/**
+ * t.binary() travels as standard Base64 (RFC 4648 alphabet). Every runtime emits it
+ * padded and accepts it padded or unpadded; everything else is a decode failure:
+ * any character outside the alphabet (whitespace included), a wrong pad count,
+ * padding in the middle, a length of 4n+1. android.util.Base64 is not used: it
+ * skips characters outside the alphabet, and it is a null-returning stub in JVM
+ * unit tests, so the rule is implemented here and runs the same everywhere.
+ */
+const BASE64_HELPERS_KEY = '#bridgeBase64';
+const BASE64_HELPERS = `private const val BRIDGE_BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/** Standard padded Base64. */
+fun encodeBridgeBase64(bytes: ByteArray): String {
+    val out = StringBuilder((bytes.size + 2) / 3 * 4)
+    var i = 0
+    while (i < bytes.size) {
+        val b0 = bytes[i].toInt() and 0xff
+        val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xff else 0
+        val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xff else 0
+        val n = (b0 shl 16) or (b1 shl 8) or b2
+        out.append(BRIDGE_BASE64_ALPHABET[(n shr 18) and 63])
+        out.append(BRIDGE_BASE64_ALPHABET[(n shr 12) and 63])
+        out.append(if (i + 1 < bytes.size) BRIDGE_BASE64_ALPHABET[(n shr 6) and 63] else '=')
+        out.append(if (i + 2 < bytes.size) BRIDGE_BASE64_ALPHABET[n and 63] else '=')
+        i += 3
+    }
+    return out.toString()
+}
+
+/** Standard Base64, padded or unpadded; null for anything else. */
+fun decodeBridgeBase64(value: String): ByteArray? {
+    var end = value.length
+    var pad = 0
+    while (pad < 2 && end > 0 && value[end - 1] == '=') {
+        end--
+        pad++
+    }
+    val rem = end % 4
+    if (rem == 1) return null
+    if (pad > 0 && (value.length % 4 != 0 || pad != 4 - rem)) return null
+    val out = ByteArray(end / 4 * 3 + (if (rem == 0) 0 else rem - 1))
+    var acc = 0
+    var bits = 0
+    var o = 0
+    for (i in 0 until end) {
+        val d = BRIDGE_BASE64_ALPHABET.indexOf(value[i])
+        if (d < 0) return null
+        acc = (acc shl 6) or d
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out[o++] = (acc shr bits).toByte()
+            acc = acc and ((1 shl bits) - 1)
+        }
+    }
+    return out
+}`;

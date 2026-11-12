@@ -7,6 +7,12 @@ export type RunBridgekitCommand = (args: string[]) => Promise<number>;
 
 export const cliRoot = process.cwd();
 
+// Each in-process `generate` spawns one loader process per contract file. A test
+// that runs generate two or three times exceeds Jest's 5 s default when the
+// machine is loaded (the Gradle-backed suites run in parallel), so files that
+// use this helper get a 30 s budget per test.
+jest.setTimeout(30_000);
+
 /**
  * Import the CLI entry without letting its bottom-level `runBridgekitCommand(argv)`
  * call print help or exit the Jest worker.
