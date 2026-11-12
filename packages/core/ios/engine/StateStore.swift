@@ -20,6 +20,12 @@ internal final class StateStore {
     }
 
     // All state guarded by the engine NSRecursiveLock (shared with Router).
+    //
+    // Entries are intentionally NOT removed when a contract's scope closes: an
+    // unprovided key keeps its last-known value (`.unprovided(last)`) so observers
+    // and stateRead can still show it, and a re-provide replaces it in place. The
+    // map therefore grows with the number of distinct (contract, state, scope) keys
+    // ever provided, not with the number of provide/close cycles.
     private var states: [StoreKey: BridgeValue<Any?>] = [:]
 
     // Grace-window Task handles; cancelled on re-provision or seedNativeState.

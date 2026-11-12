@@ -49,6 +49,17 @@ internal final class ParkBuffer {
         return true
     }
 
+    // MARK: - removeWaiter
+
+    /// A waiter left on its own (timeout). Drops it, and its key when it was the
+    /// last one, so park/timeout cycles on many distinct scopes do not grow the map.
+    internal func removeWaiter(contractId: String, scope: Scope, cont: OnceContinuationResult<Bool>) {
+        let key = ParkKey(contractId: contractId, scopeKey: scope.serialized())
+        guard let list = waiters[key] else { return }
+        let kept = list.filter { $0.cont !== cont && !$0.cont.isConsumed }
+        waiters[key] = kept.isEmpty ? nil : kept
+    }
+
     // MARK: - unpark
 
     /// Resume all waiters for (contractId, scope) with `true`.
@@ -103,6 +114,9 @@ internal final class ParkBuffer {
             waiters[key] = kept.isEmpty ? nil : kept
         }
     }
+
+    /// Number of (contract, scope) keys with parked waiters (tests and dump).
+    internal var keyCount: Int { waiters.count }
 
     // MARK: - dump
 
