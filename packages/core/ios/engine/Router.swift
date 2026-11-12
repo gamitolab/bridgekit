@@ -564,7 +564,7 @@ internal final class Router {
 
         if op == "unprovide" {
             jsProvidedContracts.remove(providedKey(contractId: contractId, scope: scope))
-            let goneSnapshots = stateStore.markJsContractsUnprovided([contractId])
+            let goneSnapshots = stateStore.markJsContractUnprovided(contractId: contractId, scope: scope)
             lock.unlock()
             // Notify outside lock.
             stateStore.notifyGoneSnapshots(goneSnapshots)
@@ -679,8 +679,10 @@ internal final class Router {
             return
         }
         entry.close(reason: reason)
+        // Same critical section as the close: no provide can slip in between.
+        let finish = removeBindingLocked(entry)
         lock.unlock()
-        removeBinding(entry)
+        finish()
     }
 
     /// `isLive` read under the engine lock, for the public handle.
@@ -692,22 +694,37 @@ internal final class Router {
     /// Remove a closed binding (takes the engine lock).
     internal func removeBinding(_ entry: BindingEntry) {
         lock.lock()
+        let finish = removeBindingLocked(entry)
+        lock.unlock()
+        finish()
+    }
+
+    /// Removal under the engine lock. Returns the work to run after unlocking
+    /// (observer notifications, readiness delta, stream terminals: they call into JS).
+    ///
+    /// Shared state (store, readiness, final-closed set) changes only if this entry
+    /// is still the registered binding: a stale removal must not mark a live
+    /// replacement Unprovided (B-18). Its own streams always end.
+    private func removeBindingLocked(_ entry: BindingEntry) -> () -> Void {
         let key = bindingKey(contractId: entry.contractId, scope: entry.scope)
         let removed = bindings[key] === entry
-        if removed { bindings.removeValue(forKey: key) }
-        let goneSnapshots = stateStore.markUnprovided(contractId: entry.contractId, scope: entry.scope)
-        let closedStreams = entry.takeStreamJobs()
-        if removed && entry.closeReason == .final_ {
-            finalClosedBindings.insert(key)
+        var goneSnapshots: [StateStore.ObserverSnapshot] = []
+        var delta: [String: Any?]? = nil
+        if removed {
+            bindings.removeValue(forKey: key)
+            goneSnapshots = stateStore.markUnprovided(contractId: entry.contractId, scope: entry.scope)
+            if entry.closeReason == .final_ {
+                finalClosedBindings.insert(key)
+            }
+            delta = readinessDelta(op: "unprovide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
         }
+        let closedStreams = entry.takeStreamJobs()
         let callbacks = jsCallbacks
-        let delta = removed ? readinessDelta(op: "unprovide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter) : nil
-        lock.unlock()
-        // Notify observers OUTSIDE lock.
-        stateStore.notifyGoneSnapshots(goneSnapshots)
-        if let delta { callbacks?.onStateWrite(delta) }
-        // Terminals go out OUTSIDE the lock: they call into JS.
-        for job in closedStreams { job.terminate() }
+        return { [stateStore] in
+            stateStore.notifyGoneSnapshots(goneSnapshots)
+            if let delta { callbacks?.onStateWrite(delta) }
+            for job in closedStreams { job.terminate() }
+        }
     }
 
     /// Await until (contractId, scope) is provided, with timeout.
