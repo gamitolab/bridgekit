@@ -18,13 +18,17 @@
 		C65C2CD2EE3AA01E6005E3EC /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = CCB9816E65CFA42B33FE44FE /* LaunchScreen.storyboard */; };
 		C677F0DC8E8C654747B49D56 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 22E3DA61F2A6DBF824FA31EA /* JavaScriptCore.framework */; };
 		CE5230F679656E6B80CF3749 /* BridgekitDemoHostContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F9CFBA35F224280D6551178 /* BridgekitDemoHostContract.swift */; };
+		D25462CE4153C02A38F4CFB8 /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F6AA7583EC79BB8239BBADC /* ExpoModulesProvider.swift */; };
 		D9B5DA929496963F116766A8 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF8583ADFC420BD74BE5227 /* AppDelegate.swift */; };
 		DF02B996E1F10F4B3E876621 /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1D6D4D38653A67C538A49908 /* Images.xcassets */; };
 		E1EA18CA7558BD495F38E997 /* ReactViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B995F28BB5857D6036E2F0D /* ReactViewController.swift */; };
+		FEAABA9334DF33069B497BC3 /* libPods-BridgeKitExpoBrownfield.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E89070290F3ADB2F8E7F46D4 /* libPods-BridgeKitExpoBrownfield.a */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		045E0F5323089100F34703BE /* Pods-BridgeKitExpoBrownfield.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BridgeKitExpoBrownfield.debug.xcconfig"; path = "Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield.debug.xcconfig"; sourceTree = "<group>"; };
 		04DE5D267BE69E23A123E48C /* BridgeKitExpoBrownfield.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BridgeKitExpoBrownfield.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0F6AA7583EC79BB8239BBADC /* ExpoModulesProvider.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ExpoModulesProvider.swift; path = "Pods/Target Support Files/Pods-BridgeKitExpoBrownfield/ExpoModulesProvider.swift"; sourceTree = "<group>"; };
 		10DAB3597045C487D343851A /* ReactNativeFactory.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ReactNativeFactory.mm; sourceTree = "<group>"; };
 		1D6D4D38653A67C538A49908 /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Images.xcassets; sourceTree = "<group>"; };
 		22E3DA61F2A6DBF824FA31EA /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
@@ -37,10 +41,12 @@
 		7B995F28BB5857D6036E2F0D /* ReactViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReactViewController.swift; sourceTree = "<group>"; };
 		87AA79A9539793456326B189 /* BridgekitLocalhostContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgekitLocalhostContract.swift; sourceTree = "<group>"; };
 		9C6D33EEC091D85BFB04D31F /* ReactNativeFactory.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ReactNativeFactory.h; sourceTree = "<group>"; };
+		9D3D12CECE61C744DCB0E6FD /* Pods-BridgeKitExpoBrownfield.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-BridgeKitExpoBrownfield.release.xcconfig"; path = "Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield.release.xcconfig"; sourceTree = "<group>"; };
 		A747B6903E86E5969CD09FFB /* BridgekitDemoFeatureContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgekitDemoFeatureContract.swift; sourceTree = "<group>"; };
 		CCB9816E65CFA42B33FE44FE /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		D0D95772F4E605B0B74ACFC3 /* BridgeKitExpoBrownfield-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "BridgeKitExpoBrownfield-Bridging-Header.h"; sourceTree = "<group>"; };
 		DC52ABD477272F1DEB5710FD /* BridgekitDemoReverseContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgekitDemoReverseContract.swift; sourceTree = "<group>"; };
+		E89070290F3ADB2F8E7F46D4 /* libPods-BridgeKitExpoBrownfield.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-BridgeKitExpoBrownfield.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		EAF8583ADFC420BD74BE5227 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -50,6 +56,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C677F0DC8E8C654747B49D56 /* JavaScriptCore.framework in Frameworks */,
+				FEAABA9334DF33069B497BC3 /* libPods-BridgeKitExpoBrownfield.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -103,10 +110,37 @@
 			path = Generated;
 			sourceTree = "<group>";
 		};
+		895F4F129CF219F72DEDAF7F /* ExpoModulesProviders */ = {
+			isa = PBXGroup;
+			children = (
+				8ABB4FB3B5901C1811B24767 /* BridgeKitExpoBrownfield */,
+			);
+			name = ExpoModulesProviders;
+			sourceTree = "<group>";
+		};
+		8ABB4FB3B5901C1811B24767 /* BridgeKitExpoBrownfield */ = {
+			isa = PBXGroup;
+			children = (
+				0F6AA7583EC79BB8239BBADC /* ExpoModulesProvider.swift */,
+			);
+			name = BridgeKitExpoBrownfield;
+			sourceTree = "<group>";
+		};
+		A4692B2AD0E17EB83A80715F /* Pods */ = {
+			isa = PBXGroup;
+			children = (
+				045E0F5323089100F34703BE /* Pods-BridgeKitExpoBrownfield.debug.xcconfig */,
+				9D3D12CECE61C744DCB0E6FD /* Pods-BridgeKitExpoBrownfield.release.xcconfig */,
+			);
+			name = Pods;
+			path = Pods;
+			sourceTree = "<group>";
+		};
 		E0731B6942920A89DD20CBDB /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
 				22E3DA61F2A6DBF824FA31EA /* JavaScriptCore.framework */,
+				E89070290F3ADB2F8E7F46D4 /* libPods-BridgeKitExpoBrownfield.a */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -117,6 +151,8 @@
 				37F8AED46B92F639E5D0882A /* BridgeKitExpoBrownfield */,
 				E0731B6942920A89DD20CBDB /* Frameworks */,
 				0D8FEA25BB33277E083CCBA7 /* Products */,
+				A4692B2AD0E17EB83A80715F /* Pods */,
+				895F4F129CF219F72DEDAF7F /* ExpoModulesProviders */,
 			);
 			sourceTree = "<group>";
 		};
@@ -128,6 +164,7 @@
 			buildConfigurationList = 118A614AB8142953F50D8C72 /* Build configuration list for PBXNativeTarget "BridgeKitExpoBrownfield" */;
 			buildPhases = (
 				DDAC08334E86A1B80F7E43B7 /* [CP] Check Pods Manifest.lock */,
+				C94436DA60AC98DACD83DDE0 /* [Expo] Configure project */,
 				B0531E41AED4839B4BFECDE4 /* Sources */,
 				8B11F947C64C38B4EB1AF32E /* Resources */,
 				D670DC3D8A0E28478F0F7815 /* Frameworks */,
@@ -140,8 +177,6 @@
 			dependencies = (
 			);
 			name = BridgeKitExpoBrownfield;
-			packageProductDependencies = (
-			);
 			productName = BridgeKitExpoBrownfield;
 			productReference = 04DE5D267BE69E23A123E48C /* BridgeKitExpoBrownfield.app */;
 			productType = "com.apple.product-type.application";
@@ -218,13 +253,9 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield-resources-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			inputPaths = (
-			);
 			name = "[CP] Copy Pods Resources";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield-resources-${CONFIGURATION}-output-files.xcfilelist",
-			);
-			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -238,17 +269,36 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
-			inputPaths = (
-			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield-frameworks-${CONFIGURATION}-output-files.xcfilelist",
 			);
-			outputPaths = (
-			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-BridgeKitExpoBrownfield/Pods-BridgeKitExpoBrownfield-frameworks.sh\"\n";
+		};
+		C94436DA60AC98DACD83DDE0 /* [Expo] Configure project */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/.xcode.env",
+				"$(SRCROOT)/.xcode.env.local",
+				"$(SRCROOT)/Pods/Target Support Files/Pods-BridgeKitExpoBrownfield/expo-configure-project.sh",
+			);
+			name = "[Expo] Configure project";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Pods/Target Support Files/Pods-BridgeKitExpoBrownfield/ExpoModulesProvider.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# This script configures Expo modules and generates the modules provider file.\nbash -l -c \"./Pods/Target\\ Support\\ Files/Pods-BridgeKitExpoBrownfield/expo-configure-project.sh\"\n";
 		};
 		DDAC08334E86A1B80F7E43B7 /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -258,6 +308,8 @@
 			inputFileListPaths = (
 			);
 			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
 			);
 			name = "[CP] Check Pods Manifest.lock";
 			outputFileListPaths = (
@@ -267,7 +319,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n  echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n  exit 1\nfi\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -286,6 +338,7 @@
 				4A2032F318B928919A28F7C5 /* HomeViewController.swift in Sources */,
 				BC85A01383F99CAE519D8FB1 /* ReactNativeFactory.mm in Sources */,
 				E1EA18CA7558BD495F38E997 /* ReactViewController.swift in Sources */,
+				D25462CE4153C02A38F4CFB8 /* ExpoModulesProvider.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -296,9 +349,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CC = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang.sh";
+				CCACHE_BINARY = /opt/homebrew/bin/ccache;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -326,6 +381,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CXX = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -337,19 +393,34 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang.sh";
+				LDPLUSPLUS = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				OTHER_CPLUSPLUSFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				PODFILE_DIR = "$(SRCROOT)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				REACT_NATIVE_PATH = "${PODS_ROOT}/../../../../node_modules/react-native";
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_ENABLE_EXPLICIT_MODULES = NO;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+				USE_HERMES = true;
 			};
 			name = Release;
 		};
 		28B3E9C757FF24813C87D938 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 045E0F5323089100F34703BE /* Pods-BridgeKitExpoBrownfield.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -357,11 +428,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-				);
+				HEADER_SEARCH_PATHS = "$(inherited)";
 				INFOPLIST_FILE = BridgeKitExpoBrownfield/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -372,6 +441,7 @@
 					"-ObjC",
 					"-lc++",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
 				PRODUCT_BUNDLE_IDENTIFIER = com.bridgekit.expobrownfield;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "BridgeKitExpoBrownfield/BridgeKitExpoBrownfield-Bridging-Header.h";
@@ -384,9 +454,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				CC = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang.sh";
+				CCACHE_BINARY = /opt/homebrew/bin/ccache;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
-				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++20";
 				CLANG_CXX_LIBRARY = "libc++";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -414,6 +486,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
+				CXX = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -431,20 +504,35 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang.sh";
+				LDPLUSPLUS = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
+				OTHER_CFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				OTHER_CPLUSPLUSFLAGS = (
+					"$(inherited)",
+					"-DRCT_REMOVE_LEGACY_ARCH=1",
+				);
+				PODFILE_DIR = "$(SRCROOT)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				REACT_NATIVE_PATH = "${PODS_ROOT}/../../../../node_modules/react-native";
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_ENABLE_EXPLICIT_MODULES = NO;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
+				USE_HERMES = true;
 			};
 			name = Debug;
 		};
 		A1977D282B392C6149234615 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 9D3D12CECE61C744DCB0E6FD /* Pods-BridgeKitExpoBrownfield.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -452,11 +540,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_BITCODE = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				HEADER_SEARCH_PATHS = (
-					"$(inherited)",
-				);
+				HEADER_SEARCH_PATHS = "$(inherited)";
 				INFOPLIST_FILE = BridgeKitExpoBrownfield/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -467,6 +553,7 @@
 					"-ObjC",
 					"-lc++",
 				);
+				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_RELEASE";
 				PRODUCT_BUNDLE_IDENTIFIER = com.bridgekit.expobrownfield;
 				SDKROOT = iphoneos;
 				SWIFT_OBJC_BRIDGING_HEADER = "BridgeKitExpoBrownfield/BridgeKitExpoBrownfield-Bridging-Header.h";

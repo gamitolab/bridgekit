@@ -25,16 +25,30 @@ enum AnyMapCodec {
     ///   AnyMap-compatible — surfaces codegen bugs loudly rather than silently
     ///   corrupting data.
     static func toAnyMap(_ map: [String: Any?]) throws -> AnyMap {
-        let anyMap = AnyMap(withPreallocatedSize: map.count)
+        // Never call an `AnyMap` initializer from this file. When NitroModules is
+        // built with library evolution (CocoaPods propagates
+        // BUILD_LIBRARY_FOR_DISTRIBUTION=YES from a brownfield framework target,
+        // e.g. @callstack/react-native-brownfield), doing so under the
+        // @_implementationOnly import breaks the whole-module Release
+        // type-check of this pod: the nitrogen glue's `AnyMap(withCppPart:)`
+        // then resolves to `init()` ("argument passed to call that takes no
+        // arguments"). Xcode 27.2. The empty map comes from Nitro's factory.
+        let anyMap = try AnyMap.fromDictionary([:])
         for (key, value) in map {
-            switch try anyValue(value) {
-            case .null: anyMap.setNull(key: key)
-            case .number(let number): anyMap.setDouble(key: key, value: number)
-            case .bool(let bool): anyMap.setBoolean(key: key, value: bool)
-            case .int64(let int): anyMap.setInt64(key: key, value: int)
-            case .string(let string): anyMap.setString(key: key, value: string)
-            case .array(let array): anyMap.setArray(key: key, value: array)
-            case .object(let object): anyMap.setObject(key: key, value: object)
+            // Dispatch on the input rather than switching over the produced
+            // `AnyValue` (a resilient enum in that configuration).
+            guard let value = NSDict.unwrapNull(value) else {
+                anyMap.setNull(key: key)
+                continue
+            }
+            if NSDict.isKnownScalar(value) {
+                try anyMap.setAny(key: key, value: value)
+            } else if let array = value as? [Any?] {
+                anyMap.setArray(key: key, value: try array.map { try anyValue($0) })
+            } else if let object = value as? [String: Any?] {
+                anyMap.setObject(key: key, value: try object.mapValues { try anyValue($0) })
+            } else {
+                try anyMap.setAny(key: key, value: value)
             }
         }
         return anyMap
