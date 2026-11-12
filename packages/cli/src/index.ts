@@ -17,6 +17,7 @@ import path from 'node:path';
 import { checkDrift, listPrunableGeneratedOrphans } from './check.js';
 import { CliError } from './cliError.js';
 import { runCompat } from './compat.js';
+import type { EmitResult } from './emit/assemble.js';
 import { resolveContractNames } from './emit/assemble.js';
 import {
   contractIdToPackage,
@@ -24,10 +25,14 @@ import {
   findKotlinTypeCollisions,
   type KotlinEmitResult,
 } from './emit/kotlin.js';
-import { emitSwiftContract } from './emit/swift.js';
+import {
+  emitSwiftContract,
+  findSwiftNameCollisions,
+  formatSwiftNameCollisions,
+} from './emit/swift.js';
 import type { RawContractToken } from './load.js';
 import { loadContractsFromFile } from './load.js';
-import { buildLock, type LockFile, readLock, writeLock } from './lock.js';
+import { bridgekitCliVersion, buildLock, type LockFile, readLock, writeLock } from './lock.js';
 import { dim, ok, warn } from './theme.js';
 
 // ---- help ------------------------------------------------------------------
@@ -170,13 +175,6 @@ function parseArgs(args: string[], cwd: string): BridgekitOptions {
   if (opts.swiftAccess !== undefined && opts.platform !== 'swift') {
     throw new CliError('--swift-access applies only to --platform swift');
   }
-  // TEMPORARY until the Swift emitter options are merged in: never ignore an explicit option.
-  if (
-    opts.platform === 'swift' &&
-    (opts.swiftAccess !== undefined || opts.header !== undefined || opts.footer !== undefined)
-  ) {
-    throw new CliError('--swift-access, --header and --footer are not wired to Swift output yet');
-  }
   return opts;
 }
 
@@ -274,6 +272,38 @@ function emitKotlinWithCollisionCheck(
   return results;
 }
 
+/**
+ * Swift counterpart of emitKotlinWithCollisionCheck: every contract written to one
+ * Swift output is checked together, with the same class names the emitter gets,
+ * and generation fails before anything is written or checked.
+ */
+function emitSwiftWithCollisionCheck(
+  tokens: RawContractToken[],
+  contractNames: Map<string, string>,
+  opts: BridgekitOptions,
+): EmitResult[] {
+  const collisions = findSwiftNameCollisions(
+    tokens.map((token) => ({ token, className: contractNames.get(token.descriptor.id) })),
+  );
+  if (collisions.length > 0) {
+    throw new CliError(formatSwiftNameCollisions(collisions));
+  }
+  return tokens.map((token) =>
+    emitSwiftContract(
+      token,
+      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
+      contractNames.get(token.descriptor.id),
+      opts.moduleName,
+      {
+        accessLevel: opts.swiftAccess,
+        header: opts.header,
+        footer: opts.footer,
+        generatorVersion: bridgekitCliVersion(),
+      },
+    ),
+  );
+}
+
 async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number> {
   // Validate --into if provided
   if (opts.into !== undefined) {
@@ -317,14 +347,7 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
   const contractNames = resolveContractNames(tokens.map((token) => token.descriptor.id));
   const emitResults =
     opts.platform === 'swift'
-      ? tokens.map((token) =>
-          emitSwiftContract(
-            token,
-            contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
-            contractNames.get(token.descriptor.id),
-            opts.moduleName,
-          ),
-        )
+      ? emitSwiftWithCollisionCheck(tokens, contractNames, opts)
       : emitKotlinWithCollisionCheck(tokens, contractNames, opts);
 
   // Build lock

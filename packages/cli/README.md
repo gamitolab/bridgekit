@@ -35,7 +35,7 @@ lock files; see [below](#bridgekit-compat-is-this-bundle-safe-for-hosts-already-
 | `--package <pkg>` | derived from contract id | Kotlin package override (ignored for Swift) |
 | `--module <Name>` | `BridgeKit` | Swift only: the module the generated files `import` |
 | `--into <path>` | — | Copy the generated output (including `bridgekit.lock`) to a second, existing directory |
-| `--swift-access <level>` | `internal` | Swift only: access level of generated declarations, `internal`, `public` or `package` |
+| `--swift-access <level>` | `internal` | Swift only: access level of generated declarations, `internal`, `public` or `package`. `package` needs the target to build with a package name: SwiftPM sets it, plain `swiftc` needs `-package-name` |
 | `--header <text\|@file>` | — | Text placed right after the generated marker line (which stays first) of every file (Kotlin and Swift); `@path` reads it from a file relative to the working directory |
 | `--footer <text\|@file>` | — | Text placed after the last line of every file; `@path` as for `--header` |
 | `--check` | — | Regenerate in memory and compare with `out-dir` (and with the `--into` mirror when given) instead of writing; exits `1` on drift |
@@ -93,6 +93,11 @@ that shadows a type the generated code itself uses (`String`, `Map`, `List`,
 `Instant`, …) also fails; one that shadows another common Kotlin type
 (`Error`, `Result`, `Pair`, …) only prints a warning, because it compiles but
 host code in that package then sees the generated type.
+
+Swift output gets the same check across every contract written to one output
+directory (one module): a type declared by two contracts, or one that shadows
+a Swift, Foundation or BridgeKit type the generated code uses (`Error`,
+`Data`, `Date`, …), fails generation with the contracts and members named.
 
 ### `bridgekit.lock`
 
