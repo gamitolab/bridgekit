@@ -671,29 +671,31 @@ describe('state mirrors', () => {
     const { bridgekit, transport } = makeTestBridge();
     const binding = bridgekit.provide(TestContract, {});
 
-    // Set state via loopback transport path
+    const read = () =>
+      transport.stateRead({
+        op: 'stateRead',
+        contractId: TestContract.descriptor.id,
+        member: 'count',
+        scope: GLOBAL_SCOPE,
+        correlationId: 'sr1',
+        epoch: 1,
+      });
+
+    // A JS -> native state write carries the value wrapped {v}, like Nitro.
     transport.stateWrite({
       op: 'stateWrite',
       contractId: TestContract.descriptor.id,
       member: 'count',
       scope: GLOBAL_SCOPE,
-      payload: 42,
+      payload: { v: 42 },
       correlationId: 'sw1',
       epoch: 1,
     });
+    expect(read()).toEqual({ ok: true, value: 42 });
 
     binding.setState('count', 99);
-    // Mirror observes via stateObserve; check the store
-    const result = transport.stateRead({
-      op: 'stateRead',
-      contractId: TestContract.descriptor.id,
-      member: 'count',
-      scope: GLOBAL_SCOPE,
-      correlationId: 'sr1',
-      epoch: 1,
-    });
-
-    expect(result.ok).toBe(true);
+    // The provider's push reaches the native store.
+    expect(read()).toEqual({ ok: true, value: 99 });
   });
 
   test('mirror subscribe gets notified on change (local-first: via binding.setState)', async () => {
