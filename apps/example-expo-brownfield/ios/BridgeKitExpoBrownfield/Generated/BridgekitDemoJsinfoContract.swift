@@ -3,6 +3,7 @@
 // Contract hash: 9e097f3b
 
 import BridgeKit
+import Foundation
 
 #if swift(>=6.0)
 nonisolated private func bridgeKitYieldSending<T>(_ continuation: AsyncStream<T>.Continuation, _ value: T) {
@@ -17,7 +18,7 @@ nonisolated private func bridgeKitYieldThrowingSending<T>(_ continuation: AsyncT
 
 // ---- Types -----------------------------------------------------------------
 
-struct GetUserLevelResult: Sendable {
+struct GetUserLevelResult: Sendable, Equatable {
     var level: Double
     var label: String
 }

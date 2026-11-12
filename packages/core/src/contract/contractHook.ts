@@ -35,10 +35,12 @@ function buildStateHandle(
   scope: BridgeScope,
 ): StateHandle<unknown> {
   const resolve = () => bk.state(contract, key, scope);
+  const read = () => resolve().readThrough(bk.isProvided(contract, { scope }));
   return {
-    // readThrough(): cached snapshot while observed; one sync stateRead otherwise.
-    get: () => resolve().readThrough().value,
-    status: () => resolve().readThrough().status,
+    // readThrough(): cached snapshot while observed; otherwise status comes from
+    // readiness and a provided contract costs one sync stateRead.
+    get: () => read().value,
+    status: () => read().status,
     subscribe: (cb: (v: unknown) => void) => {
       let mirror = resolve();
       let unsubMirror = mirror.subscribe((mv) => cb(mv.value));

@@ -3,6 +3,7 @@
 // Contract hash: 2fd30620
 
 import BridgeKit
+import Foundation
 
 #if swift(>=6.0)
 nonisolated private func bridgeKitYieldSending<T>(_ continuation: AsyncStream<T>.Continuation, _ value: T) {
@@ -17,11 +18,11 @@ nonisolated private func bridgeKitYieldThrowingSending<T>(_ continuation: AsyncT
 
 // ---- Types -----------------------------------------------------------------
 
-struct GetGreetingParams: Sendable {
+struct GetGreetingParams: Sendable, Equatable {
     var name: String
 }
 
-enum ChooseValueResult: Sendable {
+enum ChooseValueResult: Sendable, Equatable {
     case opt0(String)
     case opt1(Double)
 }

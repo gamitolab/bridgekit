@@ -79,16 +79,24 @@ export class StateMirror<T> {
   /**
    * Snapshot for an imperative reader that holds no subscription.
    *
-   * While the mirror has a subscriber it is kept fresh by stateObserve, so this
-   * returns the cached snapshot (same reference until a push). With no subscriber
-   * nothing feeds the mirror, so it reads through with one synchronous
-   * transport.stateRead and derives value and status from that result. It never
-   * starts an observation and never writes the read value into the mirror. A
-   * failed or throwing read falls back to the current snapshot; it never throws.
+   * While the mirror has a subscriber it is kept fresh by stateObserve, so this returns
+   * the cached snapshot (same reference until a push). With no subscriber nothing feeds
+   * the mirror, so:
+   * - `provided` false (from readiness, never from the read): the mirror's own value with
+   *   `stale` if the mirror is stale, otherwise `unprovided`; no native call.
+   * - `provided` true: one synchronous transport.stateRead, whose value (bare, possibly
+   *   null) is decoded and validated like a push; status `provided`.
+   * It never starts an observation and never writes the read value into the mirror. A
+   * failed, throwing or invalid read falls back to the current snapshot; it never throws.
    */
-  readThrough(): MirrorValue<T> {
+  readThrough(provided: boolean): MirrorValue<T> {
     const transport = this._transport;
     if (this._subscribers.size > 0 || transport === null) return this._snapshot;
+
+    if (!provided) {
+      const status: MirrorStatus = this._status === 'stale' ? 'stale' : 'unprovided';
+      return this._cachedRead(`u:${status}`, () => ({ value: this._value, status }));
+    }
 
     let result: ResultEnvelope;
     try {
@@ -103,15 +111,9 @@ export class StateMirror<T> {
     } catch {
       return this._snapshot;
     }
+    if (!result.ok) return this._snapshot;
 
-    if (!result.ok) {
-      if (result.code !== 'CONTRACT_NOT_PROVIDED') return this._snapshot;
-      const status: MirrorStatus = this._status === 'stale' ? 'stale' : 'unprovided';
-      return this._cachedRead(`u:${status}`, () => ({ value: this._value, status }));
-    }
-
-    const raw = result.value;
-    if (raw === undefined) return this._snapshot;
+    const raw = result.value === undefined ? null : result.value;
     let wireKey: string | null;
     try {
       wireKey = `v:${JSON.stringify(raw)}`;
@@ -333,7 +335,7 @@ export class LocalStateMirror<T> {
   }
 
   /** Local-first state needs no native read: same as get(). */
-  readThrough(): MirrorValue<T> {
+  readThrough(_provided?: boolean): MirrorValue<T> {
     return this._snapshot;
   }
 

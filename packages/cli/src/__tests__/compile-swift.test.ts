@@ -146,9 +146,50 @@ function writeGeneratedWithRuntimeStubs(generatedPath: string, destPath: string)
   writeFileSync(destPath, `${swiftBridgeKitStubs()}\n${generated}`, 'utf8');
 }
 
+// Host-like typecheck. The committed facade re-exports Foundation (its umbrella
+// header imports it with `export *`) and the stub files start with
+// `import Foundation`, so both hid a generated file that used NSNull without
+// importing Foundation. A host on the SPM BridgeKit module gets no implicit
+// Foundation: build the stubs as a separate `BridgeKit` module (no re-export)
+// and typecheck the generated file against it, as a host target compiles it.
+function expectHostLikeTypecheck(generatedPath: string): void {
+  const workspace = makeWorkspace('host-like');
+  const stubsPath = path.join(workspace, 'BridgeKit.swift');
+  writeFileSync(stubsPath, swiftBridgeKitStubs(), 'utf8');
+  const emit = spawnSync(
+    '/usr/bin/swiftc',
+    [
+      '-emit-module',
+      '-parse-as-library',
+      '-module-name',
+      'BridgeKit',
+      '-swift-version',
+      '5',
+      stubsPath,
+      '-emit-module-path',
+      path.join(workspace, 'BridgeKit.swiftmodule'),
+    ],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  if (emit.status !== 0) {
+    throw new Error(`stub BridgeKit module failed to build:\n${emit.stderr}`);
+  }
+  for (const swiftVersion of ['5', '6']) {
+    const args = ['-typecheck', '-swift-version', swiftVersion, '-I', workspace, generatedPath];
+    if (swiftVersion === '6') args.splice(3, 0, '-strict-concurrency=complete');
+    const check = spawnSync('/usr/bin/swiftc', args, { cwd: repoRoot, encoding: 'utf8' });
+    if (check.status !== 0) {
+      throw new Error(
+        `Host-like Swift ${swiftVersion} typecheck failed (${check.status}):\n${check.stdout}\n${check.stderr}`,
+      );
+    }
+  }
+}
+
 function expectSwift5AndSwift6MainActor(generatedPath: string): void {
   const swift5 = swiftcTypecheck(generatedPath);
   expect(swift5.status).toBe(0);
+  expectHostLikeTypecheck(generatedPath);
 
   const workspace = makeWorkspace('swift6-mainactor');
   const combined = path.join(workspace, 'GeneratedWithStubs.swift');
@@ -783,6 +824,90 @@ struct StateRunMain {
 `;
 }
 
+// Generated value types are Equatable when every member is, so a BridgeState
+// holding one conflates an equal re-assignment, as a Kotlin data class held in a
+// MutableStateFlow does. Types holding t.json() (Any?) stay non-Equatable and
+// publish every assignment: no hand-written == is emitted for them.
+function swiftEquatableStateMain(): string {
+  return `
+final class EqProvider: CompileStateEquatable {
+    let profile = BridgeState(EqProvider.make("a"))
+    static func make(_ id: String) -> Profile {
+        Profile(
+            id: id, tags: ["t"], score: nil, when: Date(timeIntervalSince1970: 1),
+            mode: .on, level: .high, big: 5,
+            status: .active(ProfileStatusActive(since: Date(timeIntervalSince1970: 2))),
+            pair: ProfilePair(v0: "p", v1: 1), choice: .opt0("c"),
+            meta: ["k": [1, 2]], blob: Data([1])
+        )
+    }
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+final class Count { var n = 0 }
+
+@main
+struct EquatableMain {
+    static func main() {
+        if !(Profile.self is any Equatable.Type) { fail("Profile must be Equatable") }
+        if !(ProfileStatus.self is any Equatable.Type) { fail("union enum must be Equatable") }
+        if !(ProfilePair.self is any Equatable.Type) { fail("tuple struct must be Equatable") }
+        if !(ProfileChoice.self is any Equatable.Type) { fail("oneOf enum must be Equatable") }
+
+        let provider = EqProvider()
+        let adapter = CompileStateEquatableContract().inbound(provider)
+        guard let profile = adapter.stateSources()["profile"] else { fail("missing source") }
+
+        let published = Count()
+        let token = profile.attach { _ in published.n += 1 }
+        defer { token.cancel() }
+        provider.profile.value = EqProvider.make("a")   // equal: dropped
+        if published.n != 1 { fail("equal re-assignment was published (\\(published.n))") }
+        provider.profile.value = EqProvider.make("b")   // different: published
+        if published.n != 2 { fail("different assignment was not published (\\(published.n))") }
+        provider.profile.update { $0.status = .active(ProfileStatusActive(since: Date(timeIntervalSince1970: 3))) }
+        if published.n != 3 { fail("nested change was not published (\\(published.n))") }
+    }
+}
+`;
+}
+
+// t.json() maps to Any?: no correct == exists, so the type stays non-Equatable
+// and a BridgeState holding it publishes every assignment.
+function swiftJsonStateMain(): string {
+  return `
+final class LooseProvider: CompileStateLoose {
+    let loose = BridgeState(Loose(id: "x", extra: nil))
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+final class Count { var n = 0 }
+
+@main
+struct LooseMain {
+    static func main() {
+        if Loose.self is any Equatable.Type { fail("a type holding json (Any?) must not be Equatable") }
+        let provider = LooseProvider()
+        let adapter = CompileStateLooseContract().inbound(provider)
+        guard let loose = adapter.stateSources()["loose"] else { fail("missing source") }
+        let published = Count()
+        let token = loose.attach { _ in published.n += 1 }
+        defer { token.cancel() }
+        provider.loose.value = Loose(id: "x", extra: nil)
+        if published.n != 2 { fail("non-Equatable state must publish every assignment (\\(published.n))") }
+    }
+}
+`;
+}
+
 describeOnMac('Swift real compiler harness', () => {
   it('proves a deliberately malformed baseline fails swiftc for a compiler reason', () => {
     const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
@@ -828,6 +953,7 @@ describeOnMac('Swift real compiler harness', () => {
 
     expect(result.status).toBe(0);
     expect(output.trim()).toBe('');
+    expectHostLikeTypecheck(swiftFile as string);
   });
 
   it('executes CLI-02 Swift state provider encode and caller decode round-trip', () => {
@@ -883,6 +1009,7 @@ describeOnMac('Swift real compiler harness', () => {
       expect(result.status).toBe(0);
       expect(`${result.stdout}\n${result.stderr}`.trim()).toBe('');
     }
+    for (const swiftFile of swiftFiles) expectHostLikeTypecheck(swiftFile);
   });
 
   it('typechecks an N0c ping/dismiss/state contract in Swift 5 and Swift 6 + MainActor', () => {
@@ -977,6 +1104,122 @@ export const StateRun = defineContract('compile.state-run', {
     }
   });
 
+  it('conflates equal re-assignments of an Equatable generated struct in Swift 5 and Swift 6', () => {
+    const outDir = generateSwift(
+      {
+        'state-equatable.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateEquatable = defineContract('compile.state-equatable', {
+  state: {
+    profile: t.state(
+      t.object({
+        id: t.string(),
+        tags: t.array(t.string()),
+        score: t.optional(t.number()),
+        when: t.date(),
+        mode: t.literals('on', 'off'),
+        level: t.enum({ low: 0, high: 1 }),
+        big: t.int64(),
+        status: t.union('kind', {
+          active: t.object({ since: t.date() }),
+          idle: t.object({}),
+        }),
+        pair: t.tuple([t.string(), t.number()]),
+        choice: t.oneOf([t.string(), t.number()] as const),
+        meta: t.record(t.array(t.number())),
+        blob: t.binary(),
+      }),
+      {
+        id: 'declared', tags: [], when: new Date(0), mode: 'on', level: 0, big: 0n,
+        status: { kind: 'idle' }, pair: ['', 0], choice: '', meta: {}, blob: new Uint8Array([]),
+      },
+    ),
+  },
+});
+`,
+        'state-loose.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateLoose = defineContract('compile.state-loose', {
+  state: {
+    loose: t.state(t.object({ id: t.string(), extra: t.json() }), { id: 'declared', extra: null }),
+  },
+});
+`,
+      },
+      'state-equatable',
+    );
+    const files = generatedSwiftFiles(outDir);
+    const swiftFile = files.find((f) => f.endsWith('CompileStateEquatableContract.swift'));
+    const looseFile = files.find((f) => f.endsWith('CompileStateLooseContract.swift'));
+    expect(swiftFile).toBeDefined();
+    expect(looseFile).toBeDefined();
+    const source = readFileSync(swiftFile as string, 'utf8');
+    const looseSource = readFileSync(looseFile as string, 'utf8');
+    expect(source).toContain('struct Profile: Sendable, Equatable {');
+    expect(source).toContain('enum ProfileStatus: Sendable, Equatable {');
+    expect(looseSource).toContain('struct Loose: Sendable {');
+    expect(`${source}${looseSource}`).not.toMatch(/static func ==/);
+
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+
+    const workspace = makeWorkspace('state-equatable-runtime');
+    const programPath = path.join(workspace, 'StateEquatable.swift');
+    writeFileSync(
+      programPath,
+      [
+        swiftBridgeKitStubs(),
+        source.replace(/^import BridgeKit\n/m, ''),
+        swiftEquatableStateMain(),
+      ].join('\n'),
+      'utf8',
+    );
+    for (const swiftVersion of ['5', '6']) {
+      const bin = path.join(workspace, `StateEquatable-swift${swiftVersion}`);
+      const compile = spawnSync(
+        '/usr/bin/swiftc',
+        ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', bin],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+      if (compile.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} Equatable program failed to compile:\n${compile.stderr}`,
+        );
+      }
+      const run = spawnSync(bin, [], { cwd: workspace, encoding: 'utf8' });
+      if (run.status !== 0) {
+        throw new Error(
+          `Swift ${swiftVersion} Equatable runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
+        );
+      }
+      expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
+    }
+
+    // json types: Swift 5 only. A struct holding Any? cannot be Sendable under
+    // Swift 6 (pre-existing, independent of Equatable), so no Swift 6 gate here.
+    expect(swiftcTypecheck(looseFile as string).status).toBe(0);
+    const loosePath = path.join(workspace, 'StateLoose.swift');
+    writeFileSync(
+      loosePath,
+      [
+        swiftBridgeKitStubs(),
+        looseSource.replace(/^import BridgeKit\n/m, ''),
+        swiftJsonStateMain(),
+      ].join('\n'),
+      'utf8',
+    );
+    const looseBin = path.join(workspace, 'StateLoose-swift5');
+    const looseCompile = spawnSync(
+      '/usr/bin/swiftc',
+      ['-parse-as-library', '-swift-version', '5', loosePath, '-o', looseBin],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    if (looseCompile.status !== 0) {
+      throw new Error(`Swift 5 json program failed to compile:\n${looseCompile.stderr}`);
+    }
+    const looseRun = spawnSync(looseBin, [], { cwd: workspace, encoding: 'utf8' });
+    if (looseRun.status !== 0) {
+      throw new Error(`Swift 5 json runtime gate failed (${looseRun.status}):\n${looseRun.stderr}`);
+    }
+  });
+
   it('typechecks CLI-04 Swift keyword and literal escaping fixture', () => {
     const keywordsFixture = readFileSync(path.join(fixturesDir, 'keywords.fixture.ts'), 'utf8');
     const outDir = generateSwift({ 'keywords.contract.ts': keywordsFixture }, 'keywords');
@@ -986,6 +1229,7 @@ export const StateRun = defineContract('compile.state-run', {
     const result = swiftcTypecheck(swiftFile as string);
 
     expect(result.status).toBe(0);
+    expectHostLikeTypecheck(swiftFile as string);
   });
 
   it('executes B-02 Swift decode of nested null as present nil, NSNull and absent key', () => {

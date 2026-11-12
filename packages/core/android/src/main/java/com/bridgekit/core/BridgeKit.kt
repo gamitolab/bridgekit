@@ -61,8 +61,10 @@ class BridgeKit internal constructor(
     /**
      * Register a native provider for [definition] in [scope].
      *
-     * The [factory] is invoked lazily (at first call) unless [eager] is true. Whenever it runs,
-     * [dispatch] never moves it to another thread.
+     * The [factory] runs exactly once, inside this call, on the caller's thread, for every
+     * contract: registering the binding reads the provider's initial state, which needs the
+     * instance. [eager] does not change that today (it only picks how the instance is
+     * wrapped) and is kept for source compatibility. [dispatch] never moves the factory.
      * Returns a [Binding] handle; call [Binding.close] to de-register.
      *
      * [dispatch] picks where JS calls into the provider run: [BridgeDispatch.Engine] (default,
@@ -86,7 +88,7 @@ class BridgeKit internal constructor(
             @Suppress("UNCHECKED_CAST")
             definition.inbound(impl as P)
         } else {
-            // Lazy adapter: impl is resolved on first invocation
+            // Lazy wrapper, but registerBinding reads stateInitials, which resolves it inside provide().
             @Suppress("UNCHECKED_CAST")
             LazyInboundAdapter(definition as BridgeContractDefinition<Any, Any>, impl as Lazy<Any>)
         }

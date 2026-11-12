@@ -14,7 +14,9 @@
 export * from './contract';
 
 // ---- React layer -----------------------------------------------------------
+export type { BridgeKitProviderProps } from './react/hooks';
 export {
+  BridgeKitProvider,
   BridgeScopeProvider,
   useBridge,
   useBridgeReady,
