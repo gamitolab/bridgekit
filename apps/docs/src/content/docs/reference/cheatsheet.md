@@ -62,6 +62,7 @@ reload; use state for that.
 | Symbol | Purpose |
 |---|---|
 | `useBridge(C, opts?)` | typed proxy of methods and streams (React) |
+| `BridgeKitProvider` | provide a `BridgeKitJs` instance (test or mock mode) to the hooks below |
 | `useBridgeState(C, key)` | `{ value, status }`; `value` is `unknown` |
 | `useBridgeReady(C)` | reactive readiness gate |
 | `useProvideBridge(C, impl)` | provide from JS, auto-unregister |
@@ -81,9 +82,10 @@ reload; use state for that.
 | Symbol | Purpose |
 |---|---|
 | `BridgeKit.default` | shared instance |
-| `provide(Contract, scope?, dispatch = BridgeDispatch.Engine) { impl }` | register a provider; `BridgeDispatch.Main` runs fire, async and stream factories on main |
+| `provide(Contract, scope?, dispatch = BridgeDispatch.Engine) { impl }` | register a provider (the factory runs inside the call); `BridgeDispatch.Main` runs fire, async and stream factories on main |
 | `consume(Contract)` | typed proxy (suspend, readiness-bounded) |
 | `tryConsume(C)` / `isProvided(C)` | non-suspending alternatives |
+| `awaitProvided(C, scope?, timeoutMs = 30_000)` | suspend until provided; `false` on timeout |
 | `addJsConnectionListener { epoch -> }` | called on each JS connection and reload; returns `Closeable` |
 | `binding.close(reason?)` | handle-scoped close (defaults to `CloseReason.Final`) |
 | `BridgeKit.default.initialize(host)` | ServiceLoader discovery |

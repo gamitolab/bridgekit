@@ -108,6 +108,33 @@ grace window. `setState(key, value)` pushes provider-owned state. Both `bridge` 
 take the same `{ scope }` option as the hooks. For typed state outside React, use
 `AppHost.getState()`.
 
+## `BridgeKitProvider`
+
+Without it, every hook uses the default instance. `BridgeKitProvider` hands a
+specific `BridgeKitJs` instance to every hook below it — `Contract()`,
+`useBridge`, `useBridgeState`, `useBridgeReady`, `useProvideBridge` and
+`BridgeScopeProvider`. Use it for **mock mode**: a demo build, a design review or
+an e2e seam that runs without a native host, under a `createTestBridge()`
+instance holding fake providers. In tests, `testProviders()` from
+`@gamitolab/bridgekit/test` builds the same wrapper for you.
+
+```tsx
+import { BridgeKitProvider } from '@gamitolab/bridgekit/react';
+import { createTestBridge } from '@gamitolab/bridgekit/test';
+import { AppHost } from './app-host.contract';
+
+const { bridgekit } = createTestBridge();
+bridgekit.provide(AppHost, { isLoggedIn: async () => true });
+
+export function MockApp() {
+  return (
+    <BridgeKitProvider bridgeKit={bridgekit}>
+      <LoginButton />
+    </BridgeKitProvider>
+  );
+}
+```
+
 ## `BridgeScopeProvider`
 
 Sets the ambient feature and instance scope for a subtree. Every hook below it uses that scope

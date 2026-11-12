@@ -75,8 +75,10 @@ off();
 ```
 
 `get()` and `status()` are synchronous. While something is subscribed to the state, they read
-the cached mirror. When nothing is subscribed, they make one synchronous call to native and
-return the live native value, not the contract's initial value.
+the cached mirror. When nothing is subscribed and the contract is provided natively, they make
+one synchronous call to native and return the live native value, not the contract's initial
+value. When the contract is not provided, they make no native call and return the last known
+value with status `'unprovided'` (or `'stale'`).
 
 ## The hook surface
 

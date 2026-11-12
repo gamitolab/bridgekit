@@ -29,6 +29,22 @@ The two platforms differ because the generated Kotlin adapter reports an
 unknown member as such, while the generated Swift adapter reports it as a
 decode failure and returns an empty stream.
 
+## JS from this release on a 0.3.0-alpha.5 host
+
+A bundle shipped over the air can reach a host that still carries the
+0.3.0-alpha.5 native engine. `packages/core/src/runtime/__tests__/alpha5Compat.native.test.ts`
+pins this JS against a fake host that follows alpha.5:
+
+- The 64-bit `epoch` and `seq` the host sends (BigInt in JS) are accepted, and
+  its readiness deltas drive `isProvided()`.
+- Calls, streams and state reads work. State observation replays the current
+  value, and provider loss marks an observed value `'stale'` while keeping it.
+- Streams get **no terminal** when the native provider binding closes: the
+  `CONTRACT_NOT_PROVIDED` terminal described on this site needs a newer host.
+- Use **one `BridgeKitJs` instance per JS runtime**. When a second instance
+  connects, the host moves to a newer epoch and rejects the older instance's
+  invokes, stream opens and state writes with `BRIDGE_NOT_READY`.
+
 ## The contract hash
 
 A 32-bit hash over the normalized descriptor is baked into **both** the generated
@@ -114,7 +130,8 @@ under a new contract id, or catch `METHOD_NOT_FOUND`.
 
 - JS: `useBridgeReady(Contract)`, `Contract().isProvided()`,
   `bridgekit.isProvided(Contract)` and `bridgekit.awaitProvided(Contract, { timeoutMs })`
-- Kotlin: `BridgeKit.default.isProvided(contract)`
+- Kotlin: `BridgeKit.default.isProvided(contract)` and the suspending
+  `awaitProvided(contract, timeoutMs = ...)` (default 30 s)
 - Swift: `BridgeKitRuntime.default.isProvided(Contract())` and
   `awaitProvided(Contract(), timeoutMs:)` (default timeout 30 s)
 

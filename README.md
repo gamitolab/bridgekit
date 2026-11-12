@@ -52,8 +52,10 @@ and codecs.
 > [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 >
 > CI runs the JS, Kotlin (JVM) and Swift (host) unit tests, the generated-code
-> compile checks and `generate --check` on every pull request. It does not run
-> the example apps on a device or simulator.
+> compile checks, `generate --check`, the Expo plugin tests and the iOS seam
+> retention check on every pull request; pull requests that touch the iOS Nitro
+> transport also run its XCTests on a simulator. CI does not run the example
+> apps on a device or simulator.
 
 ## Packages
 

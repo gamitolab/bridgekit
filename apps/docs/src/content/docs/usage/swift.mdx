@@ -50,7 +50,7 @@ let binding = BridgeKitRuntime.default.provide(ExampleHostContract()) { ExampleH
 ```
 
 - The signature is `provide(_:scope: = .global, dispatch: = .engine, factory:)`.
-- The factory runs **immediately**, inside `provide`. (Kotlin's `provide` is lazy by default.)
+- The factory runs **immediately**, inside `provide` (as on Kotlin).
 - Scopes are `.global`, `.feature("name")` and `.instance(feature:tag:)`.
 - One live binding per `(contract, scope)`; a second `provide` for the same pair replaces the
   first.
@@ -73,7 +73,9 @@ var connectivity: BridgeState<Connectivity> { get }
 - `values` is an `AsyncStream` of the current value followed by every change.
 
 An assignment reaches the bridge before the setter returns, in assignment order. When the value
-type is `Equatable`, assigning an equal value publishes nothing. The value a `BridgeState` holds
+type is `Equatable`, assigning an equal value publishes nothing. Generated value types are
+`Equatable` when every member is; a type that contains `t.json()` is not, so a `BridgeState`
+holding it publishes every assignment. The value a `BridgeState` holds
 when `provide()` runs is the state's initial value on the bridge.
 
 ### Migrating from `AsyncStream` state

@@ -54,8 +54,7 @@ val binding = BridgeKit.default.provide(AppHostContract, scope) { AppHostProvide
 binding.close()
 ```
 
-On Android the factory is lazy (resolved on first use) unless `eager = true` or the contract
-has state; on iOS it always runs inside `provide`.
+On both platforms the factory runs inside `provide`.
 
 ## Epochs
 

@@ -11,8 +11,9 @@ The line between *built*, *deferred*, and *out of scope* matters.
 ## Built today
 
 Bidirectional and cross-platform, on **both** Android (Kotlin) and iOS (Swift).
-CI runs the unit tests of each runtime and the generated-code compile checks;
-it does not run the example apps on a device:
+CI runs the unit tests of each runtime, the generated-code compile checks, and
+(for iOS transport changes) the Nitro-layer XCTests on a simulator; it does not
+run the example apps on a device:
 
 - The **Kotlin runtime** — registry, router, epoch manager, park buffer, state store,
   ServiceLoader discovery.
@@ -78,7 +79,7 @@ These are properties of the wire format, shared by both platforms — not roadma
   `dump().streamDrops`). The iOS consumer stream is unbounded.
 - **Readiness timeout defaults to 5000 ms.** JS callers can override it per call
   (`awaitProvided(C, { timeoutMs })`); the native engines' value is not
-  configurable. Swift's `awaitProvided` defaults to 30 s.
+  configurable. The native `awaitProvided` (Kotlin and Swift) defaults to 30 s.
 - **Replacing a native provider does not hold in-flight calls.** A call that races
   a re-provide may fail with `CONTRACT_NOT_PROVIDED` (KNOWN_ISSUES RT-CORE-01).
   Mirrored state shows `Replacing` for a 250 ms grace window before `Unprovided`.
@@ -91,7 +92,8 @@ These are properties of the wire format, shared by both platforms — not roadma
 A few state/epoch edge cases to keep in mind:
 
 - Subscribing to native state replays the current value (iOS and Android), and an
-  unsubscribed JS `get()` / `status()` reads through to native.
+  unsubscribed JS `get()` / `status()` on a natively provided contract reads
+  through to native.
 - For a contract nobody ever provided, the contract handle's `status()` reads
   `'unprovided'` while `useBridgeState` reads `'initial'`.
 - Stream replay (`latestOnly` / `sticky`) lasts only while the stream is open.

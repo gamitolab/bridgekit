@@ -228,9 +228,12 @@ user.isProvided();                // true when a provider exists in this scope
 user.getProfile({ userId: 'u1' }); // Promise<{ name: string; email: string }>
 ```
 
-- `state.<key>.get()` and `state.<key>.status()` read synchronously. When
-  nothing is subscribed to that state, the read goes through to native (one
-  synchronous call), so it returns the live native value, not the initial one.
+- `state.<key>.get()` and `state.<key>.status()` read synchronously. While
+  something is subscribed, they return the mirrored value. When nothing is
+  subscribed and the contract is provided natively, they make one synchronous
+  native read, so they return the live native value, not the initial one. When
+  the contract is not provided, they make no native call and return the last
+  known value with status `'unprovided'` (or `'stale'`).
 - `state.<key>.subscribe(cb)` calls `cb` with the current value whenever the
   value or the status changes.
 - `isProvided()` is about the contract, not a member: it says whether a
@@ -275,7 +278,9 @@ assign `value` from any thread, use `update { }` for an atomic
 read-modify-write, and iterate `values` for the current value followed by every
 change. An assignment reaches the bridge before the setter returns, in
 assignment order. When `T` is `Equatable`, assigning an equal value publishes
-nothing.
+nothing, as with Kotlin's `MutableStateFlow`. Generated value types are
+`Equatable` when every member is; a type containing `t.json()` is not, so its
+state publishes every assignment.
 
 **Breaking for iOS hosts** (next release): regenerate the Swift bindings and
 replace each `AsyncStream` state member.
@@ -473,6 +478,30 @@ import { ConnectHost } from './connect-host.contract';
 const { wrapper, bridgekit } = testProviders();
 bridgekit.provide(ConnectHost, { isLoggedIn: async () => true });
 // render(<LoginButton />, { wrapper }) with your React testing library
+```
+
+**Mock mode outside tests.** `BridgeKitProvider` (from `@gamitolab/bridgekit`
+or `@gamitolab/bridgekit/react`) provides any `BridgeKitJs` instance to the
+hooks below it. Render a demo build, a design review or an e2e seam under a
+`createTestBridge()` instance that holds fake providers, and the app runs with
+no native host.
+
+```tsx
+import { BridgeKitProvider } from '@gamitolab/bridgekit/react';
+import { createTestBridge } from '@gamitolab/bridgekit/test';
+import { ConnectHost } from './connect-host.contract';
+
+const { bridgekit } = createTestBridge();
+const host = bridgekit.provide(ConnectHost, { isLoggedIn: async () => true, showLogin: () => {} });
+host.setState('connectivity', { online: true });
+
+export function MockApp() {
+  return (
+    <BridgeKitProvider bridgeKit={bridgekit}>
+      <LoginButton />
+    </BridgeKitProvider>
+  );
+}
 ```
 
 **Kotlin.** The generated provider and client are plain interfaces: fake them

@@ -8,8 +8,10 @@ sidebar:
 The roadmap is anchored to a concrete set of acceptance scenarios. The example
 apps under `apps/` exercise them by hand on a device; CI does not run them on a
 device or simulator. What CI does check on every pull request: the JS, Kotlin
-(JVM) and Swift (host) unit tests, the generated-code compile checks, and
-`generate --check` for the example apps.
+(JVM) and Swift (host) unit tests, the generated-code compile checks,
+`generate --check` for the example apps, the Expo plugin tests and the iOS seam
+retention check; changes to the iOS Nitro transport also run its XCTests on a
+simulator.
 
 ## Acceptance scenarios
 

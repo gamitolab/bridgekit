@@ -183,5 +183,6 @@ element-wise on the outbound path.
 translation lookup. Model it as state — `literals: t.state(t.record(t.string()), {})` pushed
 once per locale. While a component observes it (`Contract()` or `useBridgeState`),
 render-time reads are local-map lookups with no bridge call, and they update on
-locale change. An unobserved `get()` reads through to native once per call.
+locale change. An unobserved `get()` on a natively provided contract makes one
+native read per call.
 </Aside>

@@ -46,8 +46,7 @@ BridgeKit.default.initialize(host)
 ```
 
 Modules call `host.locate<T>()`, which throws `IllegalStateException` when the locator returns
-`null` for that type. Provider factories stay lazy (resolved on first use) unless the module
-passes `eager = true`.
+`null` for that type. Each provider factory runs inside the module's `provide` call.
 
 ## Ordering
 

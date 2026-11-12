@@ -30,9 +30,9 @@ binding.close()
 ```
 
 - The signature is `provide(definition, scope = Scope.Global, eager = false, dispatch = BridgeDispatch.Engine, factory)`.
-- The factory is **lazy**: it runs the first time BridgeKit needs the provider unless
-  `eager = true`. A contract with state needs the provider's state flows at registration, so
-  its factory runs inside `provide`.
+- The factory runs exactly once, **inside** `provide`, on the caller's thread, for every
+  contract: registering the binding reads the provider's initial state. `eager` does not
+  change that today and is kept for source compatibility; `dispatch` never moves the factory.
 - One live binding per `(contract, scope)`. A second `provide` for the same pair closes the
   first with `CloseReason.Replacing` and takes its place.
 - `binding.close()` defaults to `CloseReason.Final`, and does nothing if the binding was

@@ -23,27 +23,32 @@ language modes. The excerpts show the Swift 5 branch.
 // Contract hash: 37c69ff7
 
 import BridgeKit
+import Foundation
 ```
 
-The contract hash is embedded in the header. The only import is `BridgeKit` (the
-runtime module; `--module` changes the name). Generated files never import
-`NitroModules` or any app-specific module.
+The contract hash is embedded in the header. The imports are `BridgeKit` (the
+runtime module; `--module` changes the name) and `Foundation`. Generated files
+never import `NitroModules` or any app-specific module.
 
 ## 2. Object types
 
 ```swift
-struct PingParams: Sendable {
+struct PingParams: Sendable, Equatable {
     var message: String
 }
 
-struct PingResult: Sendable {
+struct PingResult: Sendable, Equatable {
     var reply: String
     var epoch: Double
 }
 ```
 
 Object schemas become `struct`s with stored properties and the implicit
-memberwise initializer. Discriminated unions become Swift `enum`s with
+memberwise initializer. A generated value type is `Equatable` (synthesised
+`==`) when every member is; a type that contains `t.json()` (`Any?`), directly
+or transitively, is only `Sendable`. This matters for state: a `BridgeState`
+holding an `Equatable` value drops an assignment equal to the current value,
+like a Kotlin `MutableStateFlow`, and publishes every assignment otherwise. Discriminated unions become Swift `enum`s with
 associated values. Literal unions become `enum`s with a `String` raw value.
 
 ## 3. Provider protocol (the side that implements)
