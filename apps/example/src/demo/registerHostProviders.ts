@@ -13,15 +13,19 @@
 // ---------------------------------------------------------------------------
 
 import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+import { useDemoFeature } from './contracts/demo-feature.contract';
 import { useDemoJsinfo } from './contracts/demo-jsinfo.contract';
 import { useLocalhost } from './contracts/localhost.contract';
-import { jsInfoImpl, localhostImpl } from './providers';
+import { demoFeatureImpl, jsInfoImpl, localhostImpl } from './providers';
 
 const bk = getDefaultBridgeKit();
 
 // Provide demo.jsinfo globally (native consumes JS).
 // The binding lives for the lifetime of the bundle — never closed.
 export const jsInfoBinding = bk.provide(useDemoJsinfo, jsInfoImpl);
+
+// Provide bridgekit.demo-feature globally: native calls getGreeting once JS is up.
+export const demoFeatureBinding = bk.provide(useDemoFeature, demoFeatureImpl);
 
 // Provide demo.local globally before any same-screen consumer snapshot is built.
 // This keeps the local State handle local-first instead of accidentally creating
