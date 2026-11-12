@@ -228,14 +228,28 @@ function isOptionalSchema(schema: AnySchema): schema is OptionalSchema {
   return schema.kind === 'optional';
 }
 
-function isOptionalNullableSchema(schema: AnySchema): boolean {
-  return isOptionalSchema(schema) && schema.inner.kind === 'nullable';
+/**
+ * Whether a bare wire null is a value of this schema: t.nullable(T), t.json(), or
+ * t.optional() of one of those. Agrees with validate(schema, null) except for oneOf,
+ * whose null travels inside the `@v` envelope, never bare.
+ */
+function admitsBareNull(schema: AnySchema): boolean {
+  switch (schema.kind) {
+    case 'nullable':
+    case 'json':
+      return true;
+    case 'optional':
+      return admitsBareNull((schema as OptionalSchema).inner);
+    default:
+      return false;
+  }
 }
 
 function encodeCollectionItem(schema: AnySchema, value: unknown): unknown {
   const encoded = encode(schema, value);
   // Positional null represents both an optional gap and a nullable null, matching
   // native parity: Kotlin List<T?> / Swift [T?] cannot distinguish them in JSON arrays.
+  // On decode the slot reads null when the item admits null, undefined otherwise.
   if (encoded === undefined && isOptionalSchema(schema)) return null;
   return encoded;
 }
@@ -437,11 +451,13 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
       return sanitizeDecodePassthrough(value); // skew tolerance: unknown values pass through
 
     case 'optional': {
-      // Positional null represents both optional gaps and nullable nulls in collections;
-      // optional(nullable(T)) therefore decodes both wire null cases to undefined there.
-      // Object keys keep the distinction (absent vs null): see the 'object' case.
-      if (value === undefined || value === null) return undefined;
-      return decodeAt((schema as OptionalSchema).inner, value, path);
+      if (value === undefined) return undefined;
+      const inner = (schema as OptionalSchema).inner;
+      // Wire null is the inner schema's own null when it admits a bare null
+      // (optional(nullable(T)), optional(json)); otherwise it is an absent value
+      // (the positional form of an optional gap in arrays and tuples).
+      if (value === null) return admitsBareNull(inner) ? decodeAt(inner, null, path) : undefined;
+      return decodeAt(inner, value, path);
     }
 
     case 'nullable': {
@@ -456,11 +472,7 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
       const result: Record<string, unknown> = {};
       for (const [key, fieldSchema] of Object.entries(objectSchema.fields)) {
         const fieldValue = (value as Record<string, unknown>)[key];
-        // optional(nullable(T)): a present null key is a real null, not an absent key.
-        if (fieldValue === null && isOptionalNullableSchema(fieldSchema)) {
-          result[key] = null;
-          continue;
-        }
+        // A present null key stays null when the field admits null (see 'optional').
         const decoded = decodeAt(fieldSchema, fieldValue, appendPath(path, key));
         if (decoded !== undefined) {
           result[key] = decoded;
@@ -483,7 +495,9 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
       const result = createNullProtoRecord();
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         if (isReservedObjectKey(k)) continue;
-        result[k] = decodeAt(recordSchema.value, v, appendPath(path, k));
+        const decoded = decodeAt(recordSchema.value, v, appendPath(path, k));
+        // t.optional(T) value arriving as wire null means absent: drop the key.
+        if (decoded !== undefined) result[k] = decoded;
       }
       return result;
     }
