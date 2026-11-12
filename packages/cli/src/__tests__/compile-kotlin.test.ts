@@ -298,6 +298,96 @@ private class ResultCaller(private val wire: Any?) : OutboundCaller {
   );
 }
 
+function writeKotlinStreamParamsRuntimeTest(fixturesDir: string): void {
+  writeFileSync(
+    path.join(fixturesDir, 'CompileStreamParamsRuntimeTest.kt'),
+    `package com.bridgekit.generated.fixtures
+
+import com.bridgekit.runtime.BridgeValue
+import com.bridgekit.runtime.OutboundCaller
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class CompileStreamParamsRuntimeTest {
+    private val received = mutableListOf<Any?>()
+
+    private val adapter = CompileStreamParamsContract.inbound(
+        object : CompileStreamParams {
+            override fun items(params: ItemsParams): Flow<ItemsValue> {
+                received += params
+                return flowOf(ItemsValue(n = params.limit ?: -1.0))
+            }
+            override fun ticks(params: TicksParams): Flow<Double> {
+                received += params
+                return flowOf(params.every)
+            }
+            override fun labels(params: LabelsParams): Flow<String> {
+                received += params
+                return flowOf(params.prefix + "!")
+            }
+            override fun plain(): Flow<String> = flowOf("plain")
+        }
+    )
+
+    @Test
+    fun providerReceivesDecodedStreamParams() = runBlocking {
+        assertEquals(mapOf("n" to 3.0), adapter.openStream("items", mapOf("topic" to "news", "limit" to 3.0)).first())
+        assertEquals(2.5, adapter.openStream("ticks", mapOf("every" to 2.5)).first())
+        assertEquals("a!", adapter.openStream("labels", mapOf("prefix" to "a")).first())
+        assertEquals("plain", adapter.openStream("plain", null).first())
+        assertEquals(
+            listOf(ItemsParams(topic = "news", limit = 3.0), TicksParams(every = 2.5), LabelsParams(prefix = "a")),
+            received,
+        )
+    }
+
+    @Test
+    fun clientSendsEncodedStreamParams() = runBlocking {
+        val caller = RecordingCaller()
+        val client = CompileStreamParamsContract.outbound(caller)
+        client.items(ItemsParams(topic = "news", limit = 3.0)).first()
+        client.ticks(TicksParams(every = 2.5)).first()
+        client.plain().first()
+        assertEquals(
+            listOf(
+                "items" to mapOf("topic" to "news", "limit" to 3.0),
+                "ticks" to mapOf("every" to 2.5),
+                "plain" to null,
+            ),
+            caller.calls,
+        )
+        client.items(ItemsParams(topic = "x")).first()
+        assertNull((caller.calls.last().second as Map<*, *>)["limit"])
+    }
+}
+
+private class RecordingCaller : OutboundCaller {
+    val calls = mutableListOf<Pair<String, Map<String, Any?>?>>()
+    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? = null
+    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = null
+    override fun fire(member: String, payload: Map<String, Any?>?) = Unit
+    override fun stream(member: String, payload: Map<String, Any?>?): Flow<Any?> {
+        calls += member to payload
+        return when (member) {
+            "items" -> flowOf(mapOf("n" to 1.0))
+            "ticks" -> flowOf(1.0)
+            else -> flowOf("x")
+        }
+    }
+    override fun state(member: String): StateFlow<BridgeValue<Any?>> = MutableStateFlow(BridgeValue.Available(null))
+}
+`,
+    'utf8',
+  );
+}
+
 function runGradleRuntimeTest(fixturesDir: string) {
   return spawnSync(
     './gradlew',
@@ -311,11 +401,37 @@ describe('Kotlin real compiler harness', () => {
     generateKotlin(
       {
         'known-good.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';\nexport const KnownGood = defineContract('compile.kotlin-good', { methods: { greet: t.query(t.object({ name: t.string() }), t.string()) } });\n`,
+        // CI compiles this directory through apps/example/android (ci-baseline.yml).
+        'stream-params.contract.ts': readFileSync(
+          path.join(fixturesDir, 'stream-params.fixture.ts'),
+          'utf8',
+        ),
       },
       goodFixturesDir,
     );
 
     expect(existsSync(path.join(goodFixturesDir, 'CompileKotlinGoodContract.kt'))).toBe(true);
+    const streams = readFileSync(
+      path.join(goodFixturesDir, 'CompileStreamParamsContract.kt'),
+      'utf8',
+    );
+    expect(streams).toContain(
+      'fun items(params: ItemsParams): kotlinx.coroutines.flow.Flow<ItemsValue>',
+    );
+    expect(streams).toContain(
+      'fun ticks(params: TicksParams): kotlinx.coroutines.flow.Flow<Double>',
+    );
+    expect(streams).toContain(
+      'fun labels(params: LabelsParams): kotlinx.coroutines.flow.Flow<String>',
+    );
+    expect(streams).toContain('fun plain(): kotlinx.coroutines.flow.Flow<String>');
+    expect(streams).toContain(
+      'impl.ticks(CompileStreamParamsCodecs.decodeTicksParams(payload ?: emptyMap<String, Any?>()))',
+    );
+    expect(streams).toContain(
+      'caller.stream("ticks", CompileStreamParamsCodecs.encodeTicksParams(params))',
+    );
+    expect(streams).toContain('caller.stream("plain", null)');
   });
 
   it('generates future RED fixture sources for state, collision, and keyword slices', () => {
@@ -371,10 +487,15 @@ describe('Kotlin real compiler harness', () => {
           path.join(fixturesDir, 'decode-errors.fixture.ts'),
           'utf8',
         ),
+        'stream-params.contract.ts': readFileSync(
+          path.join(fixturesDir, 'stream-params.fixture.ts'),
+          'utf8',
+        ),
       },
       stateRuntimeFixturesDir,
     );
     writeKotlinDecodeErrorsRuntimeTest(stateRuntimeFixturesDir);
+    writeKotlinStreamParamsRuntimeTest(stateRuntimeFixturesDir);
     writeKotlinStateRoundTripTest(stateRuntimeFixturesDir);
 
     const result = runGradleRuntimeTest(stateRuntimeFixturesDir);
