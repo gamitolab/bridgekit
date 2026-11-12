@@ -56,13 +56,11 @@ const CODEGEN_VERSION = '1';
 
 /**
  * The error a generated inbound adapter raises for a member the provider does
- * not have, for methods, sync methods and streams alike: METHOD_NOT_FOUND, as
- * on Android. Single place to change when the engine names a dedicated error.
- * `member` is the adapter's parameter name in the generated code.
+ * not have, for methods, sync methods and streams alike. The engine maps
+ * BridgeUnknownMemberError to METHOD_NOT_FOUND (method result or stream
+ * terminal), as Android does. `member` is the adapter's parameter name.
  */
-function swiftUnknownMemberError(contractId: string): string {
-  return `BridgeKitError(code: "METHOD_NOT_FOUND", message: "Unknown member '\\(member)'", contractId: ${swiftStringLiteral(contractId)}, member: member)`;
-}
+const SWIFT_UNKNOWN_MEMBER_ERROR = 'BridgeUnknownMemberError(member: member)';
 
 /**
  * Swift `#if` must wrap a complete declaration. Splitting `class Foo {` across
@@ -361,7 +359,7 @@ export function assembleSwiftContractFile(parts: {
     for (const impl of inboundImpls) {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
-    inner.push(`        default: throw ${swiftUnknownMemberError(id)}`);
+    inner.push(`        default: throw ${SWIFT_UNKNOWN_MEMBER_ERROR}`);
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');
@@ -370,7 +368,7 @@ export function assembleSwiftContractFile(parts: {
     for (const impl of syncImpls) {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
-    inner.push(`        default: throw ${swiftUnknownMemberError(id)}`);
+    inner.push(`        default: throw ${SWIFT_UNKNOWN_MEMBER_ERROR}`);
     inner.push(`        }`);
     inner.push(`    }`);
     inner.push('');
@@ -383,7 +381,7 @@ export function assembleSwiftContractFile(parts: {
       for (const l of impl.split('\n')) inner.push(`        ${l}`);
     }
     inner.push(
-      `        default: return AsyncThrowingStream { $0.finish(throwing: ${swiftUnknownMemberError(id)}) }`,
+      `        default: return AsyncThrowingStream { $0.finish(throwing: ${SWIFT_UNKNOWN_MEMBER_ERROR}) }`,
     );
     inner.push(`        }`);
     inner.push(`    }`);
