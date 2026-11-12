@@ -1,0 +1,51 @@
+{
+  "rule": "t.binary() wire: emit standard padded Base64 (RFC 4648 alphabet A-Z a-z 0-9 + /). Accept padded or unpadded input. Reject any character outside the alphabet (whitespace and URL-safe - _ included), a wrong pad count, padding in the middle, and a data length of 4n+1.",
+  "decode": [
+    { "name": "padded, one byte", "input": "AQ==", "bytes": [1] },
+    { "name": "padded, two bytes", "input": "AQI=", "bytes": [1, 2] },
+    { "name": "full quantum, no padding needed", "input": "AQID", "bytes": [1, 2, 3] },
+    {
+      "name": "padded, multi-quantum text",
+      "input": "SGVsbG8gV29ybGQ=",
+      "bytes": [72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100]
+    },
+    { "name": "plus and slash", "input": "+/+/", "bytes": [251, 255, 191] },
+    { "name": "empty", "input": "", "bytes": [] },
+    { "name": "unpadded, one byte", "input": "AQ", "bytes": [1] },
+    { "name": "unpadded, two bytes", "input": "AQI", "bytes": [1, 2] },
+    {
+      "name": "unpadded, multi-quantum text",
+      "input": "SGVsbG8gV29ybGQ",
+      "bytes": [72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100]
+    },
+    { "name": "invalid char inside", "input": "AQ*D", "reject": "invalid-character" },
+    { "name": "URL-safe alphabet", "input": "-_-_", "reject": "invalid-character" },
+    { "name": "space inside", "input": "A Q==", "reject": "invalid-character" },
+    { "name": "leading space", "input": " AQ==", "reject": "invalid-character" },
+    { "name": "trailing newline", "input": "AQ==\n", "reject": "invalid-character" },
+    { "name": "line break inside", "input": "AQID\nAQID", "reject": "invalid-character" },
+    { "name": "one pad where two are needed", "input": "AQ=", "reject": "invalid-padding" },
+    { "name": "three pads", "input": "AQ===", "reject": "invalid-padding" },
+    { "name": "two pads where one is needed", "input": "AQI==", "reject": "invalid-padding" },
+    { "name": "pad after a full quantum", "input": "AQID=", "reject": "invalid-padding" },
+    { "name": "padding only", "input": "====", "reject": "invalid-padding" },
+    { "name": "single pad", "input": "=", "reject": "invalid-padding" },
+    { "name": "padding in the middle", "input": "AQ==AQ==", "reject": "invalid-padding" },
+    { "name": "pad between data chars", "input": "A=Q=", "reject": "invalid-padding" },
+    { "name": "length 4n+1, one char", "input": "A", "reject": "invalid-length" },
+    { "name": "length 4n+1, five chars", "input": "AQIDB", "reject": "invalid-length" },
+    { "name": "length 4n+1 data with padding", "input": "A===", "reject": "invalid-length" }
+  ],
+  "encode": [
+    { "name": "empty", "bytes": [], "output": "" },
+    { "name": "one byte", "bytes": [1], "output": "AQ==" },
+    { "name": "two bytes", "bytes": [1, 2], "output": "AQI=" },
+    { "name": "three bytes", "bytes": [1, 2, 3], "output": "AQID" },
+    { "name": "plus and slash", "bytes": [251, 255, 191], "output": "+/+/" },
+    {
+      "name": "text",
+      "bytes": [72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100],
+      "output": "SGVsbG8gV29ybGQ="
+    }
+  ]
+}

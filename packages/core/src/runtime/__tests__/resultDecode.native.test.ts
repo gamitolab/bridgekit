@@ -196,3 +196,25 @@ describe('Sync result', () => {
     });
   });
 });
+
+describe('Base64 strictness at the result seam', () => {
+  it('rejects a result whose binary field is not strict Base64 with VALIDATION_FAILED', async () => {
+    hostMock().invoke.mockResolvedValue({
+      ok: true,
+      value: { items: [{ id: '1', blob: 'A Q==' }] },
+    });
+    await expect(connect().bridge(Ledger).load()).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      contractId: Ledger.id,
+      member: 'load',
+      details: { path: 'items[0].blob', cause: expect.stringMatching(/invalid base64 character/) },
+    });
+  });
+
+  it('still accepts unpadded Base64 in a result', async () => {
+    hostMock().invoke.mockResolvedValue({ ok: true, value: { items: [{ id: '1', blob: 'AQ' }] } });
+    await expect(connect().bridge(Ledger).load()).resolves.toStrictEqual({
+      items: [{ id: 1n, blob: new Uint8Array([1]) }],
+    });
+  });
+});

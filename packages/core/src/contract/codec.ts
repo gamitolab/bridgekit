@@ -29,13 +29,12 @@ import type {
 // Standard base64 alphabet per RFC 4648.
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
-// Lookup table: charCode → 6-bit value (or -1 for '=', -2 for invalid)
+// Lookup table: charCode → 6-bit value, or -1 for anything outside the alphabet.
 const BASE64_DECODE_TABLE = ((): Int8Array => {
-  const t = new Int8Array(256).fill(-2);
+  const t = new Int8Array(256).fill(-1);
   for (let i = 0; i < BASE64_CHARS.length; i++) {
     t[BASE64_CHARS.charCodeAt(i)] = i;
   }
-  t['='.charCodeAt(0)] = -1; // padding
   return t;
 })();
 
@@ -67,53 +66,55 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   return out;
 }
 
-/** Decode a base64 string to a Uint8Array. Non-base64 chars are ignored (RFC 4648 §3.3 permissive). */
+function base64Error(reason: 'character' | 'padding' | 'length', detail: string): TypeError {
+  return new TypeError(`[bridgekit] binary decode: invalid base64 ${reason} (${detail})`);
+}
+
+/**
+ * Decode a standard Base64 string (RFC 4648 alphabet) to a Uint8Array.
+ * Padded and unpadded input are accepted. Everything else is rejected: any character
+ * outside the alphabet (whitespace and the URL-safe `-` `_` included), padding in the
+ * middle, a wrong pad count, and a data length of 4n+1. This is the rule decided for
+ * all three runtimes (shared cases: __tests__/fixtures/base64-cases.json).
+ */
 function base64ToUint8Array(str: string): Uint8Array {
-  // Int8Array[n] returns number|undefined with noUncheckedIndexedAccess; ?? -2 keeps the -2 default.
-  const lookup = (code: number): number => BASE64_DECODE_TABLE[code] ?? -2;
-  // Pre-pass: count valid chars and padding to size the output buffer.
-  let validChars = 0;
-  let padCount = 0;
-  let seenPadding = false;
-  for (let i = 0; i < str.length; i++) {
-    const v = lookup(str.charCodeAt(i));
-    if (v === -1) {
-      padCount++;
-      seenPadding = true;
-    } else if (v >= 0) {
-      if (seenPadding) {
-        throw new TypeError('[bridgekit] binary decode: invalid base64 padding');
-      }
-      validChars++;
+  const lookup = (code: number): number => (code < 256 ? (BASE64_DECODE_TABLE[code] ?? -1) : -1);
+  const firstPad = str.indexOf('=');
+  const dataLen = firstPad === -1 ? str.length : firstPad;
+  for (let i = 0; i < dataLen; i++) {
+    if (lookup(str.charCodeAt(i)) < 0) {
+      throw base64Error('character', `${JSON.stringify(str.charAt(i))} at index ${i}`);
     }
   }
-  const totalChars = validChars + padCount;
-  if (padCount > 2 || (padCount > 0 && validChars < 2) || totalChars % 4 === 1) {
-    throw new TypeError('[bridgekit] binary decode: invalid base64 input');
+  const padLen = str.length - dataLen;
+  for (let i = dataLen; i < str.length; i++) {
+    const ch = str.charAt(i);
+    if (ch === '=') continue;
+    if (lookup(str.charCodeAt(i)) >= 0) {
+      throw base64Error('padding', `data after padding at index ${i}`);
+    }
+    throw base64Error('character', `${JSON.stringify(ch)} at index ${i}`);
   }
-  // Standard formula: every 4 base64 chars → 3 bytes; subtract padding.
-  const byteLen = Math.floor((totalChars * 3) / 4) - padCount;
-  if (byteLen < 0) {
-    throw new TypeError('[bridgekit] binary decode: invalid base64 input');
+  const rem = dataLen % 4;
+  if (rem === 1) throw base64Error('length', `${dataLen} data characters`);
+  // Padded input completes the last quantum exactly: 2 data chars + "==", 3 + "=".
+  if (padLen > 0 && padLen !== (4 - rem) % 4) {
+    throw base64Error('padding', `${padLen} pad character(s) after ${dataLen} data characters`);
   }
-  const out = new Uint8Array(byteLen);
+
+  const out = new Uint8Array(Math.floor((dataLen * 3) / 4));
   let outIdx = 0;
   let buf = 0;
   let bits = 0;
-  for (let i = 0; i < str.length; i++) {
-    const v = lookup(str.charCodeAt(i));
-    if (v < 0) {
-      if (v === -1) break; // padding: stop
-      continue; // -2: non-alphabet char, skip
-    }
-    buf = (buf << 6) | v;
+  for (let i = 0; i < dataLen; i++) {
+    buf = ((buf << 6) | lookup(str.charCodeAt(i))) & 0xffffff;
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
       out[outIdx++] = (buf >> bits) & 0xff;
     }
   }
-  return outIdx === byteLen ? out : out.slice(0, outIdx);
+  return out;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
