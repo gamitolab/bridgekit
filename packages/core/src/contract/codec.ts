@@ -228,6 +228,10 @@ function isOptionalSchema(schema: AnySchema): schema is OptionalSchema {
   return schema.kind === 'optional';
 }
 
+function isOptionalNullableSchema(schema: AnySchema): boolean {
+  return isOptionalSchema(schema) && schema.inner.kind === 'nullable';
+}
+
 function encodeCollectionItem(schema: AnySchema, value: unknown): unknown {
   const encoded = encode(schema, value);
   // Positional null represents both an optional gap and a nullable null, matching
@@ -408,7 +412,8 @@ export function decode(schema: AnySchema, value: unknown): unknown {
 
     case 'optional': {
       // Positional null represents both optional gaps and nullable nulls in collections;
-      // optional(nullable(T)) therefore decodes both wire null cases to undefined.
+      // optional(nullable(T)) therefore decodes both wire null cases to undefined there.
+      // Object keys keep the distinction (absent vs null): see the 'object' case.
       if (value === undefined || value === null) return undefined;
       return decode((schema as OptionalSchema).inner, value);
     }
@@ -425,6 +430,11 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       const result: Record<string, unknown> = {};
       for (const [key, fieldSchema] of Object.entries(objectSchema.fields)) {
         const fieldValue = (value as Record<string, unknown>)[key];
+        // optional(nullable(T)): a present null key is a real null, not an absent key.
+        if (fieldValue === null && isOptionalNullableSchema(fieldSchema)) {
+          result[key] = null;
+          continue;
+        }
         const decoded = decode(fieldSchema, fieldValue);
         if (decoded !== undefined) {
           result[key] = decoded;
@@ -473,7 +483,7 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       // JD2-003: BigInt('') and whitespace-only strings silently coerce to 0n.
       if (!/^-?\d+$/.test(value)) {
         throw new TypeError(
-          `[bridgekit] int64 decode: expected decimal string, got ${JSON.stringify(value)}`,
+          `[bridgekit] int64 decode: expected decimal string, got ${describeValue(value)}`,
         );
       }
       return BigInt(value);
@@ -556,6 +566,22 @@ export function decode(schema: AnySchema, value: unknown): unknown {
 
 export type ValidationResult = { ok: true } | { ok: false; path: string; message: string };
 
+/**
+ * Describe a value for a validation message. Total: never throws, so validate()
+ * reports BigInt (JSON.stringify throws on it) and cyclic values as mismatches.
+ */
+function describeValue(value: unknown): string {
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  try {
+    const json = JSON.stringify(value, (_key, v: unknown) =>
+      typeof v === 'bigint' ? `${v.toString()}n` : v,
+    );
+    return json === undefined ? String(value) : json;
+  } catch {
+    return `<${typeof value}>`;
+  }
+}
+
 function validationError(path: string, message: string): ValidationResult {
   return { ok: false, path, message };
 }
@@ -603,7 +629,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
       if (!(literalsSchema.values as readonly unknown[]).includes(value)) {
         return validationError(
           path,
-          `Expected one of literal values [${literalsSchema.values.map(String).join(', ')}], got ${JSON.stringify(value)}`,
+          `Expected one of literal values [${literalsSchema.values.map(String).join(', ')}], got ${describeValue(value)}`,
         );
       }
       return { ok: true };
@@ -705,7 +731,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
         const validValues = enumSchema.members.map((m) => m.value).join(', ');
         return validationError(
           path,
-          `Expected one of enum values [${validValues}], got ${JSON.stringify(value)}`,
+          `Expected one of enum values [${validValues}], got ${describeValue(value)}`,
         );
       }
       return { ok: true };
@@ -737,7 +763,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
       if (!hasMatch) {
         return validationError(
           path,
-          `Value did not match any oneOf option: ${JSON.stringify(value)}`,
+          `Value did not match any oneOf option: ${describeValue(value)}`,
         );
       }
       return { ok: true };

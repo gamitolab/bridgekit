@@ -3,8 +3,8 @@
 // Statics: getState(bridgekit?), scoped(), useProvide(), id, hash, descriptor, $descriptor, $contract.
 
 import type { BridgeKitJs } from '../runtime/bridgekit';
-import { getDefaultBridgeKit } from '../runtime/defaultInstance';
 import type { BridgeContract } from './contract';
+import { memberHashes } from './hash';
 import type {
   ConsumerMembers,
   ContractHook,
@@ -64,6 +64,37 @@ function buildStateHandle(
   };
 }
 
+// Local member hashes per contract, computed once (memberHashes walks the descriptor).
+const localMemberHashes = new WeakMap<BridgeContract<unknown>, Record<string, string>>();
+
+function memberKey(contract: BridgeContract<unknown>, member: string): string | undefined {
+  const desc = contract.descriptor;
+  if (Object.hasOwn(desc.methods, member)) return `methods.${member}`;
+  if (Object.hasOwn(desc.streams, member)) return `streams.${member}`;
+  if (Object.hasOwn(desc.state, member)) return `state.${member}`;
+  return undefined;
+}
+
+// Capability check (G-05) against the host member hashes the native readiness mirror
+// holds for the provider isProvided() resolves in this scope. Read at call time.
+function supportsMember(
+  bk: BridgeKitJs,
+  contract: BridgeContract<unknown>,
+  scope: BridgeScope,
+  member: string,
+): boolean | undefined {
+  const host = bk.nativeReadiness.memberHashesFor(contract.descriptor.id, scope);
+  if (host === undefined) return undefined;
+  const key = memberKey(contract, member);
+  if (key === undefined || !Object.hasOwn(host, key)) return false;
+  let local = localMemberHashes.get(contract);
+  if (local === undefined) {
+    local = memberHashes(contract.descriptor);
+    localMemberHashes.set(contract, local);
+  }
+  return host[key] === local[key];
+}
+
 function buildConsumer<T extends MarkerContractInput>(
   bk: BridgeKitJs,
   contract: BridgeContract<unknown>,
@@ -87,9 +118,12 @@ function buildConsumer<T extends MarkerContractInput>(
     if (!isSafeMemberKey(key)) continue;
     snap[key] = proxy[key];
   }
-  // Reserved names: defineContract rejects methods/streams called `state` or `isProvided`.
+  // Reserved names: defineContract rejects methods/streams called `state`, `isProvided`
+  // or `supports`.
   snap.state = stateHandles;
   snap.isProvided = (): boolean => bk.isProvided(contract, { scope });
+  snap.supports = (member: string): boolean | undefined =>
+    supportsMember(bk, contract, scope, member);
 
   return snap as unknown as DerivedConsumer<T>;
 }
@@ -190,7 +224,12 @@ export function buildContractHook<T extends MarkerContractInput>(
   // ---- getState (imperative, non-React) ------------------------------------
   Object.defineProperty(hook, 'getState', {
     value: (bridgekit?: BridgeKitJs): DerivedConsumer<T> => {
-      const bk = bridgekit ?? getDefaultBridgeKit();
+      // Lazy require: importing the contract entry must not load the runtime (B-29).
+      const bk =
+        bridgekit ??
+        (
+          require('../runtime/defaultInstance') as typeof import('../runtime/defaultInstance')
+        ).getDefaultBridgeKit();
       const scope = _getScopeImperative();
       const proxy = bk.bridge(contract, { scope }) as Record<string, unknown>;
       return buildConsumer<T>(bk, contract, scope, proxy);

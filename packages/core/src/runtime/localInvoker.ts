@@ -151,32 +151,45 @@ export function invokeLocalAsync(
 
 /**
  * Call a fire method on a local JS impl.
- * Errors are swallowed + diagnostics (fire semantics: caller never hears about errors).
+ * Fire semantics: the caller never hears about errors. Every failure is reported
+ * through `diagnostics.reportFireDropped` (counter, warn once, `onFireDropped`).
  */
 export function invokeLocalFire(
   impl: unknown,
   member: string,
-  _contractId: string,
+  contractId: string,
   params: unknown,
 ): void {
   const implObj = impl as Record<string, unknown>;
   const fn = implObj[member];
 
   if (typeof fn !== 'function') {
-    diagnostics.incrementFiresDropped();
+    diagnostics.reportFireDropped({
+      contractId,
+      member,
+      code: 'METHOD_NOT_FOUND',
+      message: `local METHOD_NOT_FOUND: ${contractId}.${member}`,
+    });
     return;
   }
+
+  const reportProviderError = (err: unknown) => {
+    diagnostics.reportFireDropped({
+      contractId,
+      member,
+      code: 'PROVIDER_ERROR',
+      message: `local PROVIDER_ERROR in ${contractId}.${member}: ${String(err)}`,
+    });
+  };
 
   try {
     const result =
       params !== undefined ? (fn as (p: unknown) => unknown)(params) : (fn as () => unknown)();
-    if (result && typeof (result as Promise<unknown>).catch === 'function') {
-      (result as Promise<unknown>).catch(() => {
-        diagnostics.incrementFiresDropped();
-      });
+    if (result && typeof (result as Promise<unknown>).then === 'function') {
+      (result as Promise<unknown>).then(undefined, reportProviderError);
     }
-  } catch {
-    diagnostics.incrementFiresDropped();
+  } catch (err) {
+    reportProviderError(err);
   }
 }
 

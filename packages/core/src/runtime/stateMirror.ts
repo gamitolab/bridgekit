@@ -20,16 +20,20 @@ import { nextCorrelationId } from './correlationId';
 import { diagnostics } from './diagnostics';
 import type { Registry } from './registry';
 import { serializeScope } from './registry';
-import type { BridgeTransport } from './transport';
+import type { BridgeTransport, MemberHashes } from './transport';
 
 /**
  * Status of a state mirror value.
  *
- * - `initial`:     No observation has started yet (mirror just created, no subscriber).
- * - `provided`:    A provider is active and a value has been mirrored for the current epoch.
- * - `stale`:       A value was last received from a provider that has since disconnected
+ * One rule for every read path (useBridgeState, the Contract() hook, getState() handles,
+ * observed or not):
+ * - `initial`:     The bridge has not connected yet (readiness not hydrated).
+ * - `provided`:    A provider is active: a value was mirrored for the current epoch, or
+ *                  readiness says the contract is provided (value: the descriptor initial
+ *                  until the provider's value arrives).
+ * - `stale`:       A value was last received from a provider that has since gone away
  *                  (reconnect in-flight within the grace window). Value is still accessible.
- * - `unprovided`:  No provider is registered and no stale value exists.
+ * - `unprovided`:  Connected, no provider is registered and no stale value exists.
  */
 export type MirrorStatus = 'initial' | 'provided' | 'stale' | 'unprovided';
 
@@ -40,6 +44,9 @@ export interface MirrorValue<T> {
 }
 
 type ChangeCallback<T> = (v: MirrorValue<T>) => void;
+
+/** Readiness probe for one mirror: true while a JS or native provider serves it. */
+type ProvidedProbe = () => boolean;
 
 // ---- StateMirror -----------------------------------------------------------
 
@@ -60,6 +67,10 @@ export class StateMirror<T> {
   // wire value, so repeated unobserved reads stay referentially stable. Every read
   // still asks the transport, so this never masks a native change.
   private _readCache: { key: string; snapshot: MirrorValue<T> } | null = null;
+  // Last snapshot whose status was resolved from readiness (see _resolve), reused while
+  // the raw snapshot and the resolved status stay the same (useSyncExternalStore).
+  private _resolved: { raw: MirrorValue<T>; snapshot: MirrorValue<T> } | null = null;
+  private _notifyCount = 0;
 
   constructor(
     private readonly _contractId: string,
@@ -67,51 +78,69 @@ export class StateMirror<T> {
     private readonly _scope: BridgeScope,
     initial: T,
     private _schema?: AnySchema,
+    private readonly _isProvided: ProvidedProbe = () => false,
   ) {
     this._value = initial;
     this._snapshot = { value: this._value, status: this._status };
   }
 
+  /**
+   * Current snapshot with the shared status rule applied (see _resolve). Same object
+   * until the value, the raw status or the readiness-resolved status changes. No native
+   * call.
+   */
   get(): MirrorValue<T> {
-    return this._snapshot;
+    return this._resolve(this._snapshot, this._isProvided());
+  }
+
+  /**
+   * Status rule shared by every read path. A status set by the provider's own signals
+   * (`provided`, `stale`) stands. Otherwise nothing is mirrored: before the bridge has
+   * connected that is `initial`; once connected, readiness decides between `provided`
+   * and `unprovided`. A detached mirror (mid-reconnect) keeps its raw status.
+   */
+  private _resolve(raw: MirrorValue<T>, provided: boolean): MirrorValue<T> {
+    let status: MirrorStatus = raw.status;
+    if (status !== 'provided' && status !== 'stale' && this._transport !== null) {
+      status = provided ? 'provided' : 'unprovided';
+    }
+    if (status === raw.status) return raw;
+    const cached = this._resolved;
+    if (cached !== null && cached.raw === raw && cached.snapshot.status === status) {
+      return cached.snapshot;
+    }
+    const snapshot: MirrorValue<T> = { ...raw, status };
+    this._resolved = { raw, snapshot };
+    return snapshot;
   }
 
   /**
    * Snapshot for an imperative reader that holds no subscription.
    *
    * While the mirror has a subscriber it is kept fresh by stateObserve, so this returns
-   * the cached snapshot (same reference until a push). With no subscriber nothing feeds
-   * the mirror, so:
-   * - `provided` false (from readiness, never from the read): the mirror's own value with
-   *   `stale` if the mirror is stale, otherwise `unprovided`; no native call.
+   * the resolved snapshot (same reference until a change). With no subscriber nothing
+   * feeds the mirror's value, so:
+   * - `provided` false (from readiness, never from the read): the resolved snapshot, i.e.
+   *   the mirror's own value with `stale` if its provider went away, otherwise
+   *   `unprovided`; no native call.
    * - `provided` true: one synchronous transport.stateRead, whose value (bare, possibly
    *   null) is decoded and validated like a push; status `provided`.
    * It never starts an observation and never writes the read value into the mirror. A
-   * failed, throwing or invalid read falls back to the current snapshot; it never throws.
+   * failed, throwing or invalid read falls back to the resolved snapshot (`provided`
+   * with the mirror's value); it never throws.
    */
   readThrough(provided: boolean): MirrorValue<T> {
     const transport = this._transport;
-    if (this._subscribers.size > 0 || transport === null) return this._snapshot;
-
-    if (!provided) {
-      const status: MirrorStatus = this._status === 'stale' ? 'stale' : 'unprovided';
-      return this._cachedRead(`u:${status}`, () => ({ value: this._value, status }));
-    }
+    const fallback = this._resolve(this._snapshot, provided);
+    if (this._subscribers.size > 0 || transport === null || !provided) return fallback;
 
     let result: ResultEnvelope;
     try {
-      result = transport.stateRead({
-        op: 'stateRead',
-        contractId: this._contractId,
-        member: this._key,
-        scope: this._scope,
-        correlationId: nextCorrelationId(),
-        epoch: 0, // transport fills epoch
-      });
+      result = transport.stateRead(this._readEnvelope());
     } catch {
-      return this._snapshot;
+      return fallback;
     }
-    if (!result.ok) return this._snapshot;
+    if (!result.ok) return fallback;
 
     const raw = result.value === undefined ? null : result.value;
     let wireKey: string | null;
@@ -129,23 +158,76 @@ export class StateMirror<T> {
         return null;
       }
     };
-    if (wireKey === null) return build() ?? this._snapshot;
+    if (wireKey === null) return build() ?? fallback;
     const cached = this._readCache;
     if (cached !== null && cached.key === wireKey) return cached.snapshot;
     const built = build();
-    if (built === null) return this._snapshot;
+    if (built === null) return fallback;
     this._readCache = { key: wireKey, snapshot: built };
     return built;
   }
 
-  private _cachedRead(key: string, make: () => MirrorValue<T>): MirrorValue<T> {
-    const cached = this._readCache;
-    if (cached !== null && cached.key === key && Object.is(cached.snapshot.value, this._value)) {
-      return cached.snapshot;
+  private _readEnvelope() {
+    return {
+      op: 'stateRead' as const,
+      contractId: this._contractId,
+      member: this._key,
+      scope: this._scope,
+      correlationId: nextCorrelationId(),
+      epoch: 0, // transport fills epoch
+    };
+  }
+
+  /**
+   * Readiness says the provider went away. An observed mirror gets native's own gone
+   * push; an unobserved one misses it, so it settles here to what an observer would
+   * hold: `stale` with native's last known value (stateRead answers it after unprovide),
+   * or with its own value when native has none. Only `provided`/`initial` move; `stale`
+   * and `unprovided` already reflect a gone signal.
+   */
+  settleGone(): void {
+    const transport = this._transport;
+    if (this._subscribers.size > 0 || transport === null || this._isProvided()) return;
+    if (this._status === 'stale' || this._status === 'unprovided') return;
+    let lastKnown: { value: T } | null = null;
+    try {
+      const result = transport.stateRead(this._readEnvelope());
+      if (result.ok && result.value !== null && result.value !== undefined) {
+        const decoded = this._schema ? decode(this._schema, result.value) : result.value;
+        if (!this._schema || validate(this._schema, decoded).ok) {
+          lastKnown = { value: decoded as T };
+        }
+      }
+    } catch {
+      // Keep the mirror's own value.
     }
-    const snapshot = make();
-    this._readCache = { key, snapshot };
-    return snapshot;
+    if (lastKnown !== null) {
+      this._value = lastKnown.value;
+      this._schemalessValue = !this._schema;
+    } else if (this._status !== 'provided') {
+      return; // nothing was ever provided: resolves to `unprovided`
+    }
+    this._status = 'stale';
+    this._updateSnapshot();
+    this._notify();
+  }
+
+  /**
+   * The JS provider serving this mirror closed: `unprovided` with the descriptor initial,
+   * no grace. A mirror created after the close starts from that same value, so every
+   * read path agrees whether or not it existed (or was observed) during the provide.
+   */
+  markUnprovided(initial: unknown): void {
+    const before = this._snapshot;
+    this._value = initial as T;
+    this._schemalessValue = false;
+    this._status = 'unprovided';
+    this._error = undefined;
+    if (Object.is(before.value, this._value) && before.status === 'unprovided' && !before.error) {
+      return;
+    }
+    this._updateSnapshot();
+    this._notify();
   }
 
   /** Invalidate cached snapshot after any internal state change. */
@@ -194,10 +276,15 @@ export class StateMirror<T> {
 
   /** Called when transport becomes available */
   attachTransport(transport: BridgeTransport): void {
+    const before = this.get();
+    const notified = this._notifyCount;
     this._transport = transport;
     if (this._subscribers.size > 0 && this._obsId === null) {
       this._attachObserver();
     }
+    // Connecting changes the resolved status (initial -> provided/unprovided) without a
+    // push or a readiness event: tell subscribers unless the observer already did.
+    if (this._notifyCount === notified && this.get() !== before) this._notify();
   }
 
   /** Called on epoch change — detach and mark stale (value kept accessible). */
@@ -291,9 +378,11 @@ export class StateMirror<T> {
   }
 
   private _notify(): void {
+    this._notifyCount += 1;
+    const snapshot = this.get();
     for (const cb of this._subscribers) {
       try {
-        cb(this._snapshot);
+        cb(snapshot);
       } catch {
         // State listeners are observers; one failed observer must not abort hydration.
       }
@@ -395,6 +484,8 @@ export class LocalStateMirror<T> {
 export interface NativeReadinessEntry {
   contractId: string;
   scope: BridgeScope;
+  /** Host-declared member hashes (G-05); undefined = no member info (older host). */
+  memberHashes?: MemberHashes;
 }
 
 export interface NativeReadinessDelta extends NativeReadinessEntry {
@@ -424,16 +515,21 @@ function candidateScopes(scope: BridgeScope): BridgeScope[] {
 /** Consumer-side mirror for native provider readiness, hydrated from connect and deltas. */
 export class NativeReadinessMirror {
   private readonly _records = new Map<string, NativeReadinessRecord>();
+  // Kept apart from _records so dump() and subscriber payloads stay unchanged.
+  private readonly _memberHashes = new Map<string, MemberHashes>();
   private readonly _subscribers = new Set<NativeReadinessSubscriber>();
 
   hydrate(entries: NativeReadinessEntry[]): void {
     const previous = new Map(this._records);
     const nextKeys = new Set<string>();
     this._records.clear();
+    this._memberHashes.clear();
     for (const entry of entries) {
       const scopeKey = serializeScope(entry.scope);
       const key = this._key(entry.contractId, scopeKey);
       nextKeys.add(key);
+      if (entry.memberHashes !== undefined) this._memberHashes.set(key, entry.memberHashes);
+      else this._memberHashes.delete(key);
       this._records.set(key, {
         contractId: entry.contractId,
         provided: true,
@@ -462,6 +558,12 @@ export class NativeReadinessMirror {
       seq: delta.seq,
     };
     this._records.set(key, next);
+    // A provide replaces the member info (none when the delta carries none); unprovide drops it.
+    if (delta.op === 'provide' && delta.memberHashes !== undefined) {
+      this._memberHashes.set(key, delta.memberHashes);
+    } else {
+      this._memberHashes.delete(key);
+    }
     this._notify(next);
   }
 
@@ -470,6 +572,19 @@ export class NativeReadinessMirror {
       const record = this._records.get(this._key(contractId, serializeScope(candidate)));
       return record?.provided === true;
     });
+  }
+
+  /**
+   * Member hashes of the native provider that `isProvided` resolves for this scope: the
+   * first provided candidate scope (instance, feature, global). Undefined when no native
+   * provider is live there or it sent no member info.
+   */
+  memberHashesFor(contractId: string, scope: BridgeScope): MemberHashes | undefined {
+    for (const candidate of candidateScopes(scope)) {
+      const key = this._key(contractId, serializeScope(candidate));
+      if (this._records.get(key)?.provided === true) return this._memberHashes.get(key);
+    }
+    return undefined;
   }
 
   subscribe(cb: NativeReadinessSubscriber): () => void {
@@ -511,6 +626,11 @@ export class NativeReadinessMirror {
 export class MirrorRegistry {
   private readonly _mirrors = new Map<string, StateMirror<unknown>>();
 
+  /** @param _isProvided readiness (JS registry or native) of a contract in a scope. */
+  constructor(
+    private readonly _isProvided: (contractId: string, scope: BridgeScope) => boolean = () => false,
+  ) {}
+
   private _key(contractId: string, key: string, scopeKey: string): string {
     return `${contractId}|${key}|${scopeKey}`;
   }
@@ -531,12 +651,8 @@ export class MirrorRegistry {
     if (!this._mirrors.has(k)) {
       this._mirrors.set(
         k,
-        new StateMirror(
-          contract.descriptor.id,
-          key,
-          scope,
-          initial,
-          schema,
+        new StateMirror(contract.descriptor.id, key, scope, initial, schema, () =>
+          this._isProvided(contract.descriptor.id, scope),
         ) as unknown as StateMirror<unknown>,
       );
     }
@@ -562,6 +678,21 @@ export class MirrorRegistry {
       }
     }
     return changed;
+  }
+
+  /** Native readiness for `contractId` went away: settle its unobserved mirrors. */
+  settleGone(contractId: string): void {
+    for (const [key, mirror] of this._mirrors) {
+      if (key.startsWith(`${contractId}|`)) mirror.settleGone();
+    }
+  }
+
+  /** The JS provider of `contract` in `scope` closed: its mirrors read `unprovided`. */
+  markUnprovided(contract: BridgeContract<unknown>, scope: BridgeScope): void {
+    for (const [stateKey, stateDesc] of Object.entries(contract.descriptor.state)) {
+      const mirror = this._mirrors.get(this.keyFor(contract.descriptor.id, stateKey, scope));
+      mirror?.markUnprovided('initial' in stateDesc ? stateDesc.initial : undefined);
+    }
   }
 
   notifyNotProvided(keys: Iterable<string>): void {

@@ -39,6 +39,15 @@ type Derived = DerivedConsumer<{
 declare const derived: Derived;
 const derivedProvided: boolean = derived.isProvided();
 
+// supports(member) is on the consumer (handle and hook) and returns boolean | undefined.
+const supported: boolean | undefined = consumer.supports('ping');
+const fromHookSupports: boolean | undefined = HandleContract((c) => c.supports('session'));
+const derivedSupports: boolean | undefined = derived.supports('ping');
+// @ts-expect-error supports() may be undefined (no member info)
+const notBoolean: boolean = consumer.supports('ping');
+// @ts-expect-error supports takes a member name
+consumer.supports();
+
 // isProvided is consumer-only: not part of the provider/proxy shape, not accepted by useProvide.
 type Shape = ContractShape<typeof HandleContract>;
 // @ts-expect-error the provider shape has no isProvided
@@ -47,6 +56,11 @@ const noIsProvided: NoIsProvided | undefined = undefined;
 type UseProvideImpl = Parameters<typeof HandleContract.useProvide>[0];
 // @ts-expect-error useProvide does not accept isProvided
 const provideImpl: UseProvideImpl = { isProvided: () => true };
+// @ts-expect-error the provider shape has no supports
+type NoSupports = Shape['supports'];
+const noSupports: NoSupports | undefined = undefined;
+// @ts-expect-error useProvide does not accept supports
+const provideSupports: UseProvideImpl = { supports: () => true };
 
 // Reserved names are a compile-time error in both defineContract overloads.
 defineContract('typecheck.reserved-marker-method', {
@@ -56,6 +70,14 @@ defineContract('typecheck.reserved-marker-method', {
 defineContract('typecheck.reserved-marker-stream', {
   // @ts-expect-error `state` is reserved
   streams: { state: Stream(t.string()) },
+});
+defineContract('typecheck.reserved-marker-supports-method', {
+  // @ts-expect-error `supports` is reserved
+  methods: { supports: Async(t.boolean()) },
+});
+defineContract('typecheck.reserved-marker-supports-stream', {
+  // @ts-expect-error `supports` is reserved
+  streams: { supports: Stream(t.string()) },
 });
 defineContract('typecheck.reserved-t-method', {
   // @ts-expect-error `state` is reserved
@@ -79,3 +101,9 @@ void derivedProvided;
 void nested;
 void noIsProvided;
 void provideImpl;
+void supported;
+void fromHookSupports;
+void derivedSupports;
+void notBoolean;
+void noSupports;
+void provideSupports;
