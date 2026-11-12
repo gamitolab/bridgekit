@@ -288,7 +288,9 @@ internal final class Router {
         let staleJsStreams = Array(jsStreams.values)
         jsStreams.removeAll()
 
-        parkBuffer.failAllPending()
+        // JS invokes parked by the old runtime fail now; a native awaitProvided
+        // stays parked until JS provides or its own timeout (B-15).
+        parkBuffer.failEpochBoundWaiters()
 
         let goneSnapshots = stateStore.markJsContractsUnprovided(Set(jsProvidedContracts.map { contractId(fromProvidedKey: $0) }))
         jsProvidedContracts.removeAll()
@@ -709,7 +711,11 @@ internal final class Router {
     }
 
     /// Await until (contractId, scope) is provided, with timeout.
-    internal func awaitProvided(contractId: String, scope: Scope, timeoutMs: UInt64) async -> Bool {
+    ///
+    /// `failsOnEpochSwap` is true only for a JS→native invoke waiting for a native
+    /// provider: a new JS runtime connecting fails it. A native caller (the default)
+    /// is not affected by the JS runtime connecting or reloading.
+    internal func awaitProvided(contractId: String, scope: Scope, timeoutMs: UInt64, failsOnEpochSwap: Bool = false) async -> Bool {
         lock.lock()
         if resolveBinding(contractId: contractId, scope: scope) != nil { lock.unlock(); return true }
         if isJsProvided(contractId: contractId, scope: scope) { lock.unlock(); return true }
@@ -718,7 +724,7 @@ internal final class Router {
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             let once = OnceContinuationResult<Bool>(cont)
             let registered = self.parkBuffer.registerWaiter(
-                contractId: contractId, scope: scope, cont: once
+                contractId: contractId, scope: scope, cont: once, failsOnEpochSwap: failsOnEpochSwap
             )
             self.lock.unlock()
 
@@ -771,7 +777,7 @@ internal final class Router {
             if isFinalClosed(contractId: contractId, scope: scope) {
                 return Self.errEnv("CONTRACT_NOT_PROVIDED", "Contract '\(contractId)' not provided", contractId, member, scope)
             }
-            let provided = await awaitProvided(contractId: contractId, scope: scope, timeoutMs: readinessTimeoutMs)
+            let provided = await awaitProvided(contractId: contractId, scope: scope, timeoutMs: readinessTimeoutMs, failsOnEpochSwap: true)
             if !provided {
                 return Self.errEnv(
                     "CONTRACT_NOT_PROVIDED",
