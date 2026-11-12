@@ -473,7 +473,7 @@ export function decode(schema: AnySchema, value: unknown): unknown {
       // JD2-003: BigInt('') and whitespace-only strings silently coerce to 0n.
       if (!/^-?\d+$/.test(value)) {
         throw new TypeError(
-          `[bridgekit] int64 decode: expected decimal string, got ${JSON.stringify(value)}`,
+          `[bridgekit] int64 decode: expected decimal string, got ${describeValue(value)}`,
         );
       }
       return BigInt(value);
@@ -556,6 +556,22 @@ export function decode(schema: AnySchema, value: unknown): unknown {
 
 export type ValidationResult = { ok: true } | { ok: false; path: string; message: string };
 
+/**
+ * Describe a value for a validation message. Total: never throws, so validate()
+ * reports BigInt (JSON.stringify throws on it) and cyclic values as mismatches.
+ */
+function describeValue(value: unknown): string {
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  try {
+    const json = JSON.stringify(value, (_key, v: unknown) =>
+      typeof v === 'bigint' ? `${v.toString()}n` : v,
+    );
+    return json === undefined ? String(value) : json;
+  } catch {
+    return `<${typeof value}>`;
+  }
+}
+
 function validationError(path: string, message: string): ValidationResult {
   return { ok: false, path, message };
 }
@@ -603,7 +619,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
       if (!(literalsSchema.values as readonly unknown[]).includes(value)) {
         return validationError(
           path,
-          `Expected one of literal values [${literalsSchema.values.map(String).join(', ')}], got ${JSON.stringify(value)}`,
+          `Expected one of literal values [${literalsSchema.values.map(String).join(', ')}], got ${describeValue(value)}`,
         );
       }
       return { ok: true };
@@ -705,7 +721,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
         const validValues = enumSchema.members.map((m) => m.value).join(', ');
         return validationError(
           path,
-          `Expected one of enum values [${validValues}], got ${JSON.stringify(value)}`,
+          `Expected one of enum values [${validValues}], got ${describeValue(value)}`,
         );
       }
       return { ok: true };
@@ -737,7 +753,7 @@ function validateAt(schema: AnySchema, value: unknown, path: string): Validation
       if (!hasMatch) {
         return validationError(
           path,
-          `Value did not match any oneOf option: ${JSON.stringify(value)}`,
+          `Value did not match any oneOf option: ${describeValue(value)}`,
         );
       }
       return { ok: true };
