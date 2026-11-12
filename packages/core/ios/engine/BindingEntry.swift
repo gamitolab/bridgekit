@@ -81,8 +81,22 @@ internal final class BindingEntry {
     let contractId: String
     /// Where the provider's async/fire members and stream factories are invoked.
     let dispatch: BridgeDispatch
+    /// Unique per binding for the process lifetime (never reused, unlike an object
+    /// address). Stream hub entries are keyed by it so they are never shared
+    /// across bindings (B-12).
+    let uid: UInt64
 
-    // Guarded by the engine NSRecursiveLock (all reads/writes happen inside Router paths).
+    private static let uidLock = NSLock()
+    private static var nextUid: UInt64 = 0
+    private static func makeUid() -> UInt64 {
+        uidLock.lock(); defer { uidLock.unlock() }
+        nextUid += 1
+        return nextUid
+    }
+
+    // Guarded by the engine NSRecursiveLock: every read and write happens inside a
+    // Router path holding it (the public handle goes through Router.closeBinding
+    // and Router.isLive).
     private var _isLive: Bool = true
     var isLive: Bool { _isLive }
     private(set) var closeReason: CloseReason? = nil
@@ -111,6 +125,7 @@ internal final class BindingEntry {
         self.adapter = adapter
         self.contractId = definition.id
         self.dispatch = dispatch
+        self.uid = Self.makeUid()
     }
 
     // MARK: - Lifecycle
@@ -134,6 +149,14 @@ internal final class BindingEntry {
         }
         return true
     }
+
+    /// Forget a stream that ended (B-20). Called under the engine lock.
+    internal func removeStreamJob(_ streamId: String) {
+        streamJobs.removeValue(forKey: streamId)
+    }
+
+    /// Number of registered streams (diagnostics and tests).
+    internal var streamJobCount: Int { streamJobs.count }
 
     /// Remove and return every registered stream job, for the caller to terminate.
     internal func takeStreamJobs() -> [StreamJob] {

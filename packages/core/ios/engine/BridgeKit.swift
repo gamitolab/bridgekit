@@ -185,7 +185,9 @@ public final class BridgeKitRuntime: BridgeKitApi {
 
 private final class BindingHandle: Binding {
     private let entry: BindingEntry
-    private unowned(unsafe) let router: Router
+    /// Strong: a handle may outlive a non-default runtime (B-08). No cycle, the
+    /// Router does not reference its handles.
+    private let router: Router
 
     init(entry: BindingEntry, router: Router) {
         self.entry = entry
@@ -194,12 +196,10 @@ private final class BindingHandle: Binding {
 
     var contractId: String { entry.contractId }
     var scope: Scope { entry.scope }
-    var isLive: Bool { entry.isLive }
+    var isLive: Bool { router.isLive(entry) }
 
     func close(reason: CloseReason) {
-        guard entry.isLive else { return }
-        entry.close(reason: reason)
-        router.removeBinding(entry)
+        router.closeBinding(entry, reason: reason)
     }
 }
 
