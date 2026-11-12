@@ -7,7 +7,7 @@ name: BridgeKitExpoBrownfield
 options:
   bundleIdPrefix: com.bridgekit
   deploymentTarget:
-    iOS: "15.1"
+    iOS: "16.4"
   defaultConfig: Debug
   # Required: Expo/RN autolinking injects xcconfig that must not be sandboxed
   # ENABLE_USER_SCRIPT_SANDBOXING is set per-target below
@@ -20,7 +20,7 @@ targets:
   BridgeKitExpoBrownfield:
     type: application
     platform: iOS
-    deploymentTarget: "15.1"
+    deploymentTarget: "16.4"
 
     # Public BridgeKit is C++-free, so the app target can import it directly.
     # Nitro/C++ stays in the BridgeKitNitro pod (objcxx), not this target.
