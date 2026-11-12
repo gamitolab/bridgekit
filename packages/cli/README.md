@@ -39,9 +39,26 @@ lock files; see [below](#bridgekit-compat-is-this-bundle-safe-for-hosts-already-
 
 The default `--contracts` glob skips `node_modules` and `dist`.
 
-A contract file may import only `@gamitolab/bridgekit/contract`. Relative
-imports, other packages, dynamic `import()` and `require()` are rejected before
-the file runs, so contracts cannot pull in app code.
+A contract file may import only `@gamitolab/bridgekit/contract` and shared
+*fragments*: relative `.ts` files that follow the same rule, so two contracts
+can share a schema:
+
+```ts
+// src/contracts/schemas/address.ts — a fragment
+import { t } from '@gamitolab/bridgekit/contract';
+export const Address = t.object({ street: t.string(), city: t.string() });
+
+// src/contracts/profile.contract.ts
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+import { Address } from './schemas/address';
+```
+
+A relative import must resolve (extensionless or `.ts`, after symlinks) to an
+existing `.ts` file inside the directory `generate` runs from and outside
+`node_modules`. Other packages, `node:` builtins, `.js` specifiers, imports that
+escape the project, and fragments that import anything else are rejected before
+any contract code runs, so contracts cannot pull in app code. Name fragments
+without the `.contract.ts` suffix so the `--contracts` glob does not pick them up.
 
 ### What `--check` fails on
 

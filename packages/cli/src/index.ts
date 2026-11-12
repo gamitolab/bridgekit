@@ -207,7 +207,7 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
   const tokens: RawContractToken[] = [];
 
   for (const file of contractFiles) {
-    const fileTokens = await loadContractsFromFile(file);
+    const fileTokens = await loadContractsFromFile(file, { projectRoot: cwd });
     tokens.push(...fileTokens);
   }
 
