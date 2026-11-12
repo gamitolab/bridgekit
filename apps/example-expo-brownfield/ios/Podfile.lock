@@ -1,6 +1,6 @@
 PODS:
-  - BridgeKit (0.3.0-alpha.5)
-  - BridgeKitNitro (0.3.0-alpha.5):
+  - BridgeKit (0.3.0-alpha.6)
+  - BridgeKitNitro (0.3.0-alpha.6):
     - hermes-engine
     - NitroModules
     - RCTRequired
@@ -2217,8 +2217,8 @@ EXTERNAL SOURCES:
     :path: "../../../node_modules/react-native/ReactCommon/yoga"
 
 SPEC CHECKSUMS:
-  BridgeKit: e63b1d05d74605b360344cdbd061ee13b5ef8173
-  BridgeKitNitro: 65467220beb5338982c3b1749ad43c4c051391b6
+  BridgeKit: 88cdbfeebdac7f34e109e730e68cb14dd54dcd64
+  BridgeKitNitro: c833cabb064de3179115c8606437aec70be1d62d
   EXConstants: 8948a340eb14bf2bdaaa0e21a63cb9343860b87a
   Expo: d06878ab7512dbcb2deec84c4d56f07af8a8b765
   ExpoAsset: b3999ffb3d4049b6c870708c60ea2209ace9f170
