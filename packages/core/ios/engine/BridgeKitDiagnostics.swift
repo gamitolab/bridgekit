@@ -27,6 +27,7 @@ public enum BridgeKitDiagnostics {
     private static var _dropCount: Int64 = 0
     private static var _fireFailCount: Int64 = 0
     private static var _seamEncodeFailureCount: Int64 = 0
+    private static var _decodeFailureCount: Int64 = 0
 
     /// Test-only: receives every trace line instead of the system log.
     internal static var traceSinkForTesting: ((String) -> Void)? {
@@ -55,6 +56,9 @@ public enum BridgeKitDiagnostics {
     public static var fireFailCount: Int64 { locked { _fireFailCount } }
     /// Payloads that could not be encoded for the native→JS seam.
     public static var seamEncodeFailureCount: Int64 { locked { _seamEncodeFailureCount } }
+    /// Values generated code could not decode where it cannot throw (stream values,
+    /// state values), reported through bridgeKitReportDecodeError.
+    public static var decodeFailureCount: Int64 { locked { _decodeFailureCount } }
 
     internal static func recordCall(failed: Bool) {
         locked {
@@ -65,6 +69,7 @@ public enum BridgeKitDiagnostics {
     internal static func recordDrop() { locked { _dropCount += 1 } }
     internal static func recordFireFail() { locked { _fireFailCount += 1 } }
     internal static func recordSeamEncodeFailure() { locked { _seamEncodeFailureCount += 1 } }
+    internal static func recordDecodeFailure() { locked { _decodeFailureCount += 1 } }
 
     // MARK: - Trace
 
@@ -91,7 +96,7 @@ public enum BridgeKitDiagnostics {
 
     public static func dumpCounters() -> String {
         locked {
-            "calls=\(_callCount) errors=\(_errorCount) drops=\(_dropCount) fireFailures=\(_fireFailCount) seamEncodeFailures=\(_seamEncodeFailureCount)"
+            "calls=\(_callCount) errors=\(_errorCount) drops=\(_dropCount) fireFailures=\(_fireFailCount) seamEncodeFailures=\(_seamEncodeFailureCount) decodeFailures=\(_decodeFailureCount)"
         }
     }
 
@@ -102,6 +107,7 @@ public enum BridgeKitDiagnostics {
             _dropCount = 0
             _fireFailCount = 0
             _seamEncodeFailureCount = 0
+            _decodeFailureCount = 0
         }
     }
 
