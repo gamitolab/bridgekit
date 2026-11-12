@@ -41,6 +41,9 @@ internal enum HubTerminal {
 internal final class StreamHub {
 
     private struct HubKey: Hashable {
+        /// The binding serving the stream: a replacement binding never joins the
+        /// entry of the binding it replaced.
+        let bindingUid: UInt64
         let contractId: String
         let member: String
         let scopeKey: String
@@ -122,6 +125,7 @@ internal final class StreamHub {
     /// Called UNDER the engine lock (Router holds the lock during openStream).
     @discardableResult
     internal func attach(
+        bindingUid: UInt64 = 0,
         contractId: String,
         member: String,
         scope: Scope,
@@ -134,6 +138,7 @@ internal final class StreamHub {
         onEnd: @escaping ([String: Any?]) -> Void
     ) -> Task<Void, Never> {
         let key = HubKey(
+            bindingUid: bindingUid,
             contractId: contractId,
             member: member,
             scopeKey: scope.serialized(),
@@ -201,20 +206,6 @@ internal final class StreamHub {
         }
 
         return consumerTask
-    }
-
-    // MARK: - detach
-
-    /// Cancel upstream when the last consumer leaves.
-    internal func detach(contractId: String, member: String, scope: Scope, paramsHash: Int64, consumerID: UUID) {
-        let key = HubKey(
-            contractId: contractId,
-            member: member,
-            scopeKey: scope.serialized(),
-            paramsHash: paramsHash
-        )
-        guard let entry = hubs[key] else { return }
-        removeConsumer(consumerID, from: entry)
     }
 
     // MARK: - cancelAll

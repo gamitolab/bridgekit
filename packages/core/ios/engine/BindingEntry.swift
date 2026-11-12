@@ -81,6 +81,18 @@ internal final class BindingEntry {
     let contractId: String
     /// Where the provider's async/fire members and stream factories are invoked.
     let dispatch: BridgeDispatch
+    /// Unique per binding for the process lifetime (never reused, unlike an object
+    /// address). Stream hub entries are keyed by it so they are never shared
+    /// across bindings (B-12).
+    let uid: UInt64
+
+    private static let uidLock = NSLock()
+    private static var nextUid: UInt64 = 0
+    private static func makeUid() -> UInt64 {
+        uidLock.lock(); defer { uidLock.unlock() }
+        nextUid += 1
+        return nextUid
+    }
 
     // Guarded by the engine NSRecursiveLock: every read and write happens inside a
     // Router path holding it (the public handle goes through Router.closeBinding
@@ -113,6 +125,7 @@ internal final class BindingEntry {
         self.adapter = adapter
         self.contractId = definition.id
         self.dispatch = dispatch
+        self.uid = Self.makeUid()
     }
 
     // MARK: - Lifecycle

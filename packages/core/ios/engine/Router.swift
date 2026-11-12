@@ -424,6 +424,7 @@ internal final class Router {
         }
 
         let consumerTask = streamHub.attach(
+            bindingUid: binding.uid,
             contractId: contractId,
             member: member,
             scope: scope,
