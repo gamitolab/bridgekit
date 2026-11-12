@@ -715,7 +715,9 @@ internal final class Router {
         lock.lock()
         parkBuffer.unparkProvided(contractId: entry.contractId, providedScope: entry.scope)
         let callbacks = jsCallbacks
-        let delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
+        var delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
+        // Additive capability info: older peers ignore the key.
+        delta["memberHashes"] = entry.definition.memberHashes
         lock.unlock()
 
         callbacks?.onStateWrite(delta)
@@ -962,7 +964,9 @@ internal final class Router {
         bindings.values.filter { $0.isLive }.map { entry in
             [
                 "contractId": entry.contractId,
-                "scope": Self.scopeToEnvMap(entry.scope)
+                "scope": Self.scopeToEnvMap(entry.scope),
+                // Additive capability info: older peers ignore the key.
+                "memberHashes": entry.definition.memberHashes
             ]
         }
     }
