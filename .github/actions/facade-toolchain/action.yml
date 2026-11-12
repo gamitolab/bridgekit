@@ -1,0 +1,64 @@
+name: Facade toolchain
+description: >
+  Report the runner's Xcode and Swift next to the Swift that generated the
+  committed packages/core/ios-facade, and say plainly when they differ.
+  A .swiftinterface is only guaranteed to load in a compiler at least as new as
+  the one that printed it, and its declarations print differently across Swift
+  versions (Swift 6.4 prints module selectors such as `Swift::Int64`).
+
+inputs:
+  require-at-least-committed:
+    description: "'true' fails the job when the runner's Swift is older than the facade's."
+    required: false
+    default: 'false'
+
+outputs:
+  committed:
+    description: Swift version that generated the committed facade (e.g. 6.4.2)
+    value: ${{ steps.versions.outputs.committed }}
+  runner:
+    description: Swift version on this runner
+    value: ${{ steps.versions.outputs.runner }}
+  differs:
+    description: "'true' when the two versions differ"
+    value: ${{ steps.versions.outputs.differs }}
+
+runs:
+  using: composite
+  steps:
+    - id: versions
+      shell: bash
+      env:
+        REQUIRE_AT_LEAST: ${{ inputs.require-at-least-committed }}
+      run: |
+        set -euo pipefail
+        iface="$(find packages/core/ios-facade -name '*.swiftinterface' | sort | head -1)"
+        if [ -z "$iface" ]; then
+          echo "::error::no .swiftinterface under packages/core/ios-facade"
+          exit 1
+        fi
+        committed="$(sed -nE 's#^// swift-compiler-version: Apple Swift version ([0-9]+(\.[0-9]+)*).*#\1#p' "$iface" | head -1)"
+        runner="$(swiftc --version 2>&1 | sed -nE 's#.*Apple Swift version ([0-9]+(\.[0-9]+)*).*#\1#p' | head -1)"
+        echo "Xcode on runner:   $(xcodebuild -version | tr '\n' ' ')($(xcode-select -p))"
+        echo "Swift on runner:   ${runner:-unknown}"
+        echo "Facade built with: Swift ${committed:-unknown} ($iface)"
+        differs=false
+        if [ "$committed" != "$runner" ]; then
+          differs=true
+          oldest="$(printf '%s\n%s\n' "$committed" "$runner" | sort -V | head -1)"
+          if [ "$oldest" = "$runner" ]; then
+            msg="Runner Swift $runner is OLDER than Swift $committed, which generated the committed ios-facade. It may not parse that .swiftinterface. Regenerate the facade with the runner's Xcode, or move this job to an image with Swift >= $committed."
+            if [ "$REQUIRE_AT_LEAST" = "true" ]; then
+              echo "::error title=Facade toolchain mismatch::$msg"
+              exit 1
+            fi
+            echo "::warning title=Facade toolchain mismatch::$msg"
+          else
+            echo "::notice title=Facade toolchain differs::Runner Swift $runner, committed facade Swift $committed."
+          fi
+        fi
+        {
+          echo "committed=$committed"
+          echo "runner=$runner"
+          echo "differs=$differs"
+        } >> "$GITHUB_OUTPUT"
