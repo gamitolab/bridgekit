@@ -2,9 +2,17 @@
 // Generated-Swift shapes that must compile like a host does (Swift 5 and
 // Swift 6) and behave correctly at run time.
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+import { emitSwiftContract, type SwiftEmitOptions } from '../emit/swift.js';
+import type { RawContractToken } from '../load.js';
 import {
+  buildHostLikeStubModule,
   describeOnMac,
+  makeWorkspace,
+  repoRoot,
   expectGeneratedProgramRuns,
   expectSwift5AndSwift6MainActor,
   generatedSwiftFiles,
@@ -168,6 +176,97 @@ struct JsonMain {
 }
 `;
 
+// ---- G-08 / W-07: access level and header/footer ------------------------------
+
+const AccessShapes = defineContract('compile.access-shapes', {
+  methods: {
+    greet: t.query(
+      t.object({ name: t.string() }),
+      t.object({
+        text: t.string(),
+        kind: t.literals('formal', 'casual'),
+        pair: t.tuple([t.string(), t.number()]),
+        choice: t.oneOf([t.string(), t.number()] as const),
+        status: t.union('kind', { ok: t.object({ code: t.number() }), none: t.object({}) }),
+        extra: t.json(),
+      }),
+    ),
+    ping: t.fire(),
+  },
+  streams: { ticks: t.stream(t.number(), { params: t.object({ from: t.number() }) }) },
+  state: {
+    session: t.state(
+      t.object({ id: t.string(), tags: t.array(t.string()), note: t.optional(t.string()) }),
+      { id: '', tags: [] },
+    ),
+  },
+});
+
+const accessToken: RawContractToken = {
+  descriptor: AccessShapes.descriptor as unknown as RawContractToken['descriptor'],
+  hash: AccessShapes.hash,
+};
+
+/** A separate module that only sees what the generated module exports. */
+const ACCESS_CONSUMER = `import BridgeKit
+import Foundation
+import Generated
+
+final class Host: CompileAccessShapes {
+    let session = BridgeState(Session(id: "a", tags: []))
+    func greet(_ params: GreetParams) async throws -> GreetResult {
+        GreetResult(
+            text: params.name, kind: .formal, pair: GreetResultPair(v0: "p", v1: 1),
+            choice: .opt0("c"), status: .ok(GreetResultStatusOk(code: 1)), extra: nil
+        )
+    }
+    func ping() {}
+    func ticks(_ params: TicksParams) -> AsyncStream<Double> { AsyncStream { $0.finish() } }
+}
+
+func useGenerated() -> Bool {
+    let definition = CompileAccessShapesContract()
+    _ = definition.inbound(Host())
+    let session = Session(id: "b", tags: ["t"], note: "n")
+    let status: GreetResultStatus = .none
+    _ = status
+    return session == Session(id: "b", tags: ["t"], note: "n") && GreetParams(name: "x").name == "x"
+}
+`;
+
+function compileGeneratedModule(
+  options: SwiftEmitOptions,
+  swiftVersion: '5' | '6',
+): { status: number | null; output: string; source: string } {
+  const source = emitSwiftContract(accessToken, 'fixtures', undefined, 'BridgeKit', options).content;
+  const workspace = makeWorkspace(`access-${options.accessLevel ?? 'internal'}-${swiftVersion}`);
+  const stubs = buildHostLikeStubModule();
+  const generatedPath = path.join(workspace, 'Generated.swift');
+  const consumerPath = path.join(workspace, 'Consumer.swift');
+  writeFileSync(generatedPath, source, 'utf8');
+  writeFileSync(consumerPath, ACCESS_CONSUMER, 'utf8');
+  const pkg = options.accessLevel === 'package' ? ['-package-name', 'HostApp'] : [];
+  const strict = swiftVersion === '6' ? ['-strict-concurrency=complete'] : [];
+  const emit = spawnSync(
+    '/usr/bin/swiftc',
+    [
+      '-emit-module', '-parse-as-library', '-module-name', 'Generated', '-swift-version', swiftVersion,
+      ...strict, ...pkg, '-I', stubs, generatedPath,
+      '-emit-module-path', path.join(workspace, 'Generated.swiftmodule'),
+    ],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  if (emit.status !== 0) {
+    throw new Error(`Generated module (${options.accessLevel}) failed to build:\n${emit.stderr}`);
+  }
+  const consume = spawnSync(
+    '/usr/bin/swiftc',
+    ['-typecheck', '-swift-version', swiftVersion, ...strict, ...pkg, '-I', stubs, '-I', workspace, consumerPath],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+  return { status: consume.status, output: `${consume.stdout}\n${consume.stderr}`, source };
+}
+
 describeOnMac('Swift generator shapes', () => {
   it('B-31: stream params are decoded for the provider and encoded by the client (Swift 5 and 6)', () => {
     const outDir = generateSwift(
@@ -189,5 +288,38 @@ describeOnMac('Swift generator shapes', () => {
     expect(swiftFile).toBeDefined();
     expectSwift5AndSwift6MainActor(swiftFile as string);
     expectGeneratedProgramRuns('JsonShapes', [swiftFile as string], JSON_MAIN);
+  });
+
+  it('G-08: internal (default) output is not visible to another module', () => {
+    const result = compileGeneratedModule({}, '5');
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("cannot find type 'CompileAccessShapes' in scope");
+    expect(result.source).not.toMatch(/\bpublic |\bpackage /);
+  });
+
+  for (const accessLevel of ['public', 'package'] as const) {
+    for (const swiftVersion of ['5', '6'] as const) {
+      it(`G-08: ${accessLevel} output is usable from another module (Swift ${swiftVersion})`, () => {
+        const result = compileGeneratedModule({ accessLevel }, swiftVersion);
+        if (result.status !== 0) throw new Error(result.output);
+        expect(result.source).toContain(`${accessLevel} protocol CompileAccessShapes: AnyObject {`);
+        expect(result.source).toContain(`${accessLevel} struct Session: Sendable, Equatable {`);
+        expect(result.source).toMatch(/private enum CompileAccessShapesCodecs/);
+        if (swiftVersion === '6' && accessLevel === 'public') {
+          const file = path.join(makeWorkspace(`access-${accessLevel}-gate`), 'Gen.swift');
+          writeFileSync(file, result.source, 'utf8');
+          expectSwift5AndSwift6MainActor(file);
+        }
+      });
+    }
+  }
+
+  it('G-08: header and footer wrap the whole file and still compile', () => {
+    const header = '// swiftlint:disable all\n#if true';
+    const footer = '#endif\n// swiftlint:enable all';
+    const result = compileGeneratedModule({ accessLevel: 'public', header, footer }, '5');
+    if (result.status !== 0) throw new Error(result.output);
+    expect(result.source.startsWith(`${header}\n`)).toBe(true);
+    expect(result.source.endsWith(`${footer}\n`)).toBe(true);
   });
 });
