@@ -13,7 +13,8 @@ name: Release
 #   - the tagged commit must be on main;
 #   - a CLI release needs the exact core version it pins to be on npm already;
 #   - the release runs every gate a pull request runs (ci-baseline.yml is called,
-#     not copied), plus the Nitro-layer tests for core. The iOS facade workflow
+#     not copied), plus the Nitro-layer tests and the brownfield Release package
+#     for core. The iOS facade workflow
 #     is manual-only and gates nothing (see RELEASING.md);
 #   - prereleases never move the `latest` dist-tag.
 #
@@ -199,16 +200,27 @@ jobs:
     with:
       ref: ${{ needs.verify.outputs.sha }}
 
+  # Release-packages the Callstack brownfield example and builds its native
+  # host: the only check that sees whole-module Release builds of the
+  # BridgeKitNitro pod in a framework graph. A broken package is a broken release.
+  ios-brownfield-package:
+    needs: [verify]
+    if: needs.verify.outputs.kind == 'core'
+    uses: ./.github/workflows/ios-brownfield-package.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
   release:
     name: Publish
-    needs: [verify, ci, ios-nitro]
-    # ios-nitro is skipped for cli tags; for core it must succeed.
+    needs: [verify, ci, ios-nitro, ios-brownfield-package]
+    # ios-nitro and ios-brownfield-package are skipped for cli tags; for core
+    # both must succeed.
     if: >-
       always() &&
       needs.verify.result == 'success' &&
       needs.ci.result == 'success' &&
       (needs.verify.outputs.kind == 'cli' ||
-       needs.ios-nitro.result == 'success')
+       (needs.ios-nitro.result == 'success' && needs.ios-brownfield-package.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
