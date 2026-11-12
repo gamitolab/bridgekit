@@ -42,6 +42,27 @@ internal final class OutboundCallerImpl: OutboundCaller {
     // MARK: - invoke (async)
 
     public func invoke(member: String, payload: [String: Any?]?) async throws -> Any? {
+        let started = DispatchTime.now().uptimeNanoseconds
+        do {
+            let value = try await invokeUntraced(member: member, payload: payload)
+            recordCall(member: member, code: "OK", started: started)
+            return value
+        } catch {
+            recordCall(member: member, code: (error as? BridgeKitError)?.code ?? "PROVIDER_ERROR", started: started)
+            throw error
+        }
+    }
+
+    private func recordCall(member: String, code: String, started: UInt64) {
+        BridgeKitDiagnostics.recordCall(failed: code != "OK")
+        BridgeKitDiagnostics.trace(
+            op: "outboundInvoke", contractId: contractId, member: member, scope: scope.serialized(),
+            code: code, durMs: Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000),
+            epoch: router.currentEpoch()
+        )
+    }
+
+    private func invokeUntraced(member: String, payload: [String: Any?]?) async throws -> Any? {
         let callbacks = try await awaitDispatcher()
         let env = buildEnvelope(op: "invoke", member: member, payload: payload)
         let epoch = env["epoch"] as? Int64 ?? 0
@@ -101,7 +122,14 @@ internal final class OutboundCallerImpl: OutboundCaller {
     // MARK: - fire (fire-and-forget)
 
     public func fire(member: String, payload: [String: Any?]?) {
-        Task { try? await invoke(member: member, payload: payload) }
+        Task {
+            do {
+                _ = try await invoke(member: member, payload: payload)
+            } catch {
+                // Nobody awaits a fire: count it so the failure is visible.
+                BridgeKitDiagnostics.recordFireFail()
+            }
+        }
     }
 
     // MARK: - stream

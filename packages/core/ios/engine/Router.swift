@@ -196,6 +196,13 @@ internal final class Router {
         currentEpoch = epochCounter
         lock.unlock()
 
+        let started = DispatchTime.now().uptimeNanoseconds
+        let complete: ([String: Any?]) -> Void = { result in
+            Self.recordCall(op: "invoke", result: result, contractId: contractId, member: member,
+                            scope: scope, started: started, epoch: currentEpoch)
+            complete(result)
+        }
+
         Task {
             // Epoch guard.
             if epochEnv != 0 && epochEnv < currentEpoch {
@@ -217,6 +224,32 @@ internal final class Router {
     // MARK: invokeSync
 
     func invokeSync(env: [String: Any?]) -> [String: Any?] {
+        let started = DispatchTime.now().uptimeNanoseconds
+        let result = invokeSyncUntraced(env: env)
+        Self.recordCall(
+            op: "invokeSync", result: result,
+            contractId: env["contractId"] as? String ?? "", member: env["member"] as? String ?? "",
+            scope: parseScopeEnv(env), started: started, epoch: currentEpoch()
+        )
+        return result
+    }
+
+    /// Count one handled call in BridgeKitDiagnostics and trace it.
+    private static func recordCall(
+        op: String, result: [String: Any?], contractId: String, member: String,
+        scope: Scope, started: UInt64, epoch: Int64
+    ) {
+        let failed = result["ok"] as? Bool != true
+        BridgeKitDiagnostics.recordCall(failed: failed)
+        let durMs = Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+        BridgeKitDiagnostics.trace(
+            op: op, contractId: contractId, member: member, scope: scope.serialized(),
+            code: failed ? (result["code"] as? String ?? "PROVIDER_ERROR") : "OK",
+            durMs: durMs, epoch: epoch
+        )
+    }
+
+    private func invokeSyncUntraced(env: [String: Any?]) -> [String: Any?] {
         guard let contractId = env["contractId"] as? String else {
             return Self.errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId")
         }
@@ -1052,6 +1085,7 @@ internal final class Router {
         }
         lines.append(parkBuffer.dump())
         lines.append(stateStore.dump())
+        lines.append(BridgeKitDiagnostics.dumpCounters())
         return lines.joined(separator: "\n")
     }
 }
