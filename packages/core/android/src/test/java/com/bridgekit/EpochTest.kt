@@ -88,7 +88,13 @@ class EpochTest {
         @Suppress("UNCHECKED_CAST")
         val nativeProvided = result["nativeProvided"] as? List<Map<String, Any?>>
         assertEquals(
-            listOf(mapOf("contractId" to "native.contract", "scope" to mapOf("kind" to "feature", "feature" to "catalog"))),
+            listOf(
+                mapOf(
+                    "contractId" to "native.contract",
+                    "scope" to mapOf("kind" to "feature", "feature" to "catalog"),
+                    "memberHashes" to emptyMap<String, String>(),
+                ),
+            ),
             nativeProvided,
         )
     }

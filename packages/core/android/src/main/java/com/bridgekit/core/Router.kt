@@ -472,7 +472,8 @@ internal class Router(
             // Unpark any waiting consumers whose fallback chain can resolve this binding.
             parkBuffer.unparkProvided(entry.contractId, entry.scope)
             callbacks = jsCallbacks
-            delta = readinessDeltaLocked("provide", entry.contractId, entry.scope, epoch)
+            delta = readinessDeltaLocked("provide", entry.contractId, entry.scope, epoch) +
+                ("memberHashes" to entry.definition.memberHashes)
         }
         // Subscribe to each provider state flow for change propagation
         for ((stateKey, stateFlow) in entry.adapter.stateFlows()) {
@@ -798,6 +799,8 @@ internal class Router(
             mapOf(
                 "contractId" to entry.contractId,
                 "scope" to scopeToEnvMap(entry.scope),
+                // Capability info (item 11, additive): older peers ignore it.
+                "memberHashes" to entry.definition.memberHashes,
             )
         }
 
