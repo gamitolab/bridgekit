@@ -91,4 +91,46 @@ class ReadinessEpochEngineTest {
         Thread.sleep(100)
         assertEquals(0, adapter.invokes.get())
     }
+
+    // ---- B-17 -------------------------------------------------------------------------
+
+    @Test
+    fun `B-17 unprovide of a JS contract affects only that scope`() {
+        val router = newRouter()
+        router.connectDispatcher(emptyMap(), StubJsDispatcher().asCallbacks())
+        val a = Scope.Instance("list", "a")
+        val b = Scope.Instance("list", "b")
+        for (scope in listOf(a, b)) {
+            router.stateWrite(
+                mapOf(
+                    "contractId" to "js.list", "member" to "count", "scope" to scopeEnv(scope),
+                    "epoch" to router.currentEpoch(), "payload" to mapOf("v" to 1.0),
+                ),
+            )
+        }
+
+        router.stateWrite(mapOf("op" to "unprovide", "contractId" to "js.list", "scope" to scopeEnv(a), "epoch" to router.currentEpoch()))
+
+        assertTrue(router.stateStore.read("js.list", a, "count", null) is BridgeValue.Replacing)
+        assertEquals(BridgeValue.Available(1.0), router.stateStore.read("js.list", b, "count", null))
+        assertEquals(true, router.isProvided("js.list", b))
+    }
+
+    // ---- B-18 -------------------------------------------------------------------------
+
+    @Test
+    fun `B-18 a stale close does not mark the live replacement's state Unprovided`() {
+        val router = newRouter()
+        val old = entry("native.state", CountingAdapter(mapOf("level" to 1.0)))
+        val live = entry("native.state", CountingAdapter(mapOf("level" to 2.0)))
+        router.registerBinding(old)
+        router.registerBinding(live) // replaces old
+
+        // The old handle's close arrives late (it raced the replace).
+        old.close(CloseReason.Final)
+        router.removeBinding(old)
+
+        assertEquals(BridgeValue.Available(2.0), router.stateStore.read("native.state", Scope.Global, "level", null))
+        assertEquals(true, router.isProvided("native.state", Scope.Global))
+    }
 }

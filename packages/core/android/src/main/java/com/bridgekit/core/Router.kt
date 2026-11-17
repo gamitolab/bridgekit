@@ -402,7 +402,8 @@ internal class Router(
                     // A JS contract is gone. Remove from the provided set.
                     // Also let StateStore apply the Replacing→Unprovided grace window for state.
                     jsProvidedContracts.remove(providedKey(contractId, scope))
-                    stateStore.markJsContractsUnprovided(setOf(contractId))
+                    // B-17: only this scope; sibling instances keep their state.
+                    stateStore.markJsContractUnprovided(contractId, scope)
                     return@synchronized okEnv(null)
                 }
             }
@@ -508,7 +509,9 @@ internal class Router(
         synchronized(lock) {
             val key = bindingKey(entry.contractId, entry.scope)
             val removed = bindings.remove(key, entry)
-            stateStore.markUnprovided(entry.contractId, entry.scope)
+            // B-18: a stale close (the entry was already replaced) must not touch the live
+            // replacement's state.
+            if (removed) stateStore.markUnprovided(entry.contractId, entry.scope)
             streamTerminators = entry.cancelAllStreamJobs()
             if (removed && entry.closeReason == CloseReason.Final) {
                 finalClosedBindings.add(key)
