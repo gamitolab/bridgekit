@@ -28,7 +28,7 @@ export type MemberHashes = Readonly<Record<string, string>>;
  * non-empty plain object whose values are all strings means "no member info" (undefined);
  * never throws. An empty map is the same as a missing one. The copy has a null prototype
  * so keys like `constructor` or `__proto__` are plain data.
- * Same rules as NitroBridgeTransport's reader; LoopbackTransport uses this one.
+ * Shared by NitroBridgeTransport and LoopbackTransport so both read the field identically.
  */
 export function parseMemberHashes(raw: unknown): MemberHashes | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
