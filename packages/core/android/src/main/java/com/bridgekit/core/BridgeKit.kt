@@ -61,10 +61,10 @@ class BridgeKit internal constructor(
     /**
      * Register a native provider for [definition] in [scope].
      *
-     * The [factory] runs exactly once, inside this call, on the caller's thread, for every
-     * contract: registering the binding reads the provider's initial state, which needs the
-     * instance. [eager] does not change that today (it only picks how the instance is
-     * wrapped) and is kept for source compatibility. [dispatch] never moves the factory.
+     * The [factory] runs exactly once, inside this call, on the caller's thread, before
+     * anything is registered: if it throws, an existing provider for the same contract and
+     * scope stays live. [dispatch] never moves the factory. (The deprecated `eager`
+     * overload on [BridgeKitApi] forwards here.)
      * Returns a [Binding] handle; call [Binding.close] to de-register.
      *
      * [dispatch] picks where JS calls into the provider run: [BridgeDispatch.Engine] (default,
@@ -78,20 +78,13 @@ class BridgeKit internal constructor(
     override fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
-        eager: Boolean,
         dispatch: BridgeDispatch,
         factory: () -> P,
     ): Binding {
-        val impl = if (eager) factory() else lazy(factory)
+        // The factory runs first: if it throws, nothing is registered and an existing
+        // provider for this contract and scope stays live.
+        val baseAdapter = definition.inbound(factory())
         val bindingScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val baseAdapter = if (eager) {
-            @Suppress("UNCHECKED_CAST")
-            definition.inbound(impl as P)
-        } else {
-            // Lazy wrapper, but registerBinding reads stateInitials, which resolves it inside provide().
-            @Suppress("UNCHECKED_CAST")
-            LazyInboundAdapter(definition as BridgeContractDefinition<Any, Any>, impl as Lazy<Any>)
-        }
         val adapter = when (dispatch) {
             // No wrapper: today's behaviour, unchanged by construction.
             BridgeDispatch.Engine -> baseAdapter
@@ -213,26 +206,6 @@ class BridgeKit internal constructor(
 }
 
 // ============================================================================
-// LazyInboundAdapter — wraps a lazy factory with an InboundContractAdapter
-// ============================================================================
-
-private class LazyInboundAdapter(
-    private val definition: BridgeContractDefinition<Any, Any>,
-    private val lazyImpl: Lazy<Any>,
-) : com.bridgekit.runtime.InboundContractAdapter {
-
-    private val adapter: com.bridgekit.runtime.InboundContractAdapter by lazy {
-        definition.inbound(lazyImpl.value)
-    }
-
-    override val stateInitials: Map<String, Any?> get() = adapter.stateInitials
-    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? = adapter.invoke(member, payload)
-    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = adapter.invokeSync(member, payload)
-    override fun openStream(member: String, payload: Map<String, Any?>?): kotlinx.coroutines.flow.Flow<Any?> = adapter.openStream(member, payload)
-    override fun stateFlows(): Map<String, kotlinx.coroutines.flow.StateFlow<Any?>> = adapter.stateFlows()
-}
-
-// ============================================================================
 // MainDispatchAdapter — BridgeDispatch.Main
 // ============================================================================
 
@@ -285,7 +258,6 @@ internal class GuardedBridgeKit(
     override fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
-        eager: Boolean,
         dispatch: BridgeDispatch,
         factory: () -> P,
     ): Binding {
@@ -299,7 +271,7 @@ internal class GuardedBridgeKit(
             }
             registeredIds[definition.id] = moduleName
         }
-        return delegate.provide(definition, scope, eager, dispatch, factory)
+        return delegate.provide(definition, scope, dispatch, factory)
     }
 
     override suspend fun <P : Any, C : Any> consume(
