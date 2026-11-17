@@ -140,6 +140,24 @@ final class NSDictTests: XCTestCase {
         XCTAssertTrue(type(of: flag) == Bool.self, "got \(type(of: flag))")
     }
 
+    func test_isCFBoolean_onlyForFoundationBooleans() throws {
+        let parsed = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(#"[true, 1, 0, 1.5]"#.utf8)) as? [Any]
+        )
+        XCTAssertTrue(NSDict.isCFBoolean(parsed[0]))
+        XCTAssertFalse(NSDict.isCFBoolean(parsed[1]))
+        XCTAssertFalse(NSDict.isCFBoolean(parsed[2]))
+        XCTAssertFalse(NSDict.isCFBoolean(parsed[3]))
+        XCTAssertTrue(NSDict.isCFBoolean(NSNumber(value: false)))
+        XCTAssertTrue(NSDict.isCFBoolean(kCFBooleanTrue! as Any))
+        XCTAssertFalse(NSDict.isCFBoolean(NSNumber(value: 1)))
+        XCTAssertFalse(NSDict.isCFBoolean(NSNumber(value: Int8(1))))
+        // Swift values are not Foundation objects; Nitro already classifies them.
+        XCTAssertFalse(NSDict.isCFBoolean(true))
+        XCTAssertFalse(NSDict.isCFBoolean(1))
+        XCTAssertFalse(NSDict.isCFBoolean("true"))
+    }
+
     // MARK: fromMap (AnyMap side → seam NSDictionary)
 
     func test_fromMap_topLevelNil_becomesNSNull() {

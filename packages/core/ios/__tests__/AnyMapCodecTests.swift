@@ -230,4 +230,51 @@ final class AnyMapCodecTests: XCTestCase {
             return XCTFail("value.list[0] must be the bool true, got \(String(describing: value["list"]))")
         }
     }
+
+    // MARK: Foundation booleans (JSONSerialization, UserDefaults, plists)
+
+    // Scenario 18: a CFBoolean NSNumber reaches JS as a bool; other NSNumbers
+    // stay numbers, at the top level and nested
+    func test_jsonParsedBooleans_arriveAsBool_numbersStayNumbers() throws {
+        let json = #"{"a": true, "b": 1, "c": 1.5, "d": [false, 0]}"#
+        let parsed = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        )
+        let anyMap = try AnyMapCodec.toAnyMap(parsed.mapValues { Optional($0) })
+
+        XCTAssertTrue(anyMap.isBool(key: "a"), "a must be a bool")
+        if anyMap.isBool(key: "a") { XCTAssertTrue(anyMap.getBoolean(key: "a")) }
+        XCTAssertTrue(anyMap.isDouble(key: "b"), "b must stay a number")
+        if anyMap.isDouble(key: "b") { XCTAssertEqual(anyMap.getDouble(key: "b"), 1) }
+        XCTAssertTrue(anyMap.isDouble(key: "c"), "c must stay a number")
+        if anyMap.isDouble(key: "c") { XCTAssertEqual(anyMap.getDouble(key: "c"), 1.5) }
+        let d = anyMap.getArray(key: "d")
+        XCTAssertEqual(d.count, 2)
+        guard d.count == 2 else { return }
+        guard case .bool(false) = d[0] else { return XCTFail("d[0] must be the bool false, got \(d[0])") }
+        guard case .number(0) = d[1] else { return XCTFail("d[1] must be the number 0, got \(d[1])") }
+    }
+
+    // Scenario 19: CFBoolean nested inside an object is a bool too
+    func test_nestedNSNumberBoolean_arrivesAsBool() throws {
+        let anyMap = try AnyMapCodec.toAnyMap([
+            "value": ["flag": NSNumber(value: true), "count": NSNumber(value: 1)] as [String: Any?],
+        ])
+        let value = anyMap.getObject(key: "value")
+        guard case .bool(true)? = value["flag"] else {
+            return XCTFail("value.flag must be the bool true, got \(String(describing: value["flag"]))")
+        }
+        guard case .number(1)? = value["count"] else {
+            return XCTFail("value.count must be the number 1, got \(String(describing: value["count"]))")
+        }
+    }
+
+    // Scenario 20: Swift Bool, Int and Double keep today's classification
+    func test_swiftScalars_keepClassification() throws {
+        let anyMap = try AnyMapCodec.toAnyMap(["t": true, "i": 1, "x": 2.5])
+
+        XCTAssertTrue(anyMap.isBool(key: "t"))
+        XCTAssertTrue(anyMap.isDouble(key: "i"))
+        XCTAssertTrue(anyMap.isDouble(key: "x"))
+    }
 }
