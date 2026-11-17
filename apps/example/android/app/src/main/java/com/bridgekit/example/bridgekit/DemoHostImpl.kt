@@ -65,6 +65,12 @@ class DemoHostImpl : BridgekitDemoHost {
         )
     }
 
+    /** Top-level nullable Sync result: always null, so JS must receive `null`. */
+    override fun lastNote(): String? {
+        Log.i(TAG, "lastNote -> null")
+        return null
+    }
+
     override suspend fun increment(): Double {
         val next = counter.value + 1.0
         counter.value = next

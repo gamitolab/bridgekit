@@ -9,9 +9,10 @@
 //   say         — Void (JS sends text to native fire-and-forget)
 //   echoes      — Stream<string> native transforms + echoes text back (bidirectional showcase)
 //   echoNulls   — Async round-trip of nulls nested in an object and an array, both ways
+//   lastNote    — Sync query whose nullable result native returns as nil (top-level null)
 // ---------------------------------------------------------------------------
 
-import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+import { Async, defineContract, State, Stream, Sync, t, Void } from '@gamitolab/bridgekit/contract';
 
 /** A payload with a null nested in an object (`inner.note`) and in an array (`items`). */
 const nestedNulls = t.object({
@@ -41,6 +42,9 @@ export const useDemoHost = defineContract('bridgekit.demo-host', {
       nestedNulls,
       t.object({ echoed: nestedNulls, nullsReceived: t.number() }),
     ),
+
+    /** Sync query with a top-level nullable result; native always returns nil. */
+    lastNote: Sync(t.nullable(t.string())),
   },
   streams: {
     /** Native emits an incrementing integer ~once per second. */

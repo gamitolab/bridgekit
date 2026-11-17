@@ -30,6 +30,9 @@ export const App: FC = () => {
           <Text testID='bk_nulls_result' style={styles.headerSubtitle}>
             nested nulls · {state.nullsResult}
           </Text>
+          <Text testID='bk_sync_null_result' style={styles.headerSubtitle}>
+            sync nil · {state.syncNullResult}
+          </Text>
         </View>
 
         {/* Native → JS */}

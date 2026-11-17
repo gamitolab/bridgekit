@@ -156,6 +156,12 @@ private final class DemoHostImpl: BridgekitDemoHost {
     )
   }
 
+  /// Top-level nullable Sync result: always nil, so JS must receive `null`.
+  func lastNote() throws -> String? {
+    bridgeKitDemoLog("[\(bridgeKitDemoTag)] lastNote -> nil")
+    return nil
+  }
+
   func increment() async throws -> Double {
     var next: Double = 0
     counter.update {
