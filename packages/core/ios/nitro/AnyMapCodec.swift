@@ -72,7 +72,8 @@ enum AnyMapCodec {
     /// Returns an empty dictionary if `anyMap` is `nil`.
     ///
     /// Nested nulls come back as a plain nil that keeps its slot or key
-    /// (`AnyValue.toAny`). A top-level null drops its key.
+    /// (`AnyValue.toAny`). A top-level null drops its key: the engine reads a
+    /// missing `v` / `value` from JS exactly like nil.
     static func fromAnyMap(_ anyMap: AnyMap?) -> [String: Any?] {
         return anyMap?.toDictionary() ?? [:]
     }
