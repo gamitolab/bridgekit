@@ -39,8 +39,35 @@ references it everywhere.
 |---|---|---|---|
 | `t.array(T)` | `T[]` | `List<T>` | `Array<T>` |
 | `t.record(T)` | `Record<string, T>` | `Map<String, T>` | `Dictionary<String, T>` |
-| `t.optional(T)` | `T \| undefined` | `T?` | `Optional<T>` |
+| `t.optional(T)` | `T \| undefined` (an optional key `k?: T` in an object) | `T?` | `Optional<T>` |
 | `t.nullable(T)` | `T \| null` | `T?` | `Optional<T>` |
+
+## Null and absent values
+
+JS has two "no value"s, `undefined` (absent) and `null`; Kotlin and Swift have one (`null` /
+`nil`). The schema decides what JS sees (`packages/core/src/contract/codec.ts`):
+
+| Schema | JS sends | JS receives a wire `null` as |
+|---|---|---|
+| `t.nullable(T)` | `null` as an explicit null | `null` |
+| `t.optional(T)` (T does not admit null) | `undefined` as an absent key; `null` is a validation error | `undefined` (absent) |
+| `t.optional(t.nullable(T))` | `undefined` absent, `null` as an explicit null | `null` |
+| `t.json()` | values as they are | `null` |
+
+This holds at every position: params, results, state and stream values, object fields, array
+items, record values, tuple slots and union fields. Arrays and tuples have no absent slot on
+the wire, so an `undefined` `optional(nullable(T))` item reads back as `null`.
+
+**The native limit.** Generated Kotlin and Swift map `optional(nullable(T))` to a single
+`T?` / `T?`, and their object encoders leave out a field whose value is `null` / `nil`. So on the
+native side absent and null are the same value: a native provider cannot tell them apart, and
+JS receives a field the native side left `nil` as absent (`undefined`). If the difference
+matters, model it explicitly, for example with `t.union` or a separate boolean.
+
+A **top-level** `null` — a provider returning `nil` for a `Sync(t.nullable(t.string()))` or
+`Async` result, or emitting a `nil` stream or state value — reaches JS as `null` on both
+platforms when the schema admits `null` (`nullable`, `json` or `optional(nullable)`). For a
+schema that does not, it is an error.
 
 ## Literal unions
 
@@ -80,7 +107,7 @@ contracts — e.g. a media picker whose result is `PickedFile | { error, source?
 |---|---|---|---|---|
 | `t.int64()` | `bigint` | `Long` | `Int64` | Requires `bigint` at JS level; validates rejects plain `number`. |
 | `t.date()` | `Date` | `java.time.Instant` | `Date` | Wire: epoch ms. Decode handles bigint Nitro path. |
-| `t.binary()` | `Uint8Array` | `ByteArray` | `Data` | Wire: base64 string. JS-level codec only — native binary round-trip is **not validated end-to-end**; treat as experimental on native. |
+| `t.binary()` | `Uint8Array` | `ByteArray` | `Data` | Wire: standard Base64 string. Every runtime emits padded Base64 and accepts padded or unpadded input; any other character (whitespace and URL-safe `-` `_` included), padding in the middle, a wrong pad count or a length of 4n+1 is rejected with `VALIDATION_FAILED`. |
 | `t.enum(members)` | union of numeric values | `enum class` (wireValue: Int) | `enum` (Int raw value) | Generated decoders fail on a value the enum does not list. |
 | `t.tuple(items)` | readonly tuple | `data class` (v0, v1, …) | positional struct | Positional JSON array on the wire. |
 | `t.oneOf(options)` | union of all option types | `sealed class` (Opt0, Opt1, …) | Swift enum with associated values | Wire: `{ "@t": tag, "@v": value }`; encoding picks the first option whose schema accepts the value. Decode throws on a malformed envelope. |

@@ -54,6 +54,10 @@ const { value, status } = useBridgeState(AppHost, 'connectivity');
 const online = (value as { online: boolean }).online;
 ```
 
+`status` is `'initial'` only before the bridge has connected, `'unprovided'` once connected
+with no provider, `'provided'` with one, and `'stale'` while a replacement may follow or JS is
+reconnecting. The contract hook and `getState()` handles report the same status.
+
 ## `useBridgeReady(Contract)`
 
 A reactive boolean: `true` while the contract is provided in the current scope. It is not

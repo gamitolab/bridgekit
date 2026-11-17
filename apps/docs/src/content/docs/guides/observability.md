@@ -39,8 +39,8 @@ Log.d("BridgeKit", BridgeKit.default.dump())
 print(BridgeKitRuntime.default.dump())
 ```
 
-Both contain the epoch, the bindings, the open stream pumps, the park buffer and the state
-store. Android also appends a `drops=… fireFailures=…` counter line.
+Both contain the epoch, the bindings, the open stream pumps, the park buffer, the state
+store and a line of `BridgeKitDiagnostics` counters.
 
 ## Dev tracing
 
@@ -50,7 +50,27 @@ store. Android also appends a `drops=… fireFailures=…` counter line.
 - **Android** — `BridgeKit.devTracing` (default: the library's `BuildConfig.DEBUG`) writes one
   logcat line per op under the `BridgeKit` tag:
   `op|contract|member|scope|code|durationMs|epoch`.
-- **iOS** — there is no tracing or diagnostics module yet; use `dump()`.
+- **iOS** — `BridgeKitDiagnostics.devTracing` (on in `DEBUG` builds) writes the same
+  `op|contract|member|scope|code|durMs|epoch` line per op to `os.Logger` (subsystem
+  `com.bridgekit`). Counters: `callCount`, `errorCount`, `dropCount` (stream values dropped
+  behind a slow consumer), `fireFailCount`, `seamEncodeFailureCount`, `decodeFailureCount`;
+  `dumpCounters()` and `reset()`.
+
+## Dropped fire-and-forget calls
+
+A `Void` call never throws, so its failures are only visible here. In every build JS warns
+once per contract member and error code, counts the drop in `dump().counters.firesDropped`, and
+calls every `diagnostics.onFireDropped` listener:
+
+```ts
+import { diagnostics } from '@gamitolab/bridgekit';
+
+diagnostics.onFireDropped(({ contractId, member, code, message }) => {
+  reportToCrashlytics(`${contractId}.${member} ${code}: ${message}`);
+});
+```
+
+Natively, failed fires count in `BridgeKitDiagnostics.fireFailCount`.
 
 Every call envelope carries a `correlationId`, but the trace lines above do not print it.
 

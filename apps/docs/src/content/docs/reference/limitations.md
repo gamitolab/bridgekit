@@ -18,9 +18,8 @@ run the example apps on a device:
 - The **Kotlin runtime** — registry, router, epoch manager, park buffer, state store,
   ServiceLoader discovery.
 - The **Swift runtime** — `Router`, `StateStore`, `StreamHub`, `OutboundCaller`, the Nitro
-  C++/Swift seam, `BridgeState`, and `BridgeKitRuntime.default`. The remaining
-  gaps with Android are listed in `KNOWN_ISSUES.md` (for example, iOS has no
-  diagnostics module).
+  C++/Swift seam, `BridgeState`, `BridgeKitDiagnostics`, and `BridgeKitRuntime.default`.
+  The remaining gaps with Android are listed in `KNOWN_ISSUES.md`.
 - The **TypeScript runtime** — registry, dispatcher, typed proxies, state mirrors, React
   hooks, marker contract hooks.
 - The **code generator** for **both** targets — `bridgekit generate --platform kotlin`
@@ -41,7 +40,7 @@ Part of the design and the API is shaped to accommodate them, but **not** built 
 | Area | Status |
 |---|---|
 | **Web transport** | Deferred. `LoopbackTransport` runs pure-JS providers in-process (web / test / standalone), but there is **no** formal web bridge yet. Local-first resolution already enables a pure-JS web target without a native side; a real transport is the remaining work. |
-| **Native binary payloads** | `t.binary()` exists in the TS DSL with a base64 codec, but a native binary round-trip is **not validated end-to-end** (no native binary-specific codec; the wire protocol carries no blobs). Treat it as a JS-level, experimental capability. |
+| **Binary payloads** | `t.binary()` crosses as a Base64 string with one decode rule in every runtime (padded or unpadded accepted, padded emitted). There is no raw binary channel: the wire protocol carries no blobs, so large payloads pay the Base64 size and copy cost. |
 | **Gradle-plugin discovery** | Discovery is ServiceLoader-based on Android and explicit registration at app init on iOS; a Gradle plugin remains a non-goal. |
 
 ## Incremental adoption
@@ -56,10 +55,13 @@ at a time.
 
 Stated outright in the design and still true:
 
-- A **web transport** today (see above) and **native binary payloads** (`t.binary()` is
-  JS-level / experimental, not a validated native round-trip).
-- Full version negotiation. The contract hash is observed but not enforced, and
-  the additive-only rule is a convention; see [Drift](/codegen/drift/).
+- A **web transport** today (see above) and raw binary payloads (`t.binary()` is Base64 text).
+- Full version negotiation. Evolution is additive: `bridgekit compat` checks a bundle
+  against host locks before shipping, and `supports(member)` checks a host at runtime; see
+  [Contract evolution & OTA](/codegen/drift/).
+- **More than one JS runtime per process.** A second JS dispatcher connecting replaces the
+  first: the first gets nothing more, its streams stop and its calls fail with
+  `BRIDGE_NOT_READY`. Use one `BridgeKitJs` instance per runtime.
 - Multi-React-instance beyond instance scoping.
 
 ## Hard transport limits
@@ -74,9 +76,9 @@ These are properties of the wire format, shared by both platforms — not roadma
   **native-provided only**; JS cannot be called synchronously from native. The
   provider runs on the calling JS thread, so keep it to an in-memory lookup
   (nothing measures or enforces this).
-- **Stream buffers.** A JS consumer iterating with `for await` and an Android
-  consumer each buffer 64 values and drop the oldest when full (JS counts drops in
-  `dump().streamDrops`). The iOS consumer stream is unbounded.
+- **Stream buffers.** Delivery behind a slow consumer is bounded at 64 values and drops
+  the oldest first, on both platforms and for a JS `for await` consumer. Drops are counted
+  (`dump().streamDrops` in JS, `BridgeKitDiagnostics.dropCount` natively).
 - **Readiness timeout defaults to 5000 ms.** JS callers can override it per call
   (`awaitProvided(C, { timeoutMs })`); the native engines' value is not
   configurable. The native `awaitProvided` (Kotlin and Swift) defaults to 30 s.
@@ -85,7 +87,10 @@ These are properties of the wire format, shared by both platforms — not roadma
   Mirrored state shows `Replacing` for a 250 ms grace window before `Unprovided`.
   The JS registry has its own 1500 ms grace window for JS providers.
 - **Fire-and-forget is unconfirmed.** A `Void` call never throws or rejects; a
-  failure is only counted (`dump().counters.firesDropped`).
+  failure is warned, counted (`dump().counters.firesDropped`) and reported to
+  `diagnostics.onFireDropped` listeners, but the caller cannot react to it.
+- **`AbortSignal` is JS-side only.** Aborting an `Async` call rejects it with `CANCELLED`
+  and discards a late result; the native provider is not told and keeps running.
 
 ## Correctness notes worth knowing
 
@@ -94,8 +99,11 @@ A few state/epoch edge cases to keep in mind:
 - Subscribing to native state replays the current value (iOS and Android), and an
   unsubscribed JS `get()` / `status()` on a natively provided contract reads
   through to native.
-- For a contract nobody ever provided, the contract handle's `status()` reads
-  `'unprovided'` while `useBridgeState` reads `'initial'`.
+- State status: `'initial'` only before the bridge connects, `'unprovided'` once connected
+  with no provider, `'stale'` while a replacement may follow or JS reconnects. The hooks and
+  the handle apply the same rule.
+- A native→JS call in flight when JS reloads fails at once with `BRIDGE_NOT_READY`
+  instead of waiting for its timeout.
 - Stream replay (`latestOnly` / `sticky`) lasts only while the stream is open.
   Values that must survive a provider rebind or a JS reload belong in state.
 

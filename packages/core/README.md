@@ -48,6 +48,13 @@ use React Native `0.86.3` and `react-native-nitro-modules` `0.37.1`.
 | `@gamitolab/bridgekit/react` | React hooks (`useBridge`, `useBridgeState`, `useBridgeReady`, `useProvideBridge`, `BridgeScopeProvider`) |
 | `@gamitolab/bridgekit/test` | Testing helpers (`createTestBridge`, `mockBridge`, `testProviders`) |
 
+An app may import only `@gamitolab/bridgekit/contract` and use the contract hooks:
+on React Native (Metro) and in Node CommonJS the contract entry loads the runtime
+the first time it is needed. In pure Node ES modules it cannot; a call that needs
+the runtime fails with `BRIDGE_NOT_READY` until you add `import '@gamitolab/bridgekit';`
+once at startup. The package's `sideEffects` field lists the runtime modules that
+register themselves on load, so bundlers that tree-shake keep them.
+
 ---
 
 ## Quick start
@@ -89,7 +96,7 @@ Marker reference (`packages/core/src/contract/markers.ts`):
 | `State(value, initial)` | observable state | `initial` must match `value` |
 
 `params` is always a `t.object(...)`. A method or stream may not be named
-`state` or `isProvided`; `defineContract` rejects both.
+`state`, `isProvided` or `supports`; `defineContract` rejects them.
 
 ### 2. Generate native bindings
 
@@ -236,24 +243,58 @@ user.getProfile({ userId: 'u1' }); // Promise<{ name: string; email: string }>
   known value with status `'unprovided'` (or `'stale'`).
 - `state.<key>.subscribe(cb)` calls `cb` with the current value whenever the
   value or the status changes.
+- `status()` is `'initial'` only before the bridge has connected,
+  `'unprovided'` once connected with no provider, and `'stale'` while a
+  replacement may follow or JS reconnects. The hooks apply the same rule.
 - `isProvided()` is about the contract, not a member: it says whether a
   provider (native or JS) exists in the consumer's scope.
+- `supports(member)` is about a member of a native host: `true` when the host
+  announced it with the same signature, `false` when the host announced its
+  members and this one is missing or different, `undefined` when unknown (no
+  native provider, or an older host). Gate members newer than your oldest
+  supported host on it; see the docs page on contract evolution and OTA, and
+  `bridgekit compat` in the [CLI README](../cli/README.md).
 - `Contract.scoped({ feature, instance })` returns the same hook bound to a scope.
 
 ---
 
 ## Calls, streams and state: what to expect
 
+**Errors.** Failed calls reject (`Async`), throw (`Sync`) or end the stream with
+a `BridgeError` (`isBridgeError(err, code)`): `VALIDATION_FAILED` when params
+fail the schema (checked in JS before anything is sent) or a payload fails to
+decode, `METHOD_NOT_FOUND` when the host's binding lacks the member,
+`PROVIDER_ERROR` when the provider throws, `CONTRACT_NOT_PROVIDED`, `TIMEOUT`,
+`CANCELLED` (an `AbortSignal`; JS-side only, the native provider is not told),
+and `BRIDGE_NOT_READY` when the JS runtime reloads under a call.
+
 **Fire-and-forget (`Void`).** Calling a fire method never throws and never
-rejects. If the payload does not encode, no provider is bound, the member is
-missing or the provider throws, the call is dropped and counted
-(`dump().counters.firesDropped`); dev builds also log a warning. Use `Async`
-(returning `t.void()` if there is no result) whenever the caller must know the
-call succeeded.
+rejects. If the params fail validation, no provider is bound, the member is
+missing or the provider throws, the call is dropped. In every build each drop is
+counted (`dump().counters.firesDropped`), warned once per member and code, and
+passed to `diagnostics.onFireDropped` listeners:
+
+```ts
+import { diagnostics } from '@gamitolab/bridgekit';
+
+const off = diagnostics.onFireDropped(({ contractId, member, code }) => {
+  console.log(`dropped ${contractId}.${member}: ${code}`);
+});
+```
+
+Use `Async` (returning `t.void()` if there is no result) whenever the caller
+must know the call succeeded or react to a failure.
+
+**Nulls.** `t.nullable(T)` and `t.optional(t.nullable(T))` keep `null`;
+`t.optional(T)` means absent. Kotlin and Swift collapse
+`optional(nullable(T))` to one `T?`, so absent and null are the same value on
+the native side. A provider returning `nil` for a nullable result reaches JS as
+`null`.
 
 **Streams.** Closing or replacing a native binding ends every stream open on it
-with one `CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again
-to get a new stream.
+with one `CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again: a
+new subscription reaches the current provider. Behind a slow consumer, delivery
+is bounded at 64 values and drops the oldest first; drops are counted.
 
 `latestOnly` and `sticky` mean the same thing in all three runtimes: while the
 stream is open, a subscriber that joins late receives the last value first. The
@@ -513,7 +554,42 @@ the only public instance.
 val fake = object : ConnectHostClient { /* ... */ }
 ```
 
+To test host code that registers providers, have it take a `BridgeKitApi`
+instead of `BridgeKit.default`, and pass a fake that records the calls:
+
+```kotlin
+class RecordingBridgeKit : BridgeKitApi {
+  val provided = mutableListOf<String>()
+  override fun <P : Any, C : Any> provide(
+    definition: BridgeContractDefinition<P, C>,
+    scope: Scope,
+    eager: Boolean,
+    dispatch: BridgeDispatch,
+    factory: () -> P,
+  ): Binding {
+    provided += definition.id
+    factory()
+    return object : Binding {
+      override val contractId = definition.id
+      override val scope = scope
+      override val isLive = true
+      override fun close(reason: CloseReason) {}
+    }
+  }
+  override suspend fun <P : Any, C : Any> consume(definition: BridgeContractDefinition<P, C>, scope: Scope): C =
+    error("not consumed in this test")
+  override fun <P : Any, C : Any> isProvided(definition: BridgeContractDefinition<P, C>, scope: Scope) = false
+  override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable = java.io.Closeable {}
+}
+```
+
+An implementation of `BridgeKitApi` must declare every parameter of
+`provide`, `dispatch` included.
+
 **Swift.** The generated protocols are plain protocols; conform a test double.
+`BridgeKitApi` is a protocol too (`provide`, `consume`, `isProvided`,
+`addJsConnectionListener`), so host code can take `any BridgeKitApi` and tests
+can pass a fake.
 
 ---
 
@@ -536,8 +612,12 @@ const state = getDefaultBridgeKit().dump();
 
 Native: `BridgeKit.default.dump()` (Kotlin) and `BridgeKitRuntime.default.dump()`
 (Swift) return a `String` with the epoch, the bindings, the open stream pumps,
-the park buffer and the state store (Android also appends its drop and
-fire-failure counters). Log it where you need it.
+the park buffer, the state store and the `BridgeKitDiagnostics` counters. Log it
+where you need it. `BridgeKitDiagnostics` exists on both platforms: dev tracing
+(on in debug builds) of every call as an
+`op|contract|member|scope|code|durMs|epoch` line (Logcat on Android, `os.Logger`
+on iOS), and counters for calls, errors, stream drops and fire failures
+(`dumpCounters()`, `reset()`).
 
 ---
 

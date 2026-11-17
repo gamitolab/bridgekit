@@ -31,8 +31,9 @@ binding.close()
 
 - The signature is `provide(definition, scope = Scope.Global, eager = false, dispatch = BridgeDispatch.Engine, factory)`.
 - The factory runs exactly once, **inside** `provide`, on the caller's thread, for every
-  contract: registering the binding reads the provider's initial state. `eager` does not
-  change that today and is kept for source compatibility; `dispatch` never moves the factory.
+  contract: registering the binding reads the provider's initial state. `eager` changes
+  nothing and is kept only for source compatibility; leave it out. `dispatch` never moves the
+  factory.
 - One live binding per `(contract, scope)`. A second `provide` for the same pair closes the
   first with `CloseReason.Replacing` and takes its place.
 - `binding.close()` defaults to `CloseReason.Final`, and does nothing if the binding was
@@ -148,6 +149,35 @@ the generated client or provider interface instead:
 
 ```kotlin
 val fake = object : InboxFeatureClient { /* ... */ }
+```
+
+Code that registers providers can take a `BridgeKitApi` and be tested with a fake that
+implements it. The fake must declare every parameter of `provide`, `dispatch` included:
+
+```kotlin
+class RecordingBridgeKit : BridgeKitApi {
+  val provided = mutableListOf<String>()
+  override fun <P : Any, C : Any> provide(
+    definition: BridgeContractDefinition<P, C>,
+    scope: Scope,
+    eager: Boolean,
+    dispatch: BridgeDispatch,
+    factory: () -> P,
+  ): Binding {
+    provided += definition.id
+    factory()
+    return object : Binding {
+      override val contractId = definition.id
+      override val scope = scope
+      override val isLive = true
+      override fun close(reason: CloseReason) {}
+    }
+  }
+  override suspend fun <P : Any, C : Any> consume(definition: BridgeContractDefinition<P, C>, scope: Scope): C =
+    error("not consumed in this test")
+  override fun <P : Any, C : Any> isProvided(definition: BridgeContractDefinition<P, C>, scope: Scope) = false
+  override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable = java.io.Closeable {}
+}
 ```
 
 For diagnostics, `BridgeKit.default.dump()` returns a `String` (epoch, bindings, stream pumps,

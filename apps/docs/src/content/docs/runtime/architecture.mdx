@@ -53,7 +53,7 @@ tabs note it.
 | **`Router`** | Routing engine, guarded by one `NSRecursiveLock`. It is deliberately not an actor: an actor hop would deadlock `Sync` calls arriving on the JS thread. |
 | **`StateStore`** | Lock-guarded state per `(contract, key, scope)`, with the same 250 ms `replacing` grace window. |
 | **`BridgeState`** | The provider-side state holder: assignments publish to the store synchronously, in order. |
-| **`StreamHub`** | Shares one upstream provider stream across subscribers. Its buffer is not bounded. |
+| **`StreamHub`** | Shares one upstream provider stream across subscribers, never across bindings. Delivery to a slow consumer buffers 64 values and drops the oldest, counted in `BridgeKitDiagnostics.dropCount`. |
 | **`OutboundCallerImpl`** | The native → JS call engine. Waits for the JS dispatcher by polling every 10 ms up to the readiness timeout, guards continuations with `OnceContinuation`, and races each call against its timeout. `invokeSync` throws `BridgeKitError` with code `NOT_SUPPORTED`. |
 
 </TabItem>
@@ -81,8 +81,11 @@ The JS runtime can be recreated during the app's life, so `connectDispatcher` is
 swap**. Each connect takes a new, increasing epoch id and supersedes the previous dispatcher:
 prior-epoch stream pumps are cancelled, JS-provided contracts are marked unprovided until the
 new bundle registers them, and requests carrying an old epoch are rejected with
-`BRIDGE_NOT_READY`. The connect returns a **state snapshot** so JS mirrors start from native
-values. Nothing re-subscribes for you; native code that must react to a reload uses
+`BRIDGE_NOT_READY`, and native→JS calls still waiting on the old runtime fail at once with
+`BRIDGE_NOT_READY` instead of waiting for their timeout. The connect returns a **state
+snapshot** (and, from iOS hosts, each native contract's member hashes for `supports()`) so JS
+mirrors start from native values. There is **one JS runtime per process**: a second dispatcher
+replaces the first. Nothing re-subscribes for you; native code that must react to a reload uses
 `addJsConnectionListener`. Full detail: **[Scopes, bindings & epochs](/directionality/scopes/)**.
 
 ## iOS packaging
@@ -104,4 +107,5 @@ platforms. Full detail: **[Wire protocol](/runtime/wire-protocol/)**.
 ## Diagnostics
 
 Every op goes through one place, which makes it easy to inspect. `dump()` exists on all three
-runtimes; tracing differs per platform. See **[Observability & debugging](/guides/observability/)**.
+runtimes, and both native engines have `BridgeKitDiagnostics` with the same trace format and
+counters. See **[Observability & debugging](/guides/observability/)**.

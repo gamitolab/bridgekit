@@ -11,7 +11,8 @@ device or simulator. What CI does check on every pull request: the JS, Kotlin
 (JVM) and Swift (host) unit tests, the generated-code compile checks,
 `generate --check` for the example apps, the Expo plugin tests and the iOS seam
 retention check; changes to the iOS Nitro transport also run its XCTests on a
-simulator.
+simulator, and packaging changes (plus `main` and every core release) package the Callstack
+brownfield example and build its host in Release.
 
 ## Acceptance scenarios
 

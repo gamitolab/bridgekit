@@ -58,6 +58,45 @@ expect(host.isProvided()).toBe(false);
 
 Each `createTestBridge()` call is independent, so tests do not share state.
 
+## A native host, simulated
+
+To test code against a contract that **native** provides, seed the test bridge with native
+providers. They behave like a native host on connect: the contract is provided, its state is
+in the snapshot, and its `Sync` and `Async` members answer. Values are wire values (what the
+codec sends), and every value crosses the loopback the way it crosses Nitro on a device —
+copied, with `undefined`, functions and `Date`/`Map`/`Set` instances not surviving.
+
+```ts
+import { Async, defineContract, State, Sync, t } from '@gamitolab/bridgekit/contract';
+import { createTestBridge } from '@gamitolab/bridgekit/test';
+
+const NativeHost = defineContract('app.native-host', {
+  methods: { isLoggedIn: Async(t.boolean()), lastNote: Sync(t.nullable(t.string())) },
+  state: { session: State(t.literals('signedOut', 'signedIn'), 'signedOut') },
+});
+
+const { bridgekit, transport } = createTestBridge({
+  native: [
+    {
+      contract: NativeHost,
+      state: { session: 'signedIn' },
+      methods: { isLoggedIn: () => true, lastNote: () => null },
+    },
+  ],
+});
+
+const host = NativeHost.getState(bridgekit);
+expect(host.state.session.status()).toBe('provided');
+expect(await host.isLoggedIn()).toBe(true);
+expect(host.lastNote()).toBe(null);
+
+transport.setNativeState('app.native-host', 'session', 'signedOut'); // native writes state
+transport.unprovideNative('app.native-host');                         // native provider goes away
+expect(host.isProvided()).toBe(false);
+```
+
+The simulated host announces no member hashes, so `supports(member)` returns `undefined`.
+
 ## Components
 
 `testProviders()` returns a wrapper that provides its own `bridgekit` to every
@@ -107,6 +146,12 @@ Drive the unit under test directly against that fake. `BridgeKit`'s own construc
 `internal`, so there is no public way to build an isolated instance for a test — the shared
 `BridgeKit.default` is the only instance a consumer app can reach. Test your provider logic
 against the interface, not through the runtime.
+
+Code that **registers** providers can take a `BridgeKitApi` instead of `BridgeKit.default`;
+a test then passes a fake implementation that records what was provided. See
+[Kotlin: instances and testing](/usage/kotlin/#instances-and-testing). The fake must declare
+every parameter of `provide`, `dispatch` included. The Swift `BridgeKitApi` protocol works the
+same way.
 
 ## Swift: fake the generated protocol
 

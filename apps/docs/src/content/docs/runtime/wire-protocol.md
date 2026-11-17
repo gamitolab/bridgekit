@@ -27,7 +27,10 @@ Sent for every op, both directions (`CallEnvelope` in `packages/core/src/contrac
 }
 ```
 
-`provide` and `unprovide` announce that a JS provider appeared or went away. The receiver
+`provide` and `unprovide` announce that a provider appeared or went away. A native host's
+`provide` delta, and each `nativeProvided` entry the connect returns, may carry
+`memberHashes` (a `{ "methods.<name>": "<hash>", ... }` map); JS uses it for `supports(member)`,
+and a peer that does not know the field ignores it. iOS hosts send it. The receiver
 compares `contractHash` with the one it knows, but only observes a mismatch (JS warns once in
 dev, Android traces it); it does not reject the call.
 

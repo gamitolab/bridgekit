@@ -17,6 +17,7 @@ apps/example-callstack-brownfield/
 │   ├── HostApp/                 ← Standalone native host (NO CocoaPods)
 │   │   ├── project.yml          ← xcodegen: HostApp.xcodeproj + local BridgeKit SPM
 │   │   ├── AppDelegate.swift    ← provide() then brownfield start
+│   │   ├── SceneDelegate.swift  ← window + native home screen (UIScene lifecycle)
 │   │   ├── bridgekit/           ← BridgekitDemoInitializer (host provide)
 │   │   ├── Generated/           ← codegen Swift contracts
 │   │   ├── HomeViewController.swift
@@ -81,7 +82,7 @@ AppDelegate.application(_:didFinishLaunchingWithOptions:)
   ├─ 1. BridgekitDemoInitializer.configure()
   │       ↳ registers native providers in BridgeKitRuntime.default
   │         BEFORE the JS bundle executes
-  │         (same call as apps/example/ios/BridgeKitExample/AppDelegate.swift line 16)
+  │         (same call as apps/example/ios/BridgeKitExample/AppDelegate.swift)
   │
   ├─ 2. ReactNativeBrownfield.shared.bundle = ReactNativeBundle
   │       ↳ points brownfield runtime at the XCFramework bundle (not host bundle)
@@ -89,7 +90,8 @@ AppDelegate.application(_:didFinishLaunchingWithOptions:)
   ├─ 3. ReactNativeBrownfield.shared.startReactNative(onBundleLoaded:launchOptions:)
   │       ↳ starts Hermes + loads the JS bundle asynchronously
   │
-  └─ 4. HomeViewController (native UIKit screen)
+  └─ 4. SceneDelegate (UIScene lifecycle; iOS 27 refuses to launch without it)
+           ↳ creates the window with HomeViewController (native UIKit screen)
            ↳ button tap → present ReactNativeViewController(moduleName: "BridgeKitCallstackBrownfield")
 ```
 

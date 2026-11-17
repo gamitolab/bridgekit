@@ -119,7 +119,9 @@ controller.abort(); // p rejects with CANCELLED
 ```
 
 Aborting rejects the JS promise with `CANCELLED`. The envelope has no cancel operation, so the
-abort does not reach a native provider that is already running.
+abort is JS-side only: it does not reach a native provider that is already running, and that
+provider's late result is discarded. A signal that is already aborted rejects before anything is
+sent.
 
 On the native consume side, cancelling the collecting coroutine or `Task` closes the stream,
 and the JS producer's teardown runs.

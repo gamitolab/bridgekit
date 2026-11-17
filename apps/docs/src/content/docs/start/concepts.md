@@ -60,7 +60,9 @@ BridgeValue<T> = Available(value) | Initial(value) | Replacing(lastKnown) | Unpr
 ```
 
 JS consumers read the value with `get()` and the availability with `status()`
-(`'initial' | 'provided' | 'stale' | 'unprovided'`).
+(`'initial'` only before the bridge connects, `'unprovided'` once connected with no provider,
+`'provided'`, and `'stale'` while a replacement may follow), and whether the host has a given
+member with `supports(member)`.
 
 ## Stream
 

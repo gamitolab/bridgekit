@@ -37,14 +37,15 @@ t.optional(T)  t.nullable(T)
 t.union('tag', { a: ..., b: ... })  → Kotlin sealed class / Swift enum
 t.int64()                     → Long / Int64
 t.date()                      → java.time.Instant / Date   (epoch ms on the wire)
-t.binary()                    → ByteArray / Data   (base64 on the wire — JS-level, experimental)
+t.binary()                    → ByteArray / Data   (padded Base64 emitted, padded or unpadded accepted)
 t.enum({ ... })               → enum class (Int wire)
 t.tuple([A, B])               → data class (v0, v1) / struct
 t.oneOf([A, B])               → sealed class (Opt0, Opt1) / enum
 ```
 
-`t.binary()` exists in the TS DSL with a pure-JS base64 codec, but a native binary round-trip
-is **not validated end-to-end** — treat it as experimental, not a proven capability.
+Nulls: `t.nullable(T)` and `t.optional(t.nullable(T))` keep `null`; `t.optional(T)` means
+absent. Natively both collapse to one `T?`, so absent and null are the same there. See
+[the schema DSL](/contracts/schema/#null-and-absent-values).
 
 ## Stream options
 
@@ -75,6 +76,8 @@ reload; use state for that.
 | Marker hook: `C()`, `C(sel)`, `C.getState(bk?)`, `C.scoped(s)`, `C.useProvide(impl)` | Zustand-style |
 | `consumer.state.<key>.get()` / `.status()` / `.subscribe(cb)` | typed state handle; unsubscribed reads go to native |
 | `consumer.isProvided()` | the contract has a provider in this scope |
+| `consumer.supports(member)` | `true` / `false` when the native host announced its members, else `undefined` |
+| `diagnostics.onFireDropped(listener)` | observe dropped `Void` calls (`{ contractId, member, code, message }`) |
 | `createTestBridge()` / `testProviders()` / `mockBridge(C, impl)` | testing (`@gamitolab/bridgekit/test`) |
 
 ## Kotlin API
@@ -106,7 +109,8 @@ reload; use state for that.
 | `BridgeState<T>` | native-provided state holder (`value`, `update`, `values`) |
 | `AsyncStream<T>` | stream values; client state is `AsyncStream<BridgeValue<T>>` |
 | `addJsConnectionListener { epoch in }` | called on each JS connection and reload; returns a `Binding` |
-| `BridgeKitRuntime.default.dump()` | live snapshot |
+| `BridgeKitRuntime.default.dump()` | live snapshot, with the `BridgeKitDiagnostics` counters |
+| `BridgeKitDiagnostics` | `devTracing`, `callCount`, `errorCount`, `dropCount`, `fireFailCount`, `dumpCounters()`, `reset()` |
 
 Import surface: `import BridgeKit`. The generated Swift files declare the contract objects,
 provider protocols and structs directly in your app target — there is no separate generated
@@ -120,7 +124,10 @@ bridgekit generate \
   --contracts 'src/**/*.contract.ts' \
   --out-dir bridgekit/generated \
   --platform kotlin \                # or: --platform swift
-  [--package <pkg>] [--module <Name>] [--check] [--into <existing-path>]
+  [--package <pkg>] [--module <Name>] [--swift-access internal|public|package] \
+  [--header <text|@file>] [--footer <text|@file>] [--check] [--into <existing-path>]
+
+bridgekit compat <old.lock> <new.lock> [--json]   # exit 1 when the change is breaking
 ```
 
 `--platform` is `kotlin` (default) or `swift`. Run it once per target with its own
