@@ -177,4 +177,47 @@ class StreamLifecycleEngineTest {
         assertEquals(false, end["ok"])
         assertEquals(scopeEnv, end["scope"])
     }
+
+    // ---- B-14 ------------------------------------------------------------------------------
+
+    @Test
+    fun `B-14 a JS-provided stream delivers every value before its terminal, in order`() = runBlocking {
+        repeat(300) { round ->
+            val router = newRouter()
+            val stub = StubJsDispatcher()
+            router.connectDispatcher(emptyMap(), stub.asCallbacks())
+            val caller = OutboundCallerImpl("js.stream", Scope.Global, router, readinessTimeoutMs = 1_000, callTimeoutMs = 1_000)
+
+            val collected = async(Dispatchers.Default) { caller.stream("numbers", null).toList() }
+            awaitUntil { stub.streamOpens.isNotEmpty() }
+            val streamId = stub.streamOpens.single()["streamId"] as String
+            // JS emits a short burst (under the 64 buffer) and ends, all on one thread.
+            for (i in 0 until 10) router.emitFromJs(streamId, mapOf("v" to i.toDouble()))
+            router.endFromJs(streamId, mapOf("ok" to true))
+
+            val values = withTimeout(3_000) { collected.await() }
+            assertEquals("round $round", (0 until 10).map { it.toDouble() }, values)
+        }
+    }
+
+    @Test
+    fun `B-14 an error terminal still arrives after the values`() = runBlocking {
+        val router = newRouter()
+        val stub = StubJsDispatcher()
+        router.connectDispatcher(emptyMap(), stub.asCallbacks())
+        val caller = OutboundCallerImpl("js.stream", Scope.Global, router, readinessTimeoutMs = 1_000, callTimeoutMs = 1_000)
+        val received = CopyOnWriteArrayList<Any?>()
+
+        val outcome = async(Dispatchers.Default) {
+            runCatching { caller.stream("numbers", null).collect { received.add(it) } }
+        }
+        awaitUntil { stub.streamOpens.isNotEmpty() }
+        val streamId = stub.streamOpens.single()["streamId"] as String
+        router.emitFromJs(streamId, mapOf("v" to 1.0))
+        router.endFromJs(streamId, mapOf("ok" to false, "code" to "PROVIDER_ERROR", "message" to "js failed"))
+
+        val error = withTimeout(3_000) { outcome.await() }.exceptionOrNull()
+        assertEquals(listOf<Any?>(1.0), received.toList())
+        assertTrue("expected a BridgeKitException, got $error", error is com.bridgekit.core.BridgeKitException)
+    }
 }

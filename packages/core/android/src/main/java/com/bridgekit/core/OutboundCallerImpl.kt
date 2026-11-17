@@ -119,15 +119,21 @@ internal class OutboundCallerImpl(
             router.jsStreamChannels[streamId] = channel
             router.jsStreamEnds[streamId] = endDeferred
 
+            // B-14: one ordered path. Values arrive in [channel] and the terminal in
+            // [endDeferred] from the same JS thread, in order. The terminal closes [channel]
+            // (close keeps buffered values), waits for the value pump to drain it, and only
+            // then ends the flow, so no value emitted before the end is lost or reordered.
             val valuePump = launch {
                 for (valueMap in channel) {
-                    trySend(valueMap["v"])
+                    send(valueMap["v"])
                 }
             }
 
             val endPump = launch {
                 val end = endDeferred.await()
                 endedByJs.set(true)
+                channel.close()
+                valuePump.join()
                 if (end["ok"] == true) {
                     close()
                 } else {
