@@ -291,6 +291,7 @@ internal class Router(
                     onEnd(endEnv)
                 }
             },
+            binding = binding,
         )
 
         streamPumpJobs[streamId] = StreamPump(streamEpoch, job, ended)

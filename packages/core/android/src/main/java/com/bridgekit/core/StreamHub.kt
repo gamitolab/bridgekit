@@ -48,11 +48,16 @@ internal class StreamHub(
     /** Capacity of the upstream buffer before DROP_OLDEST. Mirrors Router STREAM_BUFFER_CAPACITY. */
     private val UPSTREAM_BUFFER = 64
 
+    /**
+     * [binding] is the identity of the provider binding (compared by identity): consumers of
+     * a replaced binding never share an entry with consumers of its replacement (B-12).
+     */
     private data class HubKey(
         val contractId: String,
         val member: String,
         val scopeKey: String,
         val paramsHash: Long,
+        val binding: Any,
     )
 
     private inner class HubEntry(
@@ -104,6 +109,7 @@ internal class StreamHub(
      * @param sticky      Alias for latestOnly.
      * @param onNext      JS consumer callback for each item.
      * @param onEnd       JS consumer callback on stream termination.
+     * @param binding     Identity of the provider binding; defaults to [adapter].
      * @return the consumer collection Job. Cancelling it (e.g. Router.closeStream,
      *         epoch swap, or scope cancellation) automatically detaches this consumer
      *         from the hub, releasing the upstream when the last consumer leaves.
@@ -122,8 +128,9 @@ internal class StreamHub(
         sticky: Boolean = false,
         onNext: (Map<String, Any?>) -> Unit,
         onEnd: (Map<String, Any?>) -> Unit,
+        binding: Any = adapter,
     ): Job {
-        val key = HubKey(contractId, member, scope.serialize(), paramsHash)
+        val key = HubKey(contractId, member, scope.serialize(), paramsHash, binding)
         val replay = if (latestOnly || sticky) 1 else 0
         val entry = acquire(key, replay, adapter, payload)
 
@@ -177,8 +184,10 @@ internal class StreamHub(
      * production detach path. It is kept for direct hub tests.
      */
     fun detach(contractId: String, member: String, scope: Scope, paramsHash: Long) {
-        val key = HubKey(contractId, member, scope.serialize(), paramsHash)
-        val entry = hubs[key] ?: return
+        val entry = hubs.values.firstOrNull {
+            it.key.contractId == contractId && it.key.member == member &&
+                it.key.scopeKey == scope.serialize() && it.key.paramsHash == paramsHash
+        } ?: return
         release(entry)
     }
 
