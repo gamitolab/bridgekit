@@ -52,6 +52,7 @@ targets:
     sources:
       - AppDelegate.swift
       - HomeViewController.swift
+      - SceneDelegate.swift
       - LaunchScreen.storyboard
       - Assets.xcassets
       - PrivacyInfo.xcprivacy

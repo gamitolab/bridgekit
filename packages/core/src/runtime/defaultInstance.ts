@@ -3,6 +3,7 @@
 // Second copy throws in dev / warns in prod.
 // ---------------------------------------------------------------------------
 
+import { registerDefaultInstance } from '../contract/runtimeAccess';
 import { BridgeKitJs } from './bridgekit';
 import { isBridgeKitDev } from './env';
 import { LoopbackTransport } from './loopbackTransport';
@@ -52,3 +53,7 @@ export function getDefaultBridgeKit(): BridgeKitJs {
   _default = instance;
   return _default;
 }
+
+// Contract.getState() without a bridgekit argument resolves this instance through
+// runtimeAccess: loading the runtime entry is what makes it available.
+registerDefaultInstance(getDefaultBridgeKit);

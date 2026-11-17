@@ -1,4 +1,7 @@
 {
+  "lockVersion": 2,
+  "generator": "0.3.0-alpha.6",
+  "platform": "swift",
   "contracts": {
     "bridgekit.demo-feature": {
       "hash": "2fd30620",
@@ -9,9 +12,11 @@
       }
     },
     "bridgekit.demo-host": {
-      "hash": "37c69ff7",
+      "hash": "65512d57",
       "members": {
+        "methods.echoNulls": "87704d1a",
         "methods.increment": "6c6f31cf",
+        "methods.lastNote": "42914b6b",
         "methods.ping": "a65e4d35",
         "methods.say": "0432c111",
         "state.counter": "83f1adea",
@@ -45,6 +50,5 @@
         "state.mood": "cfab7f4e"
       }
     }
-  },
-  "platform": "swift"
+  }
 }

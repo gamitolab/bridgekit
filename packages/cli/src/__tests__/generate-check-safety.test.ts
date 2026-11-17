@@ -5,6 +5,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '
 
 type RunBridgekitCommand = (args: string[]) => Promise<number>;
 
+// Several generate runs per test, each spawning a loader process: allow for a loaded machine.
+jest.setTimeout(30_000);
+
 const cliRoot = process.cwd();
 let runBridgekitCommand: RunBridgekitCommand;
 let tempDir: string;

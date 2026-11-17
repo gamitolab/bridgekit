@@ -36,17 +36,27 @@ final class JsDispatcherCallbacks {
     }
 }
 
-// MARK: - JS stream channel types
+// MARK: - JS stream sink
 
-/// Bidirectional async pipe for one JS→native stream.
-typealias JsStreamChannel = (
-    stream: AsyncStream<[String: Any?]>,
-    continuation: AsyncStream<[String: Any?]>.Continuation
-)
+/// Receiving end of one JS→native stream. Values and the end are written straight
+/// into the native consumer's stream in the order JS sends them (B-14: there used
+/// to be two independent pumps, so values emitted just before the end were lost).
+internal final class JsStreamSink {
+    let onValue: (Any?) -> Void
+    let onEnd: ([String: Any?]) -> Void
+    init(onValue: @escaping (Any?) -> Void, onEnd: @escaping ([String: Any?]) -> Void) {
+        self.onValue = onValue
+        self.onEnd = onEnd
+    }
+}
 
 // MARK: - Router
 
 internal final class Router {
+
+    /// Values a stream buffers for a slow consumer before dropping the oldest,
+    /// in each direction. Same as Android's Router.STREAM_BUFFER_CAPACITY.
+    internal static let STREAM_BUFFER_CAPACITY = 64
 
     // MARK: Engine lock
 
@@ -90,14 +100,29 @@ internal final class Router {
 
     // MARK: JS-consume stream tracking
 
-    // Value is (AsyncStream, its continuation) so emitFromJs can push values.
-    internal var jsStreamChannels: [String: JsStreamChannel] = [:]
-    internal var jsStreamEndContinuations: [String: AsyncStream<[String: Any?]>.Continuation] = [:]
+    // streamId → sink of an open JS→native stream. Guarded by lock.
+    internal var jsStreams: [String: JsStreamSink] = [:]
 
     // MARK: Native→JS stream pump tracking
 
-    // streamId → (epoch, task, end gate)
-    private var streamPumpJobs: [String: (Int64, Task<Void, Never>, StreamEndGate)] = [:]
+    /// One open native→JS stream.
+    private struct StreamPump {
+        let epoch: Int64
+        let task: Task<Void, Never>
+        let gate: StreamEndGate
+        /// The serving binding, to forget the stream there when it ends (B-20).
+        weak var binding: BindingEntry?
+    }
+
+    // streamId → pump. Guarded by lock.
+    private var streamPumpJobs: [String: StreamPump] = [:]
+
+    // MARK: In-flight native→JS calls
+
+    // id → (epoch the call was sent to, fail it). Guarded by lock. The epoch swap
+    // fails every call sent to an older JS runtime (B-19).
+    private var inFlightCalls: [UInt64: (epoch: Int64, fail: () -> Void)] = [:]
+    private var nextInFlightId: UInt64 = 0
 
     // MARK: StreamHub
 
@@ -175,6 +200,13 @@ internal final class Router {
         currentEpoch = epochCounter
         lock.unlock()
 
+        let started = DispatchTime.now().uptimeNanoseconds
+        let complete: ([String: Any?]) -> Void = { result in
+            Self.recordCall(op: "invoke", result: result, contractId: contractId, member: member,
+                            scope: scope, started: started, epoch: currentEpoch)
+            complete(result)
+        }
+
         Task {
             // Epoch guard.
             if epochEnv != 0 && epochEnv < currentEpoch {
@@ -196,6 +228,32 @@ internal final class Router {
     // MARK: invokeSync
 
     func invokeSync(env: [String: Any?]) -> [String: Any?] {
+        let started = DispatchTime.now().uptimeNanoseconds
+        let result = invokeSyncUntraced(env: env)
+        Self.recordCall(
+            op: "invokeSync", result: result,
+            contractId: env["contractId"] as? String ?? "", member: env["member"] as? String ?? "",
+            scope: parseScopeEnv(env), started: started, epoch: currentEpoch()
+        )
+        return result
+    }
+
+    /// Count one handled call in BridgeKitDiagnostics and trace it.
+    private static func recordCall(
+        op: String, result: [String: Any?], contractId: String, member: String,
+        scope: Scope, started: UInt64, epoch: Int64
+    ) {
+        let failed = result["ok"] as? Bool != true
+        BridgeKitDiagnostics.recordCall(failed: failed)
+        let durMs = Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+        BridgeKitDiagnostics.trace(
+            op: op, contractId: contractId, member: member, scope: scope.serialized(),
+            code: failed ? (result["code"] as? String ?? "PROVIDER_ERROR") : "OK",
+            durMs: durMs, epoch: epoch
+        )
+    }
+
+    private func invokeSyncUntraced(env: [String: Any?]) -> [String: Any?] {
         guard let contractId = env["contractId"] as? String else {
             return Self.errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId")
         }
@@ -237,8 +295,11 @@ internal final class Router {
             return Self.errEnv("VALIDATION_FAILED", "Decode failed for '\(member)' on '\(contractId)': \(e.description)", contractId, member, scope)
         } catch let e as BridgeKitError where e.code == "METHOD_NOT_FOUND" {
             return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': \(e.message)", contractId, member, scope)
+        } catch let e as BridgeUnknownMemberError {
+            // Same tail as Android's generated sync sentinel: "Unknown sync member: <m>".
+            return Self.errEnv("METHOD_NOT_FOUND", "No sync method '\(member)' in contract '\(contractId)': Unknown sync member: \(e.member)", contractId, member, scope)
         } catch {
-            return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(error.localizedDescription)", contractId, member, scope)
+            return Self.errEnv("PROVIDER_ERROR", "Sync call failed: \(type(of: error)): \(bridgeKitErrorText(error))", contractId, member, scope)
         }
     }
 
@@ -261,14 +322,15 @@ internal final class Router {
         let newEpoch = epochCounter
 
         // Collect stale IDs first, then cancel (avoid mutating while iterating).
-        let staleStreamIds = streamPumpJobs.compactMap { sid, pair -> String? in
-            pair.0 < newEpoch ? sid : nil
+        let staleStreamIds = streamPumpJobs.compactMap { sid, pump -> String? in
+            pump.epoch < newEpoch ? sid : nil
         }
         for sid in staleStreamIds {
-            if let job = streamPumpJobs.removeValue(forKey: sid) {
+            if let pump = streamPumpJobs.removeValue(forKey: sid) {
                 // The JS runtime that opened it is gone: end silently.
-                _ = job.2.claim()
-                job.1.cancel()
+                _ = pump.gate.claim()
+                pump.binding?.removeStreamJob(sid)
+                pump.task.cancel()
             }
         }
 
@@ -276,18 +338,18 @@ internal final class Router {
         streamHub.cancelAll()
         streamHub = StreamHub(lock: lock)
 
-        // Close all JS→native stream channels (atomic with epoch increment, both inside lock).
-        for (_, channel) in jsStreamChannels {
-            channel.continuation.finish()
-        }
-        jsStreamChannels.removeAll()
-        for (_, endCont) in jsStreamEndContinuations {
-            endCont.yield(["ok": false, "code": "BRIDGE_NOT_READY", "message": "Epoch swap: prior stream invalidated"])
-            endCont.finish()
-        }
-        jsStreamEndContinuations.removeAll()
+        // Take all JS→native streams (atomic with the epoch increment); they are
+        // ended outside the lock below.
+        let staleJsStreams = Array(jsStreams.values)
+        jsStreams.removeAll()
 
-        parkBuffer.failAllPending()
+        // Native→JS calls sent to the old runtime will never be answered.
+        let staleCalls = inFlightCalls.filter { $0.value.epoch < newEpoch }
+        for id in staleCalls.keys { inFlightCalls.removeValue(forKey: id) }
+
+        // JS invokes parked by the old runtime fail now; a native awaitProvided
+        // stays parked until JS provides or its own timeout (B-15).
+        parkBuffer.failEpochBoundWaiters()
 
         let goneSnapshots = stateStore.markJsContractsUnprovided(Set(jsProvidedContracts.map { contractId(fromProvidedKey: $0) }))
         jsProvidedContracts.removeAll()
@@ -301,6 +363,10 @@ internal final class Router {
 
         // Notify observers OUTSIDE lock.
         stateStore.notifyGoneSnapshots(goneSnapshots)
+        for sink in staleJsStreams {
+            sink.onEnd(["ok": false, "code": "BRIDGE_NOT_READY", "message": "Epoch swap: prior stream invalidated"])
+        }
+        for call in staleCalls.values { call.fail() }
 
         notifyConnectionListeners(epoch: newEpoch)
 
@@ -309,6 +375,25 @@ internal final class Router {
             "snapshot": snapshot,
             "nativeProvided": nativeProvided
         ]
+    }
+
+    // MARK: In-flight native→JS calls
+
+    /// Track a native→JS call sent to the JS runtime of `epoch`. Returns nil if that
+    /// runtime is already gone (the caller fails the call itself); otherwise `fail`
+    /// runs once if the runtime reloads before `untrackInFlight`.
+    internal func trackInFlight(epoch: Int64, fail: @escaping () -> Void) -> UInt64? {
+        lock.lock(); defer { lock.unlock() }
+        if epoch < epochCounter { return nil }
+        nextInFlightId += 1
+        inFlightCalls[nextInFlightId] = (epoch, fail)
+        return nextInFlightId
+    }
+
+    internal func untrackInFlight(_ id: UInt64) {
+        lock.lock()
+        inFlightCalls.removeValue(forKey: id)
+        lock.unlock()
     }
 
     // MARK: JS connection listeners
@@ -413,15 +498,17 @@ internal final class Router {
         // Exactly one terminal per stream, whichever comes first: the upstream
         // terminal, the binding closing, or a silent end (closeStream, epoch swap).
         let gate = StreamEndGate()
-        let deliverEnd: ([String: Any?]) -> Void = { [weak self] endEnv in
+        let deliverEnd: ([String: Any?]) -> Void = { [weak self, weak binding] endEnv in
             guard gate.claim() else { return }
             self?.lock.lock()
             self?.streamPumpJobs.removeValue(forKey: streamId)
+            binding?.removeStreamJob(streamId)
             self?.lock.unlock()
             onEnd(endEnv)
         }
 
         let consumerTask = streamHub.attach(
+            bindingUid: binding.uid,
             contractId: contractId,
             member: member,
             scope: scope,
@@ -434,7 +521,7 @@ internal final class Router {
             onEnd: deliverEnd
         )
 
-        streamPumpJobs[streamId] = (streamEpoch, consumerTask, gate)
+        streamPumpJobs[streamId] = StreamPump(epoch: streamEpoch, task: consumerTask, gate: gate, binding: binding)
 
         // Closing the binding ends the stream with CONTRACT_NOT_PROVIDED, so JS
         // onEnd fires instead of the stream hanging.
@@ -461,31 +548,31 @@ internal final class Router {
 
     func closeStream(streamId: String) {
         lock.lock()
-        let entry = streamPumpJobs.removeValue(forKey: streamId)
+        let pump = streamPumpJobs.removeValue(forKey: streamId)
+        pump?.binding?.removeStreamJob(streamId)
         lock.unlock()
         // Consumer-initiated: no terminal, and a later binding close must not send one.
-        _ = entry?.2.claim()
-        entry?.1.cancel()
+        _ = pump?.gate.claim()
+        pump?.task.cancel()
     }
 
     // MARK: emitFromJs
 
     func emitFromJs(streamId: String, value: [String: Any?]) {
         lock.lock()
-        let channel = jsStreamChannels[streamId]
+        let sink = jsStreams[streamId]
         lock.unlock()
-        // AsyncStream yields are non-blocking; if the consumer cancelled, this is a no-op.
-        channel?.continuation.yield(value)
+        // Non-blocking yield into the consumer's stream; no-op once it ended.
+        sink?.onValue(value["v"] ?? nil)
     }
 
     // MARK: endFromJs
 
     func endFromJs(streamId: String, end: [String: Any?]) {
         lock.lock()
-        let endCont = jsStreamEndContinuations[streamId]
+        let sink = jsStreams.removeValue(forKey: streamId)
         lock.unlock()
-        endCont?.yield(end)
-        endCont?.finish()
+        sink?.onEnd(end)
     }
 
     // MARK: stateRead
@@ -558,7 +645,7 @@ internal final class Router {
 
         if op == "unprovide" {
             jsProvidedContracts.remove(providedKey(contractId: contractId, scope: scope))
-            let goneSnapshots = stateStore.markJsContractsUnprovided([contractId])
+            let goneSnapshots = stateStore.markJsContractUnprovided(contractId: contractId, scope: scope)
             lock.unlock()
             // Notify outside lock.
             stateStore.notifyGoneSnapshots(goneSnapshots)
@@ -629,7 +716,9 @@ internal final class Router {
         lock.lock()
         parkBuffer.unparkProvided(contractId: entry.contractId, providedScope: entry.scope)
         let callbacks = jsCallbacks
-        let delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
+        var delta = readinessDelta(op: "provide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
+        // Additive capability info: older peers ignore the key.
+        delta["memberHashes"] = entry.definition.memberHashes
         lock.unlock()
 
         callbacks?.onStateWrite(delta)
@@ -664,29 +753,69 @@ internal final class Router {
         return bindings[bindingKey(contractId: contractId, scope: .global)]
     }
 
-    /// Remove a binding. Called by Binding.close().
+    /// Close a binding from its public handle. The binding's state changes under the
+    /// engine lock, so it never races a Router path reading it. No-op if already closed.
+    internal func closeBinding(_ entry: BindingEntry, reason: CloseReason) {
+        lock.lock()
+        guard entry.isLive else {
+            lock.unlock()
+            return
+        }
+        entry.close(reason: reason)
+        // Same critical section as the close: no provide can slip in between.
+        let finish = removeBindingLocked(entry)
+        lock.unlock()
+        finish()
+    }
+
+    /// `isLive` read under the engine lock, for the public handle.
+    internal func isLive(_ entry: BindingEntry) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entry.isLive
+    }
+
+    /// Remove a closed binding (takes the engine lock).
     internal func removeBinding(_ entry: BindingEntry) {
         lock.lock()
+        let finish = removeBindingLocked(entry)
+        lock.unlock()
+        finish()
+    }
+
+    /// Removal under the engine lock. Returns the work to run after unlocking
+    /// (observer notifications, readiness delta, stream terminals: they call into JS).
+    ///
+    /// Shared state (store, readiness, final-closed set) changes only if this entry
+    /// is still the registered binding: a stale removal must not mark a live
+    /// replacement Unprovided (B-18). Its own streams always end.
+    private func removeBindingLocked(_ entry: BindingEntry) -> () -> Void {
         let key = bindingKey(contractId: entry.contractId, scope: entry.scope)
         let removed = bindings[key] === entry
-        if removed { bindings.removeValue(forKey: key) }
-        let goneSnapshots = stateStore.markUnprovided(contractId: entry.contractId, scope: entry.scope)
-        let closedStreams = entry.takeStreamJobs()
-        if removed && entry.closeReason == .final_ {
-            finalClosedBindings.insert(key)
+        var goneSnapshots: [StateStore.ObserverSnapshot] = []
+        var delta: [String: Any?]? = nil
+        if removed {
+            bindings.removeValue(forKey: key)
+            goneSnapshots = stateStore.markUnprovided(contractId: entry.contractId, scope: entry.scope)
+            if entry.closeReason == .final_ {
+                finalClosedBindings.insert(key)
+            }
+            delta = readinessDelta(op: "unprovide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter)
         }
+        let closedStreams = entry.takeStreamJobs()
         let callbacks = jsCallbacks
-        let delta = removed ? readinessDelta(op: "unprovide", contractId: entry.contractId, scope: entry.scope, epoch: epochCounter) : nil
-        lock.unlock()
-        // Notify observers OUTSIDE lock.
-        stateStore.notifyGoneSnapshots(goneSnapshots)
-        if let delta { callbacks?.onStateWrite(delta) }
-        // Terminals go out OUTSIDE the lock: they call into JS.
-        for job in closedStreams { job.terminate() }
+        return { [stateStore] in
+            stateStore.notifyGoneSnapshots(goneSnapshots)
+            if let delta { callbacks?.onStateWrite(delta) }
+            for job in closedStreams { job.terminate() }
+        }
     }
 
     /// Await until (contractId, scope) is provided, with timeout.
-    internal func awaitProvided(contractId: String, scope: Scope, timeoutMs: UInt64) async -> Bool {
+    ///
+    /// `failsOnEpochSwap` is true only for a JS→native invoke waiting for a native
+    /// provider: a new JS runtime connecting fails it. A native caller (the default)
+    /// is not affected by the JS runtime connecting or reloading.
+    internal func awaitProvided(contractId: String, scope: Scope, timeoutMs: UInt64, failsOnEpochSwap: Bool = false) async -> Bool {
         lock.lock()
         if resolveBinding(contractId: contractId, scope: scope) != nil { lock.unlock(); return true }
         if isJsProvided(contractId: contractId, scope: scope) { lock.unlock(); return true }
@@ -695,7 +824,7 @@ internal final class Router {
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             let once = OnceContinuationResult<Bool>(cont)
             let registered = self.parkBuffer.registerWaiter(
-                contractId: contractId, scope: scope, cont: once
+                contractId: contractId, scope: scope, cont: once, failsOnEpochSwap: failsOnEpochSwap
             )
             self.lock.unlock()
 
@@ -705,12 +834,22 @@ internal final class Router {
                 return
             }
 
-            // Timeout task.
+            // Timeout task: resolve false, then leave the park buffer (dropping the
+            // key if this was its last waiter).
             Task {
                 try? await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
                 once.resume(returning: false)
+                self.lock.lock()
+                self.parkBuffer.removeWaiter(contractId: contractId, scope: scope, cont: once)
+                self.lock.unlock()
             }
         }
+    }
+
+    /// Park keys currently holding waiters (tests).
+    internal var parkedKeyCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return parkBuffer.keyCount
     }
 
     internal func isProvided(contractId: String, scope: Scope) -> Bool {
@@ -748,7 +887,7 @@ internal final class Router {
             if isFinalClosed(contractId: contractId, scope: scope) {
                 return Self.errEnv("CONTRACT_NOT_PROVIDED", "Contract '\(contractId)' not provided", contractId, member, scope)
             }
-            let provided = await awaitProvided(contractId: contractId, scope: scope, timeoutMs: readinessTimeoutMs)
+            let provided = await awaitProvided(contractId: contractId, scope: scope, timeoutMs: readinessTimeoutMs, failsOnEpochSwap: true)
             if !provided {
                 return Self.errEnv(
                     "CONTRACT_NOT_PROVIDED",
@@ -801,8 +940,10 @@ internal final class Router {
             return Self.errEnv("TIMEOUT", "Call to '\(member)' on '\(contractId)' timed out after \(callTimeoutMs)ms", contractId, member, scope)
         } catch let e as BridgeKitError where e.code == "METHOD_NOT_FOUND" {
             return Self.errEnv("METHOD_NOT_FOUND", "Unknown member '\(member)' on '\(contractId)': \(e.message)", contractId, member, scope)
+        } catch let e as BridgeUnknownMemberError {
+            return Self.errEnv("METHOD_NOT_FOUND", "Unknown member '\(member)' on '\(contractId)': \(e.description)", contractId, member, scope)
         } catch {
-            return Self.errEnv("PROVIDER_ERROR", "\(type(of: error)): \(error.localizedDescription)", contractId, member, scope)
+            return Self.errEnv("PROVIDER_ERROR", "\(type(of: error)): \(bridgeKitErrorText(error))", contractId, member, scope)
         }
     }
 
@@ -834,7 +975,9 @@ internal final class Router {
         bindings.values.filter { $0.isLive }.map { entry in
             [
                 "contractId": entry.contractId,
-                "scope": Self.scopeToEnvMap(entry.scope)
+                "scope": Self.scopeToEnvMap(entry.scope),
+                // Additive capability info: older peers ignore the key.
+                "memberHashes": entry.definition.memberHashes
             ]
         }
     }
@@ -961,6 +1104,7 @@ internal final class Router {
         }
         lines.append(parkBuffer.dump())
         lines.append(stateStore.dump())
+        lines.append(BridgeKitDiagnostics.dumpCounters())
         return lines.joined(separator: "\n")
     }
 }

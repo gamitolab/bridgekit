@@ -16,11 +16,27 @@ export interface StateSnapshotEntry {
   value: unknown;
 }
 
+/**
+ * Per-member hashes a native host declares for a contract it provides. Keys are the
+ * ones `memberHashes(descriptor)` produces (`methods.x`, `streams.x`, `state.x`).
+ * Absent when the host sent none (older hosts) or sent a malformed map.
+ */
+export type MemberHashes = Readonly<Record<string, string>>;
+
+export interface NativeProvidedEntry {
+  contractId: string;
+  scope: BridgeScope;
+  memberHashes?: MemberHashes;
+}
+
 export interface ConnectResult {
   epoch: number;
   snapshot: StateSnapshotEntry[];
-  nativeProvided: Array<{ contractId: string; scope: BridgeScope }>;
+  nativeProvided: NativeProvidedEntry[];
 }
+
+/** A native `provide`/`unprovide` readiness delta may carry the host's member hashes. */
+export type ReadinessEnvelope = CallEnvelope & { memberHashes?: MemberHashes };
 
 // ---- JsDispatcher ---------------------------------------------------------
 

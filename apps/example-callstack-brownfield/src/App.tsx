@@ -27,6 +27,12 @@ export const App: FC = () => {
         <View style={styles.header}>
           <Text style={styles.headerTitle}>BridgeKit</Text>
           <Text style={styles.headerSubtitle}>Native ↔ JS Bridge Demo</Text>
+          <Text testID='bk_nulls_result' style={styles.headerSubtitle}>
+            nested nulls · {state.nullsResult}
+          </Text>
+          <Text testID='bk_sync_null_result' style={styles.headerSubtitle}>
+            sync nil · {state.syncNullResult}
+          </Text>
         </View>
 
         {/* Native → JS */}

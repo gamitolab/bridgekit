@@ -13,14 +13,22 @@
 
 import type { AnyMap } from 'react-native-nitro-modules';
 import { NitroModules } from 'react-native-nitro-modules';
-
 import type { CallEnvelope, ResultEnvelope } from '../contract/protocol';
 import type { BridgeHost } from '../specs/BridgeHost.nitro';
 import type { BridgeState } from '../specs/BridgeState.nitro';
 import type { BridgeStreams } from '../specs/BridgeStreams.nitro';
 import { diagnostics } from './diagnostics';
 import { toEnvelopeNumber } from './envelopeNumbers';
-import type { BridgeTransport, ConnectResult, JsDispatcher, StateSnapshotEntry } from './transport';
+import type {
+  BridgeTransport,
+  ConnectResult,
+  JsDispatcher,
+  MemberHashes,
+  NativeProvidedEntry,
+  ReadinessEnvelope,
+  StateSnapshotEntry,
+} from './transport';
+import { wireScope } from './wireScope';
 
 // ---- AnyMap helpers ---------------------------------------------------------
 
@@ -32,7 +40,7 @@ function envelopeToMap(env: CallEnvelope): Record<string, unknown> {
     member: env.member,
     correlationId: env.correlationId,
     epoch: env.epoch,
-    scope: env.scope as unknown,
+    scope: wireScope(env.scope) as unknown,
   };
   if (env.payload !== undefined) {
     map.payload = env.payload;
@@ -83,14 +91,34 @@ function resultToMap(res: ResultEnvelope): Record<string, unknown> {
   };
   if (res.contractId !== undefined) map.contractId = res.contractId;
   if (res.member !== undefined) map.member = res.member;
-  if (res.scope !== undefined) map.scope = res.scope;
+  if (res.scope !== undefined) map.scope = wireScope(res.scope);
   if (res.details !== undefined) map.details = res.details;
   return map;
 }
 
+/**
+ * Read a host `memberHashes` map. Anything other than a non-empty plain object whose
+ * values are all strings means "no member info" (undefined); never throws. An empty map
+ * is the same as a missing one: supports() can only ever answer about a member, and a
+ * host that declares none has told JS nothing about any of them. The copy has a null
+ * prototype so keys like `constructor` or `__proto__` are plain data.
+ */
+function parseMemberHashes(raw: unknown): MemberHashes | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  const out = Object.create(null) as Record<string, string>;
+  for (const key of keys) {
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value !== 'string') return undefined;
+    out[key] = value;
+  }
+  return Object.freeze(out);
+}
+
 /** Deserialize a plain object from the native side back to a CallEnvelope. */
-function mapToEnvelope(map: Record<string, unknown>): CallEnvelope {
-  return {
+function mapToEnvelope(map: Record<string, unknown>): ReadinessEnvelope {
+  const env: ReadinessEnvelope = {
     op: map.op as CallEnvelope['op'],
     contractId: map.contractId as string,
     member: map.member as string,
@@ -104,6 +132,10 @@ function mapToEnvelope(map: Record<string, unknown>): CallEnvelope {
     sticky: map.sticky as boolean | undefined,
     seq: toEnvelopeNumber(map.seq),
   };
+  // Native readiness deltas (op 'provide') may carry the host's member hashes (G-05).
+  const memberHashes = parseMemberHashes(map.memberHashes);
+  if (memberHashes !== undefined) env.memberHashes = memberHashes;
+  return env;
 }
 
 // ---- NitroBridgeTransport ---------------------------------------------------
@@ -207,14 +239,18 @@ export class NitroBridgeTransport implements BridgeTransport {
     });
 
     const rawNativeProvided = (result.nativeProvided as unknown[] | undefined) ?? [];
-    const nativeProvided = rawNativeProvided.map((entry) => {
+    const nativeProvided = rawNativeProvided.map((entry): NativeProvidedEntry => {
       const e = entry as Record<string, unknown>;
-      return {
+      const parsed: NativeProvidedEntry = {
         contractId: (e.contractId as string | undefined) ?? '',
         scope: (e.scope as CallEnvelope['scope'] | undefined) ?? {
           kind: 'global' as const,
         },
       };
+      // Newer hosts declare per-member hashes (G-05); older ones send none.
+      const memberHashes = parseMemberHashes(e.memberHashes);
+      if (memberHashes !== undefined) parsed.memberHashes = memberHashes;
+      return parsed;
     });
 
     return { epoch, snapshot, nativeProvided };

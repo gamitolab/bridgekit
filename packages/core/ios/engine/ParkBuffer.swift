@@ -16,8 +16,15 @@ internal final class ParkBuffer {
         let scopeKey: String
     }
 
+    private struct Waiter {
+        let cont: OnceContinuationResult<Bool>
+        /// True for a JS→native invoke parked by one JS runtime: the epoch swap fails
+        /// it, its caller is gone. A native awaitProvided survives the swap (B-15).
+        let failsOnEpochSwap: Bool
+    }
+
     // Guarded by the engine NSRecursiveLock (Router holds it around all park/unpark/failAll calls).
-    private var waiters: [ParkKey: [OnceContinuationResult<Bool>]] = [:]
+    private var waiters: [ParkKey: [Waiter]] = [:]
 
     // MARK: - registerWaiter
 
@@ -28,17 +35,29 @@ internal final class ParkBuffer {
     internal func registerWaiter(
         contractId: String,
         scope: Scope,
-        cont: OnceContinuationResult<Bool>
+        cont: OnceContinuationResult<Bool>,
+        failsOnEpochSwap: Bool = false
     ) -> Bool {
         let key = ParkKey(contractId: contractId, scopeKey: scope.serialized())
         var list = waiters[key] ?? []
-        list = list.filter { !$0.isConsumed }
+        list = list.filter { !$0.cont.isConsumed }
         if list.count >= ParkBuffer.MAX_PARKED {
             return false
         }
-        list.append(cont)
+        list.append(Waiter(cont: cont, failsOnEpochSwap: failsOnEpochSwap))
         waiters[key] = list
         return true
+    }
+
+    // MARK: - removeWaiter
+
+    /// A waiter left on its own (timeout). Drops it, and its key when it was the
+    /// last one, so park/timeout cycles on many distinct scopes do not grow the map.
+    internal func removeWaiter(contractId: String, scope: Scope, cont: OnceContinuationResult<Bool>) {
+        let key = ParkKey(contractId: contractId, scopeKey: scope.serialized())
+        guard let list = waiters[key] else { return }
+        let kept = list.filter { $0.cont !== cont && !$0.cont.isConsumed }
+        waiters[key] = kept.isEmpty ? nil : kept
     }
 
     // MARK: - unpark
@@ -47,8 +66,8 @@ internal final class ParkBuffer {
     internal func unpark(contractId: String, scope: Scope) {
         let key = ParkKey(contractId: contractId, scopeKey: scope.serialized())
         guard let list = waiters.removeValue(forKey: key) else { return }
-        for cont in list {
-            cont.resume(returning: true)
+        for waiter in list {
+            waiter.cont.resume(returning: true)
         }
     }
 
@@ -61,8 +80,8 @@ internal final class ParkBuffer {
         }
         for key in matchingKeys {
             guard let list = waiters.removeValue(forKey: key) else { continue }
-            for cont in list {
-                cont.resume(returning: true)
+            for waiter in list {
+                waiter.cont.resume(returning: true)
             }
         }
     }
@@ -73,22 +92,31 @@ internal final class ParkBuffer {
     internal func failAll(contractId: String, scope: Scope) {
         let key = ParkKey(contractId: contractId, scopeKey: scope.serialized())
         guard let list = waiters.removeValue(forKey: key) else { return }
-        for cont in list {
-            cont.resume(returning: false)
+        for waiter in list {
+            waiter.cont.resume(returning: false)
         }
     }
 
-    // MARK: - failAllPending (epoch swap)
+    // MARK: - failEpochBoundWaiters (epoch swap)
 
-    /// Fail all parked ops across all contracts — called during epoch swap.
-    internal func failAllPending() {
-        for (_, list) in waiters {
-            for cont in list {
-                cont.resume(returning: false)
+    /// Epoch swap: fail the JS→native invokes parked by the previous JS runtime.
+    /// Native awaitProvided waiters stay parked until provided or their own timeout.
+    internal func failEpochBoundWaiters() {
+        for (key, list) in waiters {
+            var kept: [Waiter] = []
+            for waiter in list {
+                if waiter.failsOnEpochSwap {
+                    waiter.cont.resume(returning: false)
+                } else if !waiter.cont.isConsumed {
+                    kept.append(waiter)
+                }
             }
+            waiters[key] = kept.isEmpty ? nil : kept
         }
-        waiters.removeAll()
     }
+
+    /// Number of (contract, scope) keys with parked waiters (tests and dump).
+    internal var keyCount: Int { waiters.count }
 
     // MARK: - dump
 

@@ -27,6 +27,7 @@ export type { BridgeCallOpts } from './runtime/bridgekit';
 
 // ---- Runtime ---------------------------------------------------------------
 export { BridgeKitJs, getAmbientScope, setAmbientScope } from './runtime/bridgekit';
+export type { FireDroppedEvent, FireDroppedListener } from './runtime/diagnostics';
 export { diagnostics, setBridgeKitDevTracing } from './runtime/diagnostics';
 export { LoopbackTransport } from './runtime/loopbackTransport';
 export { NitroBridgeTransport } from './runtime/nitroTransport';

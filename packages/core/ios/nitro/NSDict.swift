@@ -23,7 +23,17 @@ enum NSDict {
         return out
     }
 
-    /// Top-level NSNull or nil drops the key, as before.
+    /// Top-level keys whose null is the payload itself: `value` in ok result
+    /// envelopes (invoke, invokeSync, state read/write) and `v` in stream values
+    /// and state changes. Their null must reach JS as an explicit null; a missing
+    /// key made JS reject a `t.nullable` result with INCOMPATIBLE_CONTRACT.
+    static let nullPayloadKeys: Set<String> = ["value", "v"]
+
+    /// A top-level NSNull or nil keeps its key, as a plain nil, only for
+    /// ``nullPayloadKeys``. Any other top-level null still drops the key, as
+    /// before: envelope metadata (contractId, member, scope, details…) reaches
+    /// JS as absent, and JS may test it with `=== undefined`. A key that is not
+    /// there at all stays absent (a state "gone" notification has no `v`).
     ///
     /// Nested NSNull, and nil boxed in `Any`, become a plain nil that keeps its
     /// array slot or dictionary key; nested containers become `[Any?]` and
@@ -32,8 +42,12 @@ enum NSDict {
     static func toMap(_ dict: [AnyHashable: Any]) -> [String: Any?] {
         var out: [String: Any?] = [:]
         for (key, value) in dict {
-            guard let k = key as? String, let normalized = normalize(value) else { continue }
-            out[k] = normalized
+            guard let k = key as? String else { continue }
+            if let normalized = normalize(value) {
+                out[k] = normalized
+            } else if nullPayloadKeys.contains(k) {
+                out.updateValue(nil, forKey: k)
+            }
         }
         return out
     }

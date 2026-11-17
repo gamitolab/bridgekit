@@ -13,9 +13,17 @@
 // ---------------------------------------------------------------------------
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { CliError } from './cliError.js';
 import {
@@ -45,8 +53,15 @@ const ALLOWED_SPECIFIER_REGEX = /^@gamitolab\/bridgekit\/contract/;
  * Loader threat model:
  * - CLI-08: accidental contract stdout/stderr noise cannot corrupt codegen because
  *   token JSON travels on out-of-band fd 3, not stdout.
- * - CLI-09: side-effecting local imports are blocked by rejecting relative import,
- *   export, dynamic import(), and require() specifiers before worker execution.
+ * - CLI-09: side-effecting local imports are blocked before worker execution. A
+ *   contract file may import only '@gamitolab/bridgekit/contract' and relative
+ *   *fragments*: `.ts` files that obey the same rule, recursively. Every relative
+ *   specifier (import, export-from, dynamic import(), require()) must resolve,
+ *   after symlinks, to an existing `.ts` file inside the project root (the
+ *   directory `generate` runs from) and outside node_modules; anything else
+ *   (packages, node: builtins, `.js` specifiers, directories, escapes through
+ *   `..` or symlinks) is rejected before any contract code runs. This lets two
+ *   contracts share a schema fragment without letting a contract pull in app code.
  * - Non-goal: maliciously-authored contract files. This loader executes the
  *   contract with import(), so contract code is arbitrary code. A malicious
  *   contract can reach raw file descriptors through Node internals (for example
@@ -55,12 +70,54 @@ const ALLOWED_SPECIFIER_REGEX = /^@gamitolab\/bridgekit\/contract/;
  */
 
 /**
- * Scan import statements in a .ts file and fail if any import is not:
- * - '@gamitolab/bridgekit/contract'
- *
- * Returns violation messages in file:line format.
+ * Resolve a relative specifier the way the loader worker does: an explicit `.ts`
+ * path, or an extensionless path that names an existing `.ts` file.
  */
-function checkFilePurity(filePath: string): string[] {
+function resolveFragment(fromFile: string, specifier: string): string | null {
+  if (/\.(?:js|mjs|cjs|json)$/.test(specifier)) return null;
+  const base = resolve(dirname(fromFile), specifier);
+  const candidate = specifier.endsWith('.ts') ? base : `${base}.ts`;
+  try {
+    return statSync(candidate).isFile() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInside(root: string, filePath: string): boolean {
+  const rel = relative(root, filePath);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/**
+ * Check a contract file and every relative fragment it reaches. Returns violation
+ * messages in file:line format; an empty list means the whole import graph is pure.
+ */
+function checkContractPurity(contractFile: string, projectRoot: string): string[] {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(projectRoot);
+  } catch {
+    return [`${projectRoot}: project root does not exist`];
+  }
+  const violations: string[] = [];
+  const visited = new Set<string>();
+  const pending = [contractFile];
+  while (pending.length > 0) {
+    const file = pending.pop() as string;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    violations.push(...checkFilePurity(file, realRoot, pending));
+  }
+  return violations;
+}
+
+/**
+ * Scan import statements in a .ts file and fail if any import is not
+ * '@gamitolab/bridgekit/contract' or a pure relative fragment. Resolved fragments
+ * are pushed onto `pending` so the caller checks them too.
+ */
+function checkFilePurity(filePath: string, realRoot: string, pending: string[]): string[] {
   const violations: string[] = [];
   let source: string;
   try {
@@ -71,14 +128,33 @@ function checkFilePurity(filePath: string): string[] {
 
   for (const match of findImportSpecifiers(source)) {
     const line = lineNumberForOffset(source, match.index);
+    const at = `${filePath}:${line}: purity violation —`;
     if (match.specifier.startsWith('.')) {
-      violations.push(
-        `${filePath}:${line}: purity violation — relative import '${match.specifier}' is not allowed`,
-      );
+      const resolved = resolveFragment(filePath, match.specifier);
+      if (resolved === null) {
+        violations.push(
+          `${at} relative import '${match.specifier}' does not resolve to a .ts file (use an extensionless or .ts specifier)`,
+        );
+        continue;
+      }
+      let real: string;
+      try {
+        real = realpathSync(resolved);
+      } catch {
+        violations.push(`${at} relative import '${match.specifier}' cannot be resolved`);
+        continue;
+      }
+      if (!isInside(realRoot, real)) {
+        violations.push(
+          `${at} relative import '${match.specifier}' resolves outside the project root ${realRoot}`,
+        );
+      } else if (real.split(sep).includes('node_modules')) {
+        violations.push(`${at} relative import '${match.specifier}' resolves into node_modules`);
+      } else {
+        pending.push(real);
+      }
     } else if (!ALLOWED_SPECIFIER_REGEX.test(match.specifier)) {
-      violations.push(
-        `${filePath}:${line}: purity violation — disallowed import '${match.specifier}'`,
-      );
+      violations.push(`${at} disallowed import '${match.specifier}'`);
     }
   }
 
@@ -226,7 +302,15 @@ try {
  * Load all BridgeContract tokens from a .ts contract file.
  * Enforces the purity rule before loading.
  */
-export async function loadContractsFromFile(filePath: string): Promise<RawContractToken[]> {
+export interface LoadContractsOptions {
+  /** Relative fragments must resolve inside this directory. Defaults to process.cwd(). */
+  projectRoot?: string;
+}
+
+export async function loadContractsFromFile(
+  filePath: string,
+  options: LoadContractsOptions = {},
+): Promise<RawContractToken[]> {
   if (!isAbsolute(filePath)) {
     filePath = resolve(process.cwd(), filePath);
   }
@@ -234,8 +318,8 @@ export async function loadContractsFromFile(filePath: string): Promise<RawContra
     throw new CliError(`Contract file not found: ${filePath}`);
   }
 
-  // Purity check (runs in parent, no import needed)
-  const violations = checkFilePurity(filePath);
+  // Purity check over the whole relative import graph (runs in parent, no import needed)
+  const violations = checkContractPurity(filePath, options.projectRoot ?? process.cwd());
   if (violations.length > 0) {
     throw new CliError(
       `Purity rule violation in contract file(s):\n${violations.map((v) => `  ${v}`).join('\n')}`,

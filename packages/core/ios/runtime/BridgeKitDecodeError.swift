@@ -57,7 +57,10 @@ public func bridgeKitThrow<T>(path: String, expectedType: String, actualValue: A
     throw BridgeKitDecodeError(path: path, expectedType: expectedType, actualValue: actualValue)
 }
 
-/// Makes decode failures observable when a non-throwing generated surface cannot propagate them.
+/// Makes decode failures observable when a non-throwing generated surface cannot
+/// propagate them: counted in BridgeKitDiagnostics.decodeFailureCount and traced
+/// (op "decode", member = context, code VALIDATION_FAILED) when dev tracing is on.
 public func bridgeKitReportDecodeError(_ error: Error, context: String) {
-    print("[bridgekit] decode failure in \(context): \(error)")
+    BridgeKitDiagnostics.recordDecodeFailure()
+    BridgeKitDiagnostics.trace(op: "decode", contractId: "", member: context, code: "VALIDATION_FAILED")
 }
