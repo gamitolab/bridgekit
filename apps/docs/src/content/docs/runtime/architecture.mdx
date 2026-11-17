@@ -81,8 +81,8 @@ The JS runtime can be recreated during the app's life, so `connectDispatcher` is
 swap**. Each connect takes a new, increasing epoch id and supersedes the previous dispatcher:
 prior-epoch stream pumps are cancelled, JS-provided contracts are marked unprovided until the
 new bundle registers them, and requests carrying an old epoch are rejected with
-`BRIDGE_NOT_READY`, and native→JS calls still waiting on the old runtime fail at once with
-`BRIDGE_NOT_READY` instead of waiting for their timeout. The connect returns a **state
+`BRIDGE_NOT_READY`. On iOS, native→JS calls still waiting on the old runtime fail at once
+with `BRIDGE_NOT_READY`; on Android they wait for their call timeout. The connect returns a **state
 snapshot** (and, from iOS hosts, each native contract's member hashes for `supports()`) so JS
 mirrors start from native values. There is **one JS runtime per process**: a second dispatcher
 replaces the first. Nothing re-subscribes for you; native code that must react to a reload uses

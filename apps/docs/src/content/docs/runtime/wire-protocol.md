@@ -61,7 +61,7 @@ call failed and where.
 | Code | Meaning |
 |---|---|
 | `CONTRACT_NOT_PROVIDED` | No provider for `(contract, scope)` within the readiness timeout, or the native binding closed or was replaced (open streams end with it). |
-| `METHOD_NOT_FOUND` | The provider does not have that member (for example a newer JS calling an older Android host). |
+| `METHOD_NOT_FOUND` | The provider does not have that member (for example a newer JS calling an older host). An unknown stream member ends with it on iOS and with `PROVIDER_ERROR` on Android. |
 | `INCOMPATIBLE_CONTRACT` | Contract hashes differ and strict checking is on. Strict checking is internal and off on every runtime, so this code is not returned by default. |
 | `NOT_PROVIDER` | JS tried to write state that native owns (single-writer). |
 | `TIMEOUT` | The call exceeded its call timeout. |

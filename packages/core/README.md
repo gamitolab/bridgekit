@@ -616,8 +616,10 @@ the park buffer, the state store and the `BridgeKitDiagnostics` counters. Log it
 where you need it. `BridgeKitDiagnostics` exists on both platforms: dev tracing
 (on in debug builds) of every call as an
 `op|contract|member|scope|code|durMs|epoch` line (Logcat on Android, `os.Logger`
-on iOS), and counters for calls, errors, stream drops and fire failures
-(`dumpCounters()`, `reset()`).
+on iOS), and counters printed by `dumpCounters()` (`reset()` clears them).
+iOS counts calls, errors, stream drops and fire failures. Android counts the
+stream values it drops on the JS→native path; its fire-failure counter exists but
+nothing increments it yet.
 
 ---
 

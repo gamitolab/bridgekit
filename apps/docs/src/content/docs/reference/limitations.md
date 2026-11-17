@@ -78,7 +78,8 @@ These are properties of the wire format, shared by both platforms — not roadma
   (nothing measures or enforces this).
 - **Stream buffers.** Delivery behind a slow consumer is bounded at 64 values and drops
   the oldest first, on both platforms and for a JS `for await` consumer. Drops are counted
-  (`dump().streamDrops` in JS, `BridgeKitDiagnostics.dropCount` natively).
+  (`dump().streamDrops` in JS, `BridgeKitDiagnostics.dropCount` on iOS; Android counts the
+  JS→native path only).
 - **Readiness timeout defaults to 5000 ms.** JS callers can override it per call
   (`awaitProvided(C, { timeoutMs })`); the native engines' value is not
   configurable. The native `awaitProvided` (Kotlin and Swift) defaults to 30 s.
@@ -102,8 +103,8 @@ A few state/epoch edge cases to keep in mind:
 - State status: `'initial'` only before the bridge connects, `'unprovided'` once connected
   with no provider, `'stale'` while a replacement may follow or JS reconnects. The hooks and
   the handle apply the same rule.
-- A native→JS call in flight when JS reloads fails at once with `BRIDGE_NOT_READY`
-  instead of waiting for its timeout.
+- On iOS, a native→JS call in flight when JS reloads fails at once with `BRIDGE_NOT_READY`.
+  On Android it waits for its call timeout.
 - Stream replay (`latestOnly` / `sticky`) lasts only while the stream is open.
   Values that must survive a provider rebind or a JS reload belong in state.
 

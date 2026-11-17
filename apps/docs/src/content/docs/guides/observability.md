@@ -70,7 +70,7 @@ diagnostics.onFireDropped(({ contractId, member, code, message }) => {
 });
 ```
 
-Natively, failed fires count in `BridgeKitDiagnostics.fireFailCount`.
+On iOS, failed native→JS fires count in `BridgeKitDiagnostics.fireFailCount`.
 
 Every call envelope carries a `correlationId`, but the trace lines above do not print it.
 

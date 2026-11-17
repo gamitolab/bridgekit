@@ -114,7 +114,8 @@ reloads. Anything that must survive those belongs in **state**.
 Buffering does not depend on these options. Stream delivery is bounded at 64 values
 behind a slow consumer and drops the oldest value first, on both native platforms and for
 a JS consumer that iterates with `for await`. Drops are counted: `dump().streamDrops` in
-JS, `BridgeKitDiagnostics.dropCount` natively.
+JS and `BridgeKitDiagnostics.dropCount` on iOS. Android counts in `dropCount` the values it
+drops on the JS→native path.
 
 Closing or replacing a native binding ends every stream open on it with one
 `CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again: a new subscription

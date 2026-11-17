@@ -107,8 +107,8 @@ its own; nothing else is affected:
 | `Void` | dropped, warned and reported through `diagnostics.onFireDropped` |
 | `State` | no error; the host never writes the key, so JS keeps the contract's initial value |
 
-An unknown stream member ends with `METHOD_NOT_FOUND` on iOS. Older Android engines end it
-with `PROVIDER_ERROR`; see the release notes.
+An unknown stream member ends with `METHOD_NOT_FOUND` on iOS and with `PROVIDER_ERROR` on
+Android.
 
 A changed signature is worse than a missing member: the call reaches the provider and fails
 to decode (`VALIDATION_FAILED`), or decodes into the wrong shape. That is why
