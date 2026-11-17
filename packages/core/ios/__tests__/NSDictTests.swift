@@ -65,12 +65,66 @@ final class NSDictTests: XCTestCase {
         XCTAssertNil(pair[0] ?? nil)
     }
 
-    func test_toMap_topLevelNSNull_dropsKey() {
-        let ns: NSDictionary = ["gone": NSNull(), "kept": "v"]
+    func test_toMap_topLevelNSNull_dropsMetadataKey() {
+        let ns: NSDictionary = ["details": NSNull(), "contractId": NSNull(), "kept": "v"]
         let map = NSDict.toMap(ns as! [AnyHashable: Any])
 
-        XCTAssertFalse(map.keys.contains("gone"))
+        XCTAssertFalse(map.keys.contains("details"))
+        XCTAssertFalse(map.keys.contains("contractId"))
         XCTAssertEqual(map["kept"] as? String, "v")
+    }
+
+    // G: a top-level nil payload must reach JS as an explicit null, not as a
+    // missing key ({ok: true} made a t.nullable result fail INCOMPATIBLE_CONTRACT).
+
+    func test_toMap_okEnvelopeWithNilValue_keepsValueAsPresentNil() {
+        // What the engine's mapToNS hands the seam for Router.okEnv(nil).
+        let ns: NSDictionary = ["ok": true, "value": NSNull()]
+        let map = NSDict.toMap(ns as! [AnyHashable: Any])
+
+        XCTAssertTrue(map.keys.contains("value"))
+        XCTAssertNil(map["value"] ?? nil)
+        XCTAssertFalse((map["value"] ?? nil) is NSNull)
+        XCTAssertEqual(map["ok"] as? Bool, true)
+    }
+
+    func test_toMap_streamOrStateValueWithNilV_keepsVAsPresentNil() {
+        let ns: NSDictionary = ["v": NSNull()]
+        let map = NSDict.toMap(ns as! [AnyHashable: Any])
+
+        XCTAssertEqual(Array(map.keys), ["v"])
+        XCTAssertNil(map["v"] ?? nil)
+    }
+
+    func test_toMap_swiftNilPayload_keepsKeyToo() {
+        // Same envelope when the bridged dictionary hands back Swift values.
+        let source: [AnyHashable: Any] = ["ok": true, "value": Optional<Any>.none as Any]
+        let map = NSDict.toMap(source)
+
+        XCTAssertTrue(map.keys.contains("value"))
+        XCTAssertNil(map["value"] ?? nil)
+    }
+
+    func test_toMap_absentV_staysAbsent() {
+        // A state "gone" notification has no "v"; JS reads undefined as stale.
+        let ns: NSDictionary = ["status": "gone"]
+        let map = NSDict.toMap(ns as! [AnyHashable: Any])
+
+        XCTAssertFalse(map.keys.contains("v"))
+        XCTAssertEqual(map["status"] as? String, "gone")
+    }
+
+    func test_toMap_connectSnapshotEntryWithNilV_keepsV() throws {
+        let ns: NSDictionary = [
+            "epoch": 3,
+            "nativeState": [["contractId": "c", "key": "k", "v": NSNull()] as NSDictionary] as NSArray,
+        ]
+        let map = NSDict.toMap(ns as! [AnyHashable: Any])
+
+        let entries = try XCTUnwrap(map["nativeState"] as? [Any?])
+        let entry = try XCTUnwrap(entries[0] as? [String: Any?])
+        XCTAssertTrue(entry.keys.contains("v"))
+        XCTAssertNil(entry["v"] ?? nil)
     }
 
     // MARK: fromMap (AnyMap side → seam NSDictionary)

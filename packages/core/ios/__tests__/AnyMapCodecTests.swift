@@ -169,4 +169,35 @@ final class AnyMapCodecTests: XCTestCase {
             return XCTFail("payload.list[0] must be null")
         }
     }
+
+    // MARK: G top-level null payload, native → JS
+
+    // Scenario 14: an ok envelope whose value is nil reaches JS with value: null
+    func test_okEnvelopeWithNilValue_reachesJsAsExplicitNull() throws {
+        let seam: NSDictionary = ["ok": true, "value": NSNull()]
+        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+
+        XCTAssertTrue(anyMap.contains(key: "value"))
+        XCTAssertTrue(anyMap.isNull(key: "value"))
+        XCTAssertTrue(anyMap.getBoolean(key: "ok"))
+    }
+
+    // Scenario 15: a stream value / state change / state read { v: nil } keeps v: null
+    func test_nilV_reachesJsAsExplicitNull() throws {
+        let seam: NSDictionary = ["v": NSNull()]
+        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+
+        XCTAssertTrue(anyMap.contains(key: "v"))
+        XCTAssertTrue(anyMap.isNull(key: "v"))
+    }
+
+    // Scenario 16: metadata nulls and a missing v stay absent, as JS expects today
+    func test_metadataNullsAndMissingV_stayAbsent() throws {
+        let seam: NSDictionary = ["ok": false, "code": "X", "details": NSNull(), "status": "gone"]
+        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+
+        XCTAssertFalse(anyMap.contains(key: "details"))
+        XCTAssertFalse(anyMap.contains(key: "v"))
+        XCTAssertFalse(anyMap.contains(key: "value"))
+    }
 }
