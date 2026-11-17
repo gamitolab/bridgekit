@@ -234,7 +234,7 @@ function isOptionalSchema(schema: AnySchema): schema is OptionalSchema {
  * t.optional() of one of those. Agrees with validate(schema, null) except for oneOf,
  * whose null travels inside the `@v` envelope, never bare.
  */
-function admitsBareNull(schema: AnySchema): boolean {
+export function admitsBareNull(schema: AnySchema): boolean {
   switch (schema.kind) {
     case 'nullable':
     case 'json':
@@ -244,6 +244,16 @@ function admitsBareNull(schema: AnySchema): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Read a top-level value that a host may have dropped. The iOS Nitro layer drops a
+ * top-level nil key (ios/nitro/NSDict.swift `toMap`), so a provider's nil arrives as
+ * a missing value. Missing reads as null when the schema admits a bare null; otherwise
+ * it stays undefined for the caller to treat as absent (optional) or as an error.
+ */
+export function readDroppedTopLevel(schema: AnySchema, value: unknown): unknown {
+  return value === undefined && admitsBareNull(schema) ? null : value;
 }
 
 function encodeCollectionItem(schema: AnySchema, value: unknown): unknown {

@@ -1,7 +1,14 @@
 // BridgeKitJs — main JS-side bridge instance.
 // Wires transport + dispatcher + registry + mirrors + typed proxy.
 
-import { decode, decodeErrorPath, encode, sanitizeAny, validate } from '../contract/codec';
+import {
+  decode,
+  decodeErrorPath,
+  encode,
+  readDroppedTopLevel,
+  sanitizeAny,
+  validate,
+} from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
 import { isMarkerDescriptor } from '../contract/contract';
 import type {
@@ -76,6 +83,33 @@ function _encodePayload(
  * that fails to decode, or decodes but fails validate(), throws VALIDATION_FAILED
  * with the field path instead of a raw TypeError or a silently coerced value.
  */
+/** Whether a top-level value of this schema may legitimately be absent (void, optional). */
+function _mayBeAbsent(schema: AnySchema): boolean {
+  return schema.kind === 'void' || schema.kind === 'optional';
+}
+
+/**
+ * The result value of a successful envelope. A missing value is a provider nil the iOS
+ * Nitro seam dropped: it reads as null when the schema admits null. Otherwise a
+ * non-void, non-optional result must carry a value; undefined means the provider
+ * encoded nothing, likely a codegen mismatch.
+ */
+function _readResultValue(
+  schema: AnySchema,
+  value: unknown,
+  contractId: string,
+  member: string,
+): unknown {
+  const read = readDroppedTopLevel(schema, value);
+  if (read === undefined && !_mayBeAbsent(schema)) {
+    throw createBridgeError(
+      'INCOMPATIBLE_CONTRACT',
+      `[bridgekit] provider returned no value for member '${member}' (contractId: ${contractId}) — likely a codegen/contract mismatch`,
+    );
+  }
+  return read;
+}
+
 function _decodeAndValidateInbound(
   schema: AnySchema,
   value: unknown,
@@ -671,20 +705,9 @@ export class BridgeKitJs {
                 });
               }
               if ('result' in methodDesc && methodDesc.result) {
-                // A non-void, non-optional result must carry a value.
-                // undefined means the provider encoded nothing — likely a codegen mismatch.
                 const schema = methodDesc.result;
-                if (
-                  result.value === undefined &&
-                  schema.kind !== 'void' &&
-                  schema.kind !== 'optional'
-                ) {
-                  throw createBridgeError(
-                    'INCOMPATIBLE_CONTRACT',
-                    `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
-                  );
-                }
-                return _decodeAndValidateInbound(schema, result.value, desc.id, prop, scope);
+                const value = _readResultValue(schema, result.value, desc.id, prop);
+                return _decodeAndValidateInbound(schema, value, desc.id, prop, scope);
               }
               if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                 if (result.value === undefined) {
@@ -830,19 +853,9 @@ export class BridgeKitJs {
                   });
                 }
                 if ('result' in methodDesc && methodDesc.result) {
-                  // A non-void, non-optional result must carry a value.
                   const schema = methodDesc.result;
-                  if (
-                    res.value === undefined &&
-                    schema.kind !== 'void' &&
-                    schema.kind !== 'optional'
-                  ) {
-                    throw createBridgeError(
-                      'INCOMPATIBLE_CONTRACT',
-                      `[bridgekit] provider returned no value for member '${prop}' (contractId: ${desc.id}) — likely a codegen/contract mismatch`,
-                    );
-                  }
-                  return _decodeAndValidateInbound(schema, res.value, desc.id, prop, scope);
+                  const value = _readResultValue(schema, res.value, desc.id, prop);
+                  return _decodeAndValidateInbound(schema, value, desc.id, prop, scope);
                 }
                 if (isMarkerDescriptor(methodDesc as unknown as Record<string, unknown>)) {
                   if (res.value === undefined) {
@@ -934,7 +947,13 @@ export class BridgeKitJs {
                   let decoded = value;
                   if (streamDesc.value) {
                     try {
-                      decoded = decode(streamDesc.value, value);
+                      // {v: nil} reaches JS as {} through the iOS Nitro seam: missing is
+                      // null when the schema admits it, and an error unless it may be absent.
+                      const read = readDroppedTopLevel(streamDesc.value, value);
+                      if (read === undefined && !_mayBeAbsent(streamDesc.value)) {
+                        throw new TypeError('stream value is missing');
+                      }
+                      decoded = decode(streamDesc.value, read);
                     } catch (error) {
                       // Never throw out of the transport callback: end this session with a
                       // typed error and release the native stream.
