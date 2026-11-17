@@ -57,7 +57,7 @@ function printHelp(): void {
       '  --platform <k|s>      Target platform: kotlin (default) or swift',
       '  --module <Name>       Swift import module (default: BridgeKit)',
       '  --swift-access <lvl>  Swift access level: internal (default), public or package',
-      '  --header <text|@file> Text placed above the generated marker in every file',
+      '  --header <text|@file> Text placed right after the generated marker line of every file',
       '  --footer <text|@file> Text placed after the last line of every file',
       '',
       'Usage (compat)',
