@@ -127,6 +127,19 @@ final class NSDictTests: XCTestCase {
         XCTAssertNil(entry["v"] ?? nil)
     }
 
+    func test_swiftBoolAcrossSeam_staysSwiftBool() throws {
+        // Engine dictionary → NSDictionary forwarded by BKTransport → toMap.
+        let forwarded = NSDict.fromMap(["ok": true, "value": ["flag": false] as [String: Any?]]) as NSDictionary
+        let map = NSDict.toMap(forwarded as! [AnyHashable: Any])
+
+        let ok = try XCTUnwrap(map["ok"] ?? nil)
+        XCTAssertTrue(type(of: ok) == Bool.self, "got \(type(of: ok))")
+        XCTAssertNil(ok as? Double, "a Swift Bool must not read as a number (Nitro checks Double first)")
+        let value = try XCTUnwrap(map["value"] as? [String: Any?])
+        let flag = try XCTUnwrap(value["flag"] ?? nil)
+        XCTAssertTrue(type(of: flag) == Bool.self, "got \(type(of: flag))")
+    }
+
     // MARK: fromMap (AnyMap side → seam NSDictionary)
 
     func test_fromMap_topLevelNil_becomesNSNull() {

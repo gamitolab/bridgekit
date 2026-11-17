@@ -172,20 +172,29 @@ final class AnyMapCodecTests: XCTestCase {
 
     // MARK: G top-level null payload, native → JS
 
+    // Builds what really reaches AnyMapCodec: the engine's Swift dictionary,
+    // top-level nil as NSNull (NSDict.fromMap does what the engine's mapToNS
+    // does), bridged to the NSDictionary that BKTransport forwards, read back by
+    // NSDict.toMap. An NSDictionary literal would turn Swift Bools into NSNumber,
+    // which Nitro classifies as a number.
+    private func crossSeam(_ env: [String: Any?]) -> [String: Any?] {
+        let forwarded = NSDict.fromMap(env) as NSDictionary
+        return NSDict.toMap(forwarded as! [AnyHashable: Any])
+    }
+
     // Scenario 14: an ok envelope whose value is nil reaches JS with value: null
     func test_okEnvelopeWithNilValue_reachesJsAsExplicitNull() throws {
-        let seam: NSDictionary = ["ok": true, "value": NSNull()]
-        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+        let anyMap = try AnyMapCodec.toAnyMap(crossSeam(["ok": true, "value": nil]))
 
         XCTAssertTrue(anyMap.contains(key: "value"))
         XCTAssertTrue(anyMap.isNull(key: "value"))
-        XCTAssertTrue(anyMap.getBoolean(key: "ok"))
+        XCTAssertTrue(anyMap.isBool(key: "ok"), "ok must cross the seam as a bool")
+        if anyMap.isBool(key: "ok") { XCTAssertTrue(anyMap.getBoolean(key: "ok")) }
     }
 
     // Scenario 15: a stream value / state change / state read { v: nil } keeps v: null
     func test_nilV_reachesJsAsExplicitNull() throws {
-        let seam: NSDictionary = ["v": NSNull()]
-        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+        let anyMap = try AnyMapCodec.toAnyMap(crossSeam(["v": nil]))
 
         XCTAssertTrue(anyMap.contains(key: "v"))
         XCTAssertTrue(anyMap.isNull(key: "v"))
@@ -193,11 +202,32 @@ final class AnyMapCodecTests: XCTestCase {
 
     // Scenario 16: metadata nulls and a missing v stay absent, as JS expects today
     func test_metadataNullsAndMissingV_stayAbsent() throws {
-        let seam: NSDictionary = ["ok": false, "code": "X", "details": NSNull(), "status": "gone"]
-        let anyMap = try AnyMapCodec.toAnyMap(NSDict.toMap(seam as! [AnyHashable: Any]))
+        let anyMap = try AnyMapCodec.toAnyMap(crossSeam([
+            "ok": false, "code": "X", "details": nil, "status": "gone",
+        ]))
 
         XCTAssertFalse(anyMap.contains(key: "details"))
         XCTAssertFalse(anyMap.contains(key: "v"))
         XCTAssertFalse(anyMap.contains(key: "value"))
+    }
+
+    // Scenario 17: a Swift Bool crossing the real seam arrives in JS as a bool,
+    // not as a number, at the top level and nested
+    func test_swiftBoolAcrossSeam_arrivesAsBool() throws {
+        let anyMap = try AnyMapCodec.toAnyMap(crossSeam([
+            "ok": true,
+            "value": ["flag": false, "list": [true] as [Any?]] as [String: Any?],
+        ]))
+
+        XCTAssertTrue(anyMap.isBool(key: "ok"))
+        if anyMap.isBool(key: "ok") { XCTAssertTrue(anyMap.getBoolean(key: "ok")) }
+        let value = anyMap.getObject(key: "value")
+        guard case .bool(let flag)? = value["flag"] else {
+            return XCTFail("value.flag must be a bool, got \(String(describing: value["flag"]))")
+        }
+        XCTAssertFalse(flag)
+        guard case .array(let list)? = value["list"], case .bool(true) = list[0] else {
+            return XCTFail("value.list[0] must be the bool true, got \(String(describing: value["list"]))")
+        }
     }
 }
