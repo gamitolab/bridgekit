@@ -53,12 +53,25 @@ internal class OutboundCallerImpl(
             try {
                 invoke(member, payload)
             } catch (_: Throwable) {
-                // fire-and-forget: errors are swallowed
+                // fire-and-forget: the caller never hears about it, the engine counts it.
+                router.recordFireFailure()
             }
         }
     }
 
     override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? {
+        router.counters.calls.incrementAndGet()
+        try {
+            return invokeUncounted(member, payload)
+        } catch (e: Throwable) {
+            if (e !is kotlinx.coroutines.CancellationException || e is TimeoutCancellationException) {
+                router.counters.errors.incrementAndGet()
+            }
+            throw e
+        }
+    }
+
+    private suspend fun invokeUncounted(member: String, payload: Map<String, Any?>?): Any? {
         // No main-thread guard here on purpose: see MainThreadChecker. This is a
         // suspend function, so running it on Dispatchers.Main yields the thread
         // rather than blocking it. Guarding it rejected the canonical

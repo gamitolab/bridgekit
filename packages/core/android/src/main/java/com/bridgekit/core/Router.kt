@@ -109,7 +109,11 @@ internal class Router(
     // BridgeKitNativeDelegate implementation
     // ============================================================================
 
-    override fun invoke(env: Map<String, Any?>, complete: (Map<String, Any?>) -> Unit) {
+    override fun invoke(env: Map<String, Any?>, completeRaw: (Map<String, Any?>) -> Unit) {
+        val complete: (Map<String, Any?>) -> Unit = { result ->
+            counters.recordCall(result)
+            completeRaw(result)
+        }
         val contractId = env["contractId"] as? String ?: return complete(errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId"))
         val member = env["member"] as? String ?: return complete(errEnv("METHOD_NOT_FOUND", "Missing member"))
         val scope = parseScopeEnv(env)
@@ -134,7 +138,10 @@ internal class Router(
         }
     }
 
-    override fun invokeSync(env: Map<String, Any?>): Map<String, Any?> {
+    override fun invokeSync(env: Map<String, Any?>): Map<String, Any?> =
+        invokeSyncUncounted(env).also { counters.recordCall(it) }
+
+    private fun invokeSyncUncounted(env: Map<String, Any?>): Map<String, Any?> {
         val contractId = env["contractId"] as? String ?: return errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId")
         val member = env["member"] as? String ?: return errEnv("METHOD_NOT_FOUND", "Missing member")
         val scope = parseScopeEnv(env)
@@ -586,6 +593,21 @@ internal class Router(
 
     internal fun getJsCallbacks(): JsDispatcherCallbacks? = jsCallbacks
 
+    /** Counters printed by [dump]; see [EngineCounters]. */
+    internal val counters = EngineCounters()
+
+    /** A native->JS fire-and-forget call failed. */
+    internal fun recordFireFailure() {
+        counters.fireFailures.incrementAndGet()
+        diagnostics.recordFireFail()
+    }
+
+    /** [count] stream values were evicted by a drop-oldest buffer before delivery. */
+    internal fun recordDrops(count: Long) {
+        counters.drops.addAndGet(count)
+        repeat(count.toInt()) { diagnostics.recordDrop() }
+    }
+
     // ---- native->JS calls in flight (B-19) ----------------------------------------
 
     private class OutboundCall(
@@ -808,7 +830,7 @@ internal class Router(
         }
         appendLine(parkBuffer.dump())
         appendLine(stateStore.dump())
-        appendLine(diagnostics.dumpCounters())
+        appendLine(counters.line())
     }
 
     // ============================================================================
