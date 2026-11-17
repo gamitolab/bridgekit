@@ -184,7 +184,7 @@ describe('WS11 state schema boundary', () => {
     int64.transport.emitNative('value', '41');
     int64.transport.emitNative('value', 42);
     expect(int64.mirror.get().value).toBe(41n);
-    expect(int64.mirror.get().error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(int64.mirror.get().error?.code).toBe('VALIDATION_FAILED');
     expect(int64.snapshots).toHaveLength(2);
     int64.transport.emitNative('value', '43');
     expect(int64.mirror.get()).toEqual({ value: 43n, status: 'provided' });
@@ -193,7 +193,7 @@ describe('WS11 state schema boundary', () => {
     number.transport.emitNative('value', 7);
     number.transport.emitNative('value', 'not-a-number');
     expect(number.mirror.get().value).toBe(7);
-    expect(number.mirror.get().error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(number.mirror.get().error?.code).toBe('VALIDATION_FAILED');
     expect(diagnostics.getCounters().errors).toBe(2);
     int64.unsubscribe();
     number.unsubscribe();
@@ -254,7 +254,7 @@ describe('WS11 state schema boundary', () => {
     const mirror = bridgeKit.state(Int64State as BridgeContract<unknown>, 'value');
     const snapshot = mirror.get();
     expect(snapshot.value).toBe(0n);
-    expect(snapshot.error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(snapshot.error?.code).toBe('VALIDATION_FAILED');
     expect(diagnostics.getCounters().errors).toBe(1);
   });
 
@@ -277,7 +277,7 @@ describe('WS11 state schema boundary', () => {
 
     expect(mirror.get().value).toBe(0n);
     expect(mirror.get().status).toBe('stale');
-    expect(mirror.get().error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(mirror.get().error?.code).toBe('VALIDATION_FAILED');
     expect(diagnostics.getCounters().errors).toBe(1);
   });
 
@@ -308,7 +308,7 @@ describe('WS11 state schema boundary', () => {
     binary.transport.emitNative('value', 'AQL/');
     binary.transport.emitNative('value', 42);
     expect(Array.from(binary.mirror.get().value as Uint8Array)).toEqual([1, 2, 255]);
-    expect(binary.mirror.get().error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(binary.mirror.get().error?.code).toBe('VALIDATION_FAILED');
     binary.unsubscribe();
   });
 
@@ -318,7 +318,7 @@ describe('WS11 state schema boundary', () => {
     int64.transport.emitNative('value', '41');
     int64.transport.emitNative('value', '');
     expect(int64.mirror.get().value).toBe(41n);
-    expect(int64.mirror.get().error?.code).toBe('INCOMPATIBLE_CONTRACT');
+    expect(int64.mirror.get().error?.code).toBe('VALIDATION_FAILED');
     int64.unsubscribe();
   });
 

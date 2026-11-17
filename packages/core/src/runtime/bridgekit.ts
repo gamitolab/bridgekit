@@ -958,16 +958,17 @@ export class BridgeKitJs {
                       // Never throw out of the transport callback: end this session with a
                       // typed error and release the native stream.
                       const cause = error instanceof Error ? error.message : String(error);
+                      const path = decodeErrorPath(error) ?? '';
                       if (streamId === null) closeAfterOpen = true;
                       else closeIfNeeded();
                       settleTerminal({
                         ok: false,
                         code: 'VALIDATION_FAILED',
-                        message: `[bridgekit] VALIDATION_FAILED: ${desc.id}.${prop} stream value decode failed: ${cause}`,
+                        message: `[bridgekit] VALIDATION_FAILED: ${desc.id}.${prop} stream value decode failed at path "${path}": ${cause}`,
                         contractId: desc.id,
                         member: prop,
                         scope,
-                        details: { cause },
+                        details: { path, cause },
                       });
                       return;
                     }
