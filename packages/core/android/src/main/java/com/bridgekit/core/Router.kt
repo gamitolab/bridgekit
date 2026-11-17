@@ -203,8 +203,13 @@ internal class Router(
             jsStreamEnds.clear()
 
             // 3. Fail what belonged to the previous bundle: JS->native calls still parked for
-            //    a native provider (B-15; native awaitProvided waits are kept).
+            //    a native provider (B-15; native awaitProvided waits are kept) and native->JS
+            //    calls in flight, which the new runtime will never answer (B-19).
             parkBuffer.failEpochBound()
+            for (call in outboundInFlight.values) {
+                call.deferred.complete(reloadedEnv(call.contractId, call.member, call.scope))
+            }
+            outboundInFlight.clear()
 
             // 4. Mark all JS-provided contracts unprovided + clear scoped readiness keys
             stateStore.markJsContractsUnprovided(jsProvidedContracts.map { it.substringBefore("|") }.toSet())
@@ -580,6 +585,49 @@ internal class Router(
     }
 
     internal fun getJsCallbacks(): JsDispatcherCallbacks? = jsCallbacks
+
+    // ---- native->JS calls in flight (B-19) ----------------------------------------
+
+    private class OutboundCall(
+        val deferred: kotlinx.coroutines.CompletableDeferred<Map<String, Any?>>,
+        val contractId: String,
+        val member: String,
+        val scope: Scope,
+    )
+
+    private val outboundInFlight = ConcurrentHashMap<Long, OutboundCall>()
+    private val outboundIds = AtomicLong(0)
+
+    /**
+     * Track a native->JS call sent through [callbacks] so a reload fails it at once. If the
+     * runtime was already replaced, [deferred] is failed immediately. Returns the id to pass
+     * to [untrackOutbound] when the call ends.
+     */
+    internal fun trackOutbound(
+        callbacks: JsDispatcherCallbacks,
+        deferred: kotlinx.coroutines.CompletableDeferred<Map<String, Any?>>,
+        contractId: String,
+        member: String,
+        scope: Scope,
+    ): Long = synchronized(lock) {
+        val id = outboundIds.incrementAndGet()
+        if (jsCallbacks !== callbacks) {
+            deferred.complete(reloadedEnv(contractId, member, scope))
+        } else {
+            outboundInFlight[id] = OutboundCall(deferred, contractId, member, scope)
+        }
+        id
+    }
+
+    internal fun untrackOutbound(id: Long) {
+        outboundInFlight.remove(id)
+    }
+
+    private fun reloadedEnv(contractId: String, member: String, scope: Scope) = errEnv(
+        "BRIDGE_NOT_READY",
+        "JS runtime reloaded while the call to '$member' on '$contractId' was in flight",
+        contractId, member, scope,
+    )
 
     // ---- JS connection listeners ----------------------------------------------
 

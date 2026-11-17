@@ -133,4 +133,47 @@ class ReadinessEpochEngineTest {
         assertEquals(BridgeValue.Available(2.0), router.stateStore.read("native.state", Scope.Global, "level", null))
         assertEquals(true, router.isProvided("native.state", Scope.Global))
     }
+
+    // ---- B-19 -------------------------------------------------------------------------
+
+    private fun neverAnswering(onInvoke: () -> Unit = {}) = JsDispatcherCallbacks(
+        onInvoke = { _, _ -> onInvoke() }, // never completes
+        onStreamOpen = {},
+        onStreamClose = {},
+        onStateWrite = {},
+    )
+
+    private suspend fun expectReloadFailure(call: suspend () -> Any?): BridgeKitException {
+        val error = runCatching { withTimeout(2_000) { call() } }.exceptionOrNull()
+        assertTrue("expected BridgeKitException, got $error", error is BridgeKitException)
+        return error as BridgeKitException
+    }
+
+    @Test
+    fun `B-19 an in-flight native-to-JS call fails fast with BRIDGE_NOT_READY on reload`() = runBlocking {
+        val router = newRouter()
+        router.connectDispatcher(emptyMap(), neverAnswering())
+        val caller = OutboundCallerImpl("js.slow", Scope.Global, router, readinessTimeoutMs = 1_000, callTimeoutMs = 10_000)
+
+        val call = async(Dispatchers.Default) { expectReloadFailure { caller.invoke("compute", null) } }
+        Thread.sleep(50) // in flight
+        router.connectDispatcher(emptyMap(), StubJsDispatcher().asCallbacks())
+
+        val error = call.await()
+        assertEquals("BRIDGE_NOT_READY", error.code)
+    }
+
+    @Test
+    fun `B-19 a reload during the JS dispatch itself still fails the call fast`() = runBlocking {
+        val router = newRouter()
+        router.connectDispatcher(
+            emptyMap(),
+            neverAnswering { router.connectDispatcher(emptyMap(), StubJsDispatcher().asCallbacks()) },
+        )
+        val caller = OutboundCallerImpl("js.slow", Scope.Global, router, readinessTimeoutMs = 1_000, callTimeoutMs = 10_000)
+
+        val error = expectReloadFailure { caller.invoke("compute", null) }
+
+        assertEquals("BRIDGE_NOT_READY", error.code)
+    }
 }

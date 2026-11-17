@@ -70,6 +70,9 @@ internal class OutboundCallerImpl(
         val env = buildEnvelope("invoke", member, payload)
         val result = CompletableDeferred<Map<String, Any?>>()
 
+        // Tracked before dispatch, so a reload during or after onInvoke fails it at once (B-19).
+        val trackingId = router.trackOutbound(callbacks, result, contractId, member, scope)
+
         callbacks.onInvoke(env) { ok, err ->
             if (err != null) {
                 result.complete(
@@ -84,6 +87,8 @@ internal class OutboundCallerImpl(
             withTimeout(callTimeoutMs) { result.await() }
         } catch (_: TimeoutCancellationException) {
             throw BridgeKitException("TIMEOUT", "JS call to '$member' on '$contractId' timed out after ${callTimeoutMs}ms", contractId, member, scope)
+        } finally {
+            router.untrackOutbound(trackingId)
         }
 
         if (raw["ok"] == true) return raw["value"]
