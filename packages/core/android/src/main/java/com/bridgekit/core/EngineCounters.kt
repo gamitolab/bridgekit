@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicLong
  * - drops: values a consumer never received because a 64-entry drop-oldest stream buffer
  *   evicted them (one drop = one value), in either direction.
  * - fireFailures: native->JS fire-and-forget calls that failed.
- * - decodeFailures: payloads rejected by generated decode code (VALIDATION_FAILED).
+ * - decodeFailures: calls whose payload the generated decode code rejected (VALIDATION_FAILED).
  *
  * Drops and fire failures are also added to the process-wide
  * [com.bridgekit.diagnostics.BridgeKitDiagnostics] counters.

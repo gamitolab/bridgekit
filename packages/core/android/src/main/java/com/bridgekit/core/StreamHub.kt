@@ -304,7 +304,10 @@ internal class StreamHub(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Throwable) {
-                    finish(entry, HubTerminalError(e.message ?: "Stream error"))
+                    val (code, message) = ProviderFailures.classify(
+                        e, ProviderFailures.Path.Stream, entry.key.contractId, entry.key.member,
+                    )
+                    finish(entry, HubTerminalError(code, message))
                 }
             }
         }
@@ -328,7 +331,7 @@ internal class StreamHub(
     ): Map<String, Any?> = when (terminal) {
         is HubTerminalError -> mapOf(
             "ok" to false,
-            "code" to "PROVIDER_ERROR",
+            "code" to terminal.code,
             "message" to terminal.message,
             "contractId" to contractId,
             "member" to member,
@@ -342,5 +345,5 @@ internal class StreamHub(
         internal val HUB_TERMINAL_OK: Any = object : Any() {}
     }
 
-    internal data class HubTerminalError(val message: String)
+    internal data class HubTerminalError(val code: String, val message: String)
 }
