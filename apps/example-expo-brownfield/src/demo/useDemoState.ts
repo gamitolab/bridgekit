@@ -57,7 +57,7 @@ export function useDemoState() {
 
   // Single snapshot call — destructure methods, streams AND state handles together
   // to avoid two separate buildSnapshot() calls that could produce mismatched mirrors.
-  const { ping, increment, say, echoNulls, ticker, echoes, state: hostState } = useDemoHost();
+  const { ping, increment, say, echoNulls, lastNote, ticker, echoes, state: hostState } = useDemoHost();
   // counterHandle: StateHandle<number> from the same snapshot as increment/ping/ticker.
   const counterHandle = hostState.counter;
   const { getMotto, greet, state: localhostState } = useLocalhost();
@@ -72,6 +72,8 @@ export function useDemoState() {
 
   // Nested-null round trip (JS → native params and native → JS result)
   const [nullsResult, setNullsResult] = useState('—');
+  // Top-level nullable Sync result (native returns nil)
+  const [syncNullResult, setSyncNullResult] = useState('—');
 
   // Counter
   const [counterValue, setCounterValue] = useState<number>(counterHandle.get());
@@ -112,6 +114,12 @@ export function useDemoState() {
         );
       })
       .catch((err) => setNullsResult(`Error: ${String(err)}`));
+    try {
+      const note = lastNote();
+      setSyncNullResult(note === null ? 'null' : `unexpected ${JSON.stringify(note)}`);
+    } catch (err) {
+      setSyncNullResult(`Error: ${String(err)}`);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -257,6 +265,7 @@ export function useDemoState() {
     handlePing,
     // Nested nulls
     nullsResult,
+    syncNullResult,
     // Counter
     counterValue,
     handleIncrement,
