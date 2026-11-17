@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { assertCliDistFresh } from './helpers/cliDist.js';
+
 const cliRoot = process.cwd();
 const repoRoot = path.resolve(cliRoot, '../..');
 const cliEntry = path.join(cliRoot, 'dist/index.js');
@@ -20,11 +22,9 @@ const fixturesDir = path.join(cliRoot, 'src/__tests__/fixtures');
 const itWithKotlinNegativeGate = process.env.BRIDGEKIT_RUN_KOTLIN_NEGATIVE === '1' ? it : it.skip;
 
 function ensureBuiltCli(): void {
-  if (!existsSync(cliEntry)) {
-    throw new Error(
-      `CLI dist entry is missing. Run pnpm --filter @gamitolab/bridgekit-cli build before compiler harness tests: ${cliEntry}`,
-    );
-  }
+  // Fixtures come from dist/index.js. A dist compiled before a merge made the Gradle
+  // gates fail with the OLD generator's symptoms (android.util.Base64 null stubs).
+  assertCliDistFresh(cliRoot);
 }
 
 function generateKotlin(contractFiles: Record<string, string>, outDir: string): void {
