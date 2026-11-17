@@ -85,4 +85,41 @@ class ProvideApiShapeTest {
         api.provide(definition = Echo, scope = Scope.Global, dispatch = BridgeDispatch.Engine, factory = { "f" })
         assertEquals("f", call())
     }
+
+    // ---- item 9: hosts fake BridgeKitApi -----------------------------------------
+
+    /** The supported test pattern for hosts: depend on BridgeKitApi and fake it. */
+    private class FakeBridgeKit : BridgeKitApi {
+        val provided = mutableListOf<String>()
+        override fun <P : Any, C : Any> provide(
+            definition: BridgeContractDefinition<P, C>,
+            scope: Scope,
+            dispatch: BridgeDispatch,
+            factory: () -> P,
+        ): Binding {
+            provided += definition.id
+            factory()
+            return object : Binding {
+                override val contractId = definition.id
+                override val scope = scope
+                override val isLive = true
+                override fun close(reason: CloseReason) {}
+            }
+        }
+        override suspend fun <P : Any, C : Any> consume(definition: BridgeContractDefinition<P, C>, scope: Scope): C =
+            error("not used")
+        override fun <P : Any, C : Any> isProvided(definition: BridgeContractDefinition<P, C>, scope: Scope) =
+            definition.id in provided
+        override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): Closeable = Closeable {}
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `a host fake implements BridgeKitApi`() {
+        val fake: BridgeKitApi = FakeBridgeKit()
+        fake.provide(Echo) { "x" }
+        fake.provide(Echo, Scope.Global, true) { "y" } // the deprecated overload forwards to the fake
+        assertTrue(fake.isProvided(Echo))
+        assertEquals(listOf("api.echo", "api.echo"), (fake as FakeBridgeKit).provided)
+    }
 }

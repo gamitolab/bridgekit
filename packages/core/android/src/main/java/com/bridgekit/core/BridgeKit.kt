@@ -28,6 +28,9 @@ import java.util.ServiceLoader
  *   // Consume a JS-provided contract:
  *   val lia = bridgeKit.consume(LiaFeatureContract)
  *   val count = lia.getUnreadCount()
+ *
+ * Testing host code: depend on [BridgeKitApi] (what [BridgeKit.default] implements) and give
+ * your tests a fake implementation of it.
  */
 class BridgeKit internal constructor(
     internal val router: Router = Router(StateStore(), ParkBuffer()),
@@ -35,7 +38,11 @@ class BridgeKit internal constructor(
 ) : BridgeKitApi {
 
     companion object {
-        /** Shared default instance. Use for production; inject custom instances for tests. */
+        /**
+         * The shared instance. The constructor is internal: there is one engine per process.
+         * To test host code, depend on [BridgeKitApi] instead of [BridgeKit] and pass a fake
+         * that implements it.
+         */
         val default: BridgeKit by lazy {
             BridgeKit().also { it._installAsDelegate() }
         }
