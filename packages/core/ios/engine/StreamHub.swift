@@ -253,6 +253,13 @@ internal final class StreamHub {
             finish(entry, .ok, contractId: contractId, member: member, scope: scope)
         } catch is CancellationError {
             // Cooperative cancel — no terminal emitted. Whoever cancelled closed the entry.
+        } catch let e as BridgeKitDecodeError {
+            // Same code and text as invoke/invokeSync, and as Android's stream terminal.
+            finish(
+                entry,
+                .failure(code: "VALIDATION_FAILED", message: "Decode failed for '\(member)' on '\(contractId)': \(e.description)"),
+                contractId: contractId, member: member, scope: scope
+            )
         } catch let e as BridgeUnknownMemberError {
             finish(
                 entry,
