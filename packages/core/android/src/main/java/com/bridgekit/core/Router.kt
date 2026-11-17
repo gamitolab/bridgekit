@@ -202,8 +202,9 @@ internal class Router(
             )
             jsStreamEnds.clear()
 
-            // 3. Fail in-flight native→JS calls (park buffer for JS-provided)
-            parkBuffer.failAllPending()
+            // 3. Fail what belonged to the previous bundle: JS->native calls still parked for
+            //    a native provider (B-15; native awaitProvided waits are kept).
+            parkBuffer.failEpochBound()
 
             // 4. Mark all JS-provided contracts unprovided + clear scoped readiness keys
             stateStore.markJsContractsUnprovided(jsProvidedContracts.map { it.substringBefore("|") }.toSet())
@@ -524,12 +525,18 @@ internal class Router(
      * Await until (contractId, scope) is provided, with timeout.
      * Returns true if provided (native or JS), false if timed out.
      */
-    internal suspend fun awaitProvided(contractId: String, scope: Scope, timeoutMs: Long): Boolean {
+    internal suspend fun awaitProvided(
+        contractId: String,
+        scope: Scope,
+        timeoutMs: Long,
+        /** True for a wait on behalf of a JS call: a reload fails it (B-15). */
+        epochBound: Boolean = false,
+    ): Boolean {
         val deferred = synchronized(lock) {
             if (resolveBinding(contractId, scope) != null) return true
             if (isJsProvided(contractId, scope)) return true
             if (isFinalClosed(contractId, scope)) return false
-            parkBuffer.park(contractId, scope)
+            parkBuffer.park(contractId, scope, epochBound)
         } ?: return false
         return try {
             withTimeout(timeoutMs) { deferred.await() }
@@ -640,7 +647,7 @@ internal class Router(
             if (isFinalClosed(contractId, scope)) {
                 return errEnv("CONTRACT_NOT_PROVIDED", "Contract '$contractId' not provided in scope ${scope.serialize()}", contractId, member, scope)
             }
-            val provided = awaitProvided(contractId, scope, readinessTimeoutMs)
+            val provided = awaitProvided(contractId, scope, readinessTimeoutMs, epochBound = true)
             if (!provided) {
                 return errEnv(
                     "CONTRACT_NOT_PROVIDED",
