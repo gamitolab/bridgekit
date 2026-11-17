@@ -305,7 +305,7 @@ internal class StreamHub(
             "message" to terminal.message,
             "contractId" to contractId,
             "member" to member,
-            "scope" to mapOf("kind" to scope.serialize()),
+            "scope" to Router.scopeToEnvMap(scope),
         )
         else -> mapOf("ok" to true, "value" to null)
     }

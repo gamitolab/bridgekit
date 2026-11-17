@@ -92,7 +92,7 @@ internal class Router(
      * whoever claims it first (the hub terminal, a binding close, a JS closeStream or an
      * epoch swap) decides whether JS gets an `onEnd`, and nothing reaches JS after it.
      */
-    private class StreamPump(val epoch: Long, val job: Job, val ended: AtomicBoolean)
+    private class StreamPump(val epoch: Long, val job: Job, val ended: AtomicBoolean, val binding: BindingEntry)
 
     private val streamPumpJobs = ConcurrentHashMap<String, StreamPump>() // streamId → pump
 
@@ -177,9 +177,11 @@ internal class Router(
             // 1. Cancel prior-epoch stream pump jobs + StreamHub
             // The prior dispatcher is gone: claim each gate silently (no terminal to JS).
             val priorEpochJobs = streamPumpJobs.values.filter { it.epoch < newEpoch }
-            for (pump in priorEpochJobs) {
+            for ((streamId, pump) in streamPumpJobs.entries.filter { it.value.epoch < newEpoch }) {
                 pump.ended.set(true)
                 pump.job.cancel("Epoch swap: prior epoch $newEpoch")
+                // The binding outlives the reload; its registration of this stream does not.
+                pump.binding.unregisterStream(streamId)
             }
             streamPumpJobs.entries.removeIf { it.value.epoch < newEpoch }
             streamHub.cancelAll()
@@ -288,13 +290,15 @@ internal class Router(
             onEnd = { endEnv ->
                 if (ended.compareAndSet(false, true)) {
                     streamPumpJobs.remove(streamId)
+                    binding.unregisterStream(streamId)
                     onEnd(endEnv)
                 }
             },
             binding = binding,
         )
 
-        streamPumpJobs[streamId] = StreamPump(streamEpoch, job, ended)
+        val pump = StreamPump(streamEpoch, job, ended, binding)
+        streamPumpJobs[streamId] = pump
         // B-16: closing the binding (final or replacing) ends this stream for JS with one
         // CONTRACT_NOT_PROVIDED terminal; without it the JS consumer waits forever.
         binding.registerStreamJob(streamId, job) {
@@ -309,6 +313,12 @@ internal class Router(
                 )
             }
         }
+        // B-13 / B-20: the stream may already have ended (it can finish before attach
+        // returns). Its onEnd ran before the two insertions above, so undo them here.
+        if (ended.get()) {
+            streamPumpJobs.remove(streamId, pump)
+            binding.unregisterStream(streamId)
+        }
 
         diagnostics.trace("openStream", contractId, member, scope.serialize(), epoch = streamEpoch)
         return streamId
@@ -319,6 +329,7 @@ internal class Router(
         // JS asked for the close: claim the gate silently, JS expects no terminal.
         pump.ended.set(true)
         pump.job.cancel("closeStream by JS")
+        pump.binding.unregisterStream(streamId)
         diagnostics.trace("closeStream", streamId)
     }
 

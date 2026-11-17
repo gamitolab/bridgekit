@@ -117,4 +117,64 @@ class StreamLifecycleEngineTest {
             assertEquals("round $round", listOf(mapOf("v" to "new")), second.values.toList())
         }
     }
+
+    // ---- B-13 / B-20 ---------------------------------------------------------------------
+
+    @Test
+    fun `B-13 a stream that ends before openStream returns leaves no pump behind`() {
+        // Unconfined runs the whole stream inside openStream, before it records the pump.
+        val router = newRouter(CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val entry = router.provide("x")
+
+        val (_, consumer) = router.open("finite")
+
+        assertEquals(mapOf("ok" to true, "value" to null), consumer.ends.poll(1, TimeUnit.SECONDS))
+        assertEquals(0, router.streamPumpCount())
+        assertEquals("binding registrations", 0, entry.openStreamCount)
+    }
+
+    @Test
+    fun `B-20 binding stream registrations are pruned on natural end, closeStream and epoch swap`() {
+        val router = newRouter()
+        val entry = router.provide("x")
+
+        // Natural end.
+        val (_, finite) = router.open("finite")
+        finite.ends.poll(3, TimeUnit.SECONDS)
+        awaitUntil { entry.openStreamCount == 0 }
+        assertEquals("after natural end", 0, entry.openStreamCount)
+
+        // JS closeStream.
+        val (closedId, closed) = router.open("ticks")
+        awaitUntil { closed.values.isNotEmpty() }
+        router.closeStream(closedId)
+        assertEquals("after closeStream", 0, entry.openStreamCount)
+
+        // Epoch swap (JS reload): the binding outlives the reload, its stream does not.
+        val (_, swapped) = router.open("ticks")
+        awaitUntil { swapped.values.isNotEmpty() }
+        router.connectDispatcher(emptyMap(), StubJsDispatcher().asCallbacks())
+        assertEquals("after epoch swap", 0, entry.openStreamCount)
+        assertEquals(0, router.streamPumpCount())
+
+        // Closing the binding afterwards sends nothing more to the swapped stream.
+        entry.close(CloseReason.Final)
+        router.removeBinding(entry)
+        assertEquals(0, swapped.ends.size)
+    }
+
+    // ---- B-21 ------------------------------------------------------------------------------
+
+    @Test
+    fun `B-21 a stream error terminal carries the envelope scope map`() {
+        val router = newRouter()
+        router.provide("x", Scope.Feature("checkout"))
+        val scopeEnv = mapOf("kind" to "feature", "feature" to "checkout")
+
+        val (_, consumer) = router.open("boom", scopeEnv)
+
+        val end = consumer.ends.poll(3, TimeUnit.SECONDS)!!
+        assertEquals(false, end["ok"])
+        assertEquals(scopeEnv, end["scope"])
+    }
 }

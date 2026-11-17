@@ -62,6 +62,14 @@ internal class BindingEntry(
         }
     }
 
+    /** Open streams still registered on this binding (diagnostics and tests). */
+    internal val openStreamCount: Int get() = streamJobs.size
+
+    /** Forget a stream that ended on its own (or was closed by JS) without cancelling anything. */
+    fun unregisterStream(streamId: String) {
+        streamJobs.remove(streamId)
+    }
+
     fun cancelStreamJob(streamId: String) {
         streamJobs.remove(streamId)?.job?.cancel("Stream closed by engine")
     }
