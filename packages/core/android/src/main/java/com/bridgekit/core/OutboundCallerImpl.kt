@@ -130,7 +130,13 @@ internal class OutboundCallerImpl(
                 }
 
             val streamId = "js_${contractId}_${member}_${streamIdCounter.incrementAndGet()}"
-            val channel = Channel<Map<String, Any?>>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+            // The eviction hook counts drop-oldest evictions (item 12). It also fires for values
+            // left in a CANCELLED channel; this channel is only ever closed, never cancelled.
+            val channel = Channel<Map<String, Any?>>(
+                capacity = 64,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                onUndeliveredElement = { router.recordDrops(1) },
+            )
             val endDeferred = CompletableDeferred<Map<String, Any?>>()
             val endedByJs = AtomicBoolean(false)
 

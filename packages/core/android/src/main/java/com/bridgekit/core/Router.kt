@@ -96,7 +96,7 @@ internal class Router(
 
     private val streamPumpJobs = ConcurrentHashMap<String, StreamPump>() // streamId → pump
 
-    private var streamHub = StreamHub(engineScope)
+    private var streamHub = StreamHub(engineScope) { recordDrops(it) }
 
     // ---- JS-provided contract set (for epoch-swap markings) --------------------
 
@@ -193,7 +193,7 @@ internal class Router(
             streamPumpJobs.entries.removeIf { it.value.epoch < newEpoch }
             streamHub.cancelAll()
             // Recreate streamHub with the current engineScope for the new epoch
-            streamHub = StreamHub(engineScope)
+            streamHub = StreamHub(engineScope) { recordDrops(it) }
 
             // 2. Cancel prior-epoch JS-consume stream jobs
             for (job in jsStreamJobs.values) job.cancel("Epoch swap $newEpoch")
@@ -349,10 +349,11 @@ internal class Router(
     override fun emitFromJs(streamId: String, value: Map<String, Any?>) {
         // Route into the JS→native stream channel
         val channel = jsStreamChannels[streamId] ?: return // logged no-op
-        val result = channel.trySend(value)
-        result.onFailure {
-            diagnostics.recordDrop()
-            diagnostics.trace("emitFromJs_drop", streamId, code = "BUFFER_FULL")
+        // A drop-oldest channel never refuses a value while open; the channel's own eviction
+        // hook counts slow-consumer drops (item 12). A refusal means the stream already
+        // ended: a late value from JS, ignored.
+        channel.trySend(value).onFailure {
+            diagnostics.trace("emitFromJs_late", streamId, code = "STREAM_ENDED")
         }
     }
 

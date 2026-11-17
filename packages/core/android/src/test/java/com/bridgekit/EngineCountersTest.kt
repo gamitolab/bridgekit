@@ -102,4 +102,75 @@ class EngineCountersTest {
         assertEquals(3L, router.counter("calls"))
         assertEquals(1L, router.counter("errors"))
     }
+
+    // ---- item 12: slow-consumer drops -------------------------------------------
+
+    @Test
+    fun `a slow native consumer of a JS stream counts every dropped value`() = runBlocking {
+        val router = newRouter()
+        val stub = StubJsDispatcher()
+        router.connectDispatcher(emptyMap(), stub.asCallbacks())
+        val caller = OutboundCallerImpl("js.stream", Scope.Global, router, readinessTimeoutMs = 1_000, callTimeoutMs = 2_000)
+        val gate = CompletableDeferred<Unit>()
+        val delivered = AtomicInteger(0)
+
+        val collecting = async(Dispatchers.Default) {
+            caller.stream("numbers", null).collect {
+                delivered.incrementAndGet()
+                gate.await() // stuck on the first value until JS has sent everything
+            }
+        }
+        awaitUntil { stub.streamOpens.isNotEmpty() }
+        val streamId = stub.streamOpens.single()["streamId"] as String
+        val emitted = 500
+        for (i in 0 until emitted) router.emitFromJs(streamId, mapOf("v" to i.toDouble()))
+        router.endFromJs(streamId, mapOf("ok" to true))
+        gate.complete(Unit)
+        withTimeout(5_000) { collecting.await() }
+
+        val drops = router.counter("drops")
+        assertTrue("expected drops, got $drops", drops > 0)
+        assertEquals(emitted.toLong(), delivered.get() + drops)
+    }
+
+    @Test
+    fun `a slow JS consumer of a native stream counts every dropped value`() {
+        val router = newRouter()
+        val emitted = 500
+        val upstreamDone = AtomicBoolean(false)
+        val adapter = object : InboundContractAdapter {
+            override val stateInitials: Map<String, Any?> = emptyMap()
+            override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? = null
+            override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = null
+            override fun openStream(member: String, payload: Map<String, Any?>?): Flow<Any?> = flow {
+                for (i in 0 until emitted) emit(i.toDouble())
+                upstreamDone.set(true)
+            }
+            override fun stateFlows(): Map<String, StateFlow<Any?>> = emptyMap()
+        }
+        val definition = object : BridgeContractDefinition<Any, Any>("native.burst", "h", emptyMap()) {
+            override fun inbound(impl: Any) = adapter
+            override fun outbound(caller: OutboundCaller): Any = Any()
+        }
+        router.registerBinding(BindingEntry(definition, Scope.Global, adapter, CoroutineScope(SupervisorJob() + Dispatchers.Default)))
+        val released = CountDownLatch(1)
+        val delivered = AtomicInteger(0)
+        val ends = LinkedBlockingQueue<Map<String, Any?>>()
+
+        router.openStream(
+            mapOf("contractId" to "native.burst", "member" to "burst", "scope" to mapOf("kind" to "global")),
+            onNext = {
+                delivered.incrementAndGet()
+                released.await(5, TimeUnit.SECONDS) // JS is busy until the provider is done
+            },
+            onEnd = { ends.add(it) },
+        )
+        awaitUntil { upstreamDone.get() }
+        released.countDown()
+
+        assertEquals(true, ends.poll(5, TimeUnit.SECONDS)?.get("ok"))
+        val drops = router.counter("drops")
+        assertTrue("expected drops, got $drops", drops > 0)
+        assertEquals(emitted.toLong(), delivered.get() + drops)
+    }
 }

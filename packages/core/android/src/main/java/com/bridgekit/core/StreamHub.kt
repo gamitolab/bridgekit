@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -44,7 +45,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class StreamHub(
     private val engineScope: CoroutineScope,
+    /**
+     * Called with the number of values one consumer never received because a drop-oldest
+     * buffer evicted them (item 12). Values are numbered at the provider; a consumer that
+     * sees a gap in the numbers counts the missing ones.
+     */
+    private val onDrop: (Long) -> Unit = {},
 ) {
+    /** One provider value with its position in the upstream (0, 1, 2, ...). */
+    private class HubItem(val seq: Long, val value: Any?)
+
     /** Capacity of the upstream buffer before DROP_OLDEST. Mirrors Router STREAM_BUFFER_CAPACITY. */
     private val UPSTREAM_BUFFER = 64
 
@@ -85,6 +95,10 @@ internal class StreamHub(
          */
         @Volatile
         var terminal: Any? = null
+
+        /** Number of values the upstream has produced so far (the next [HubItem.seq]). */
+        @Volatile
+        var produced = 0L
     }
 
     private val hubs = ConcurrentHashMap<HubKey, HubEntry>()
@@ -142,8 +156,13 @@ internal class StreamHub(
         }
 
         val consumerJob = engineScope.launch {
+            // The first seq this consumer should see: a late subscriber starts mid-stream
+            // (or at the replayed value), so only gaps after that point are drops.
+            var expectedSeq = 0L
             entry.sharedFlow
                 .onSubscription {
+                    val produced = entry.produced
+                    expectedSeq = if (replay > 0 && produced > 0) produced - 1 else produced
                     // The subscription is registered: every emission from here on reaches
                     // this collector. Only now is it safe to start the provider.
                     startUpstreamIfNeeded(entry)
@@ -163,6 +182,11 @@ internal class StreamHub(
                             // Ends this collector. A SharedFlow never completes on its own,
                             // so the consumer has to leave.
                             throw CancellationException("terminal")
+                        }
+                        value is HubItem -> {
+                            if (value.seq > expectedSeq) onDrop(value.seq - expectedSeq)
+                            if (value.seq >= expectedSeq) expectedSeq = value.seq + 1
+                            onNext(mapOf("v" to value.value))
                         }
                         else -> onNext(mapOf("v" to value))
                     }
@@ -266,13 +290,16 @@ internal class StreamHub(
                 try {
                     val flow = entry.adapter.openStream(entry.key.member, entry.payload)
                     flow
+                        // Numbered before any buffer, so evictions anywhere downstream show
+                        // up as gaps at the consumer.
+                        .map { value -> HubItem(entry.produced++, WireNumbers.normalizeValue(value)) }
                         .buffer(UPSTREAM_BUFFER, BufferOverflow.DROP_OLDEST)
                         // No .catch here — errors must reach the outer catch so we can
                         // emit HubTerminalError instead of silently emitting HUB_TERMINAL_OK.
                         // Normalised before fan-out: an out-of-range number ends the stream
                         // with PROVIDER_ERROR below instead of throwing in a consumer's
                         // AnyMapCodec.toAnyMap and killing its collector without a terminal.
-                        .collect { value -> entry.sharedFlow.emit(WireNumbers.normalizeValue(value)) }
+                        .collect { item -> entry.sharedFlow.emit(item) }
                     finish(entry, HUB_TERMINAL_OK)
                 } catch (ce: CancellationException) {
                     throw ce
