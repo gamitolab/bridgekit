@@ -47,7 +47,6 @@ object BridgekitDemoInitializer {
         bridgeKit.provide(
             definition = BridgekitDemoHostContract,
             scope = Scope.Global,
-            eager = true,
         ) {
             DemoHostImpl()
         }
