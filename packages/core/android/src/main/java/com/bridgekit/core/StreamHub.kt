@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -44,15 +45,29 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class StreamHub(
     private val engineScope: CoroutineScope,
+    /**
+     * Called with the number of values one consumer never received because a drop-oldest
+     * buffer evicted them (item 12). Values are numbered at the provider; a consumer that
+     * sees a gap in the numbers counts the missing ones.
+     */
+    private val onDrop: (Long) -> Unit = {},
 ) {
+    /** One provider value with its position in the upstream (0, 1, 2, ...). */
+    private class HubItem(val seq: Long, val value: Any?)
+
     /** Capacity of the upstream buffer before DROP_OLDEST. Mirrors Router STREAM_BUFFER_CAPACITY. */
     private val UPSTREAM_BUFFER = 64
 
+    /**
+     * [binding] is the identity of the provider binding (compared by identity): consumers of
+     * a replaced binding never share an entry with consumers of its replacement (B-12).
+     */
     private data class HubKey(
         val contractId: String,
         val member: String,
         val scopeKey: String,
         val paramsHash: Long,
+        val binding: Any,
     )
 
     private inner class HubEntry(
@@ -80,6 +95,10 @@ internal class StreamHub(
          */
         @Volatile
         var terminal: Any? = null
+
+        /** Number of values the upstream has produced so far (the next [HubItem.seq]). */
+        @Volatile
+        var produced = 0L
     }
 
     private val hubs = ConcurrentHashMap<HubKey, HubEntry>()
@@ -104,6 +123,7 @@ internal class StreamHub(
      * @param sticky      Alias for latestOnly.
      * @param onNext      JS consumer callback for each item.
      * @param onEnd       JS consumer callback on stream termination.
+     * @param binding     Identity of the provider binding; defaults to [adapter].
      * @return the consumer collection Job. Cancelling it (e.g. Router.closeStream,
      *         epoch swap, or scope cancellation) automatically detaches this consumer
      *         from the hub, releasing the upstream when the last consumer leaves.
@@ -122,8 +142,9 @@ internal class StreamHub(
         sticky: Boolean = false,
         onNext: (Map<String, Any?>) -> Unit,
         onEnd: (Map<String, Any?>) -> Unit,
+        binding: Any = adapter,
     ): Job {
-        val key = HubKey(contractId, member, scope.serialize(), paramsHash)
+        val key = HubKey(contractId, member, scope.serialize(), paramsHash, binding)
         val replay = if (latestOnly || sticky) 1 else 0
         val entry = acquire(key, replay, adapter, payload)
 
@@ -135,8 +156,13 @@ internal class StreamHub(
         }
 
         val consumerJob = engineScope.launch {
+            // The first seq this consumer should see: a late subscriber starts mid-stream
+            // (or at the replayed value), so only gaps after that point are drops.
+            var expectedSeq = 0L
             entry.sharedFlow
                 .onSubscription {
+                    val produced = entry.produced
+                    expectedSeq = if (replay > 0 && produced > 0) produced - 1 else produced
                     // The subscription is registered: every emission from here on reaches
                     // this collector. Only now is it safe to start the provider.
                     startUpstreamIfNeeded(entry)
@@ -156,6 +182,11 @@ internal class StreamHub(
                             // Ends this collector. A SharedFlow never completes on its own,
                             // so the consumer has to leave.
                             throw CancellationException("terminal")
+                        }
+                        value is HubItem -> {
+                            if (value.seq > expectedSeq) onDrop(value.seq - expectedSeq)
+                            if (value.seq >= expectedSeq) expectedSeq = value.seq + 1
+                            onNext(mapOf("v" to value.value))
                         }
                         else -> onNext(mapOf("v" to value))
                     }
@@ -177,8 +208,10 @@ internal class StreamHub(
      * production detach path. It is kept for direct hub tests.
      */
     fun detach(contractId: String, member: String, scope: Scope, paramsHash: Long) {
-        val key = HubKey(contractId, member, scope.serialize(), paramsHash)
-        val entry = hubs[key] ?: return
+        val entry = hubs.values.firstOrNull {
+            it.key.contractId == contractId && it.key.member == member &&
+                it.key.scopeKey == scope.serialize() && it.key.paramsHash == paramsHash
+        } ?: return
         release(entry)
     }
 
@@ -257,18 +290,24 @@ internal class StreamHub(
                 try {
                     val flow = entry.adapter.openStream(entry.key.member, entry.payload)
                     flow
+                        // Numbered before any buffer, so evictions anywhere downstream show
+                        // up as gaps at the consumer.
+                        .map { value -> HubItem(entry.produced++, WireNumbers.normalizeValue(value)) }
                         .buffer(UPSTREAM_BUFFER, BufferOverflow.DROP_OLDEST)
                         // No .catch here — errors must reach the outer catch so we can
                         // emit HubTerminalError instead of silently emitting HUB_TERMINAL_OK.
                         // Normalised before fan-out: an out-of-range number ends the stream
                         // with PROVIDER_ERROR below instead of throwing in a consumer's
                         // AnyMapCodec.toAnyMap and killing its collector without a terminal.
-                        .collect { value -> entry.sharedFlow.emit(WireNumbers.normalizeValue(value)) }
+                        .collect { item -> entry.sharedFlow.emit(item) }
                     finish(entry, HUB_TERMINAL_OK)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Throwable) {
-                    finish(entry, HubTerminalError(e.message ?: "Stream error"))
+                    val (code, message) = ProviderFailures.classify(
+                        e, ProviderFailures.Path.Stream, entry.key.contractId, entry.key.member,
+                    )
+                    finish(entry, HubTerminalError(code, message))
                 }
             }
         }
@@ -292,11 +331,11 @@ internal class StreamHub(
     ): Map<String, Any?> = when (terminal) {
         is HubTerminalError -> mapOf(
             "ok" to false,
-            "code" to "PROVIDER_ERROR",
+            "code" to terminal.code,
             "message" to terminal.message,
             "contractId" to contractId,
             "member" to member,
-            "scope" to mapOf("kind" to scope.serialize()),
+            "scope" to Router.scopeToEnvMap(scope),
         )
         else -> mapOf("ok" to true, "value" to null)
     }
@@ -306,5 +345,5 @@ internal class StreamHub(
         internal val HUB_TERMINAL_OK: Any = object : Any() {}
     }
 
-    internal data class HubTerminalError(val message: String)
+    internal data class HubTerminalError(val code: String, val message: String)
 }

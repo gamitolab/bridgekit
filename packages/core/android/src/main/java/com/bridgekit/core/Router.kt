@@ -92,11 +92,11 @@ internal class Router(
      * whoever claims it first (the hub terminal, a binding close, a JS closeStream or an
      * epoch swap) decides whether JS gets an `onEnd`, and nothing reaches JS after it.
      */
-    private class StreamPump(val epoch: Long, val job: Job, val ended: AtomicBoolean)
+    private class StreamPump(val epoch: Long, val job: Job, val ended: AtomicBoolean, val binding: BindingEntry)
 
     private val streamPumpJobs = ConcurrentHashMap<String, StreamPump>() // streamId → pump
 
-    private var streamHub = StreamHub(engineScope)
+    private var streamHub = StreamHub(engineScope) { recordDrops(it) }
 
     // ---- JS-provided contract set (for epoch-swap markings) --------------------
 
@@ -109,7 +109,11 @@ internal class Router(
     // BridgeKitNativeDelegate implementation
     // ============================================================================
 
-    override fun invoke(env: Map<String, Any?>, complete: (Map<String, Any?>) -> Unit) {
+    override fun invoke(env: Map<String, Any?>, completeRaw: (Map<String, Any?>) -> Unit) {
+        val complete: (Map<String, Any?>) -> Unit = { result ->
+            counters.recordCall(result)
+            completeRaw(result)
+        }
         val contractId = env["contractId"] as? String ?: return complete(errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId"))
         val member = env["member"] as? String ?: return complete(errEnv("METHOD_NOT_FOUND", "Missing member"))
         val scope = parseScopeEnv(env)
@@ -134,7 +138,10 @@ internal class Router(
         }
     }
 
-    override fun invokeSync(env: Map<String, Any?>): Map<String, Any?> {
+    override fun invokeSync(env: Map<String, Any?>): Map<String, Any?> =
+        invokeSyncUncounted(env).also { counters.recordCall(it) }
+
+    private fun invokeSyncUncounted(env: Map<String, Any?>): Map<String, Any?> {
         val contractId = env["contractId"] as? String ?: return errEnv("CONTRACT_NOT_PROVIDED", "Missing contractId")
         val member = env["member"] as? String ?: return errEnv("METHOD_NOT_FOUND", "Missing member")
         val scope = parseScopeEnv(env)
@@ -151,16 +158,11 @@ internal class Router(
             // error envelope instead of a throw in the codec (AnyMapCodec.toAnyMap).
             val result = WireNumbers.normalizeValue(binding.adapter.invokeSync(member, payload))
             okEnv(result)
-        } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {
-            errEnv("VALIDATION_FAILED", "Decode failed for '$member' on '$contractId': ${e.message}", contractId, member, scope)
         } catch (e: Throwable) {
             // Throwable, not Exception: an Error from the provider (e.g. TODO()) must not
             // escape into the Nitro call.
-            if (isUnknownMember(e, UNKNOWN_SYNC_MEMBER_PREFIX, member)) {
-                errEnv("METHOD_NOT_FOUND", "No sync method '$member' in contract '$contractId': ${e.message}", contractId, member, scope)
-            } else {
-                errEnv("PROVIDER_ERROR", "Sync call failed: ${e.javaClass.simpleName}: ${e.message}", contractId, member, scope)
-            }
+            val (code, message) = ProviderFailures.classify(e, ProviderFailures.Path.InvokeSync, contractId, member)
+            errEnv(code, message, contractId, member, scope)
         }
     }
 
@@ -177,14 +179,16 @@ internal class Router(
             // 1. Cancel prior-epoch stream pump jobs + StreamHub
             // The prior dispatcher is gone: claim each gate silently (no terminal to JS).
             val priorEpochJobs = streamPumpJobs.values.filter { it.epoch < newEpoch }
-            for (pump in priorEpochJobs) {
+            for ((streamId, pump) in streamPumpJobs.entries.filter { it.value.epoch < newEpoch }) {
                 pump.ended.set(true)
                 pump.job.cancel("Epoch swap: prior epoch $newEpoch")
+                // The binding outlives the reload; its registration of this stream does not.
+                pump.binding.unregisterStream(streamId)
             }
             streamPumpJobs.entries.removeIf { it.value.epoch < newEpoch }
             streamHub.cancelAll()
             // Recreate streamHub with the current engineScope for the new epoch
-            streamHub = StreamHub(engineScope)
+            streamHub = StreamHub(engineScope) { recordDrops(it) }
 
             // 2. Cancel prior-epoch JS-consume stream jobs
             for (job in jsStreamJobs.values) job.cancel("Epoch swap $newEpoch")
@@ -200,8 +204,14 @@ internal class Router(
             )
             jsStreamEnds.clear()
 
-            // 3. Fail in-flight native→JS calls (park buffer for JS-provided)
-            parkBuffer.failAllPending()
+            // 3. Fail what belonged to the previous bundle: JS->native calls still parked for
+            //    a native provider (B-15; native awaitProvided waits are kept) and native->JS
+            //    calls in flight, which the new runtime will never answer (B-19).
+            parkBuffer.failEpochBound()
+            for (call in outboundInFlight.values) {
+                call.deferred.complete(reloadedEnv(call.contractId, call.member, call.scope))
+            }
+            outboundInFlight.clear()
 
             // 4. Mark all JS-provided contracts unprovided + clear scoped readiness keys
             stateStore.markJsContractsUnprovided(jsProvidedContracts.map { it.substringBefore("|") }.toSet())
@@ -288,12 +298,15 @@ internal class Router(
             onEnd = { endEnv ->
                 if (ended.compareAndSet(false, true)) {
                     streamPumpJobs.remove(streamId)
+                    binding.unregisterStream(streamId)
                     onEnd(endEnv)
                 }
             },
+            binding = binding,
         )
 
-        streamPumpJobs[streamId] = StreamPump(streamEpoch, job, ended)
+        val pump = StreamPump(streamEpoch, job, ended, binding)
+        streamPumpJobs[streamId] = pump
         // B-16: closing the binding (final or replacing) ends this stream for JS with one
         // CONTRACT_NOT_PROVIDED terminal; without it the JS consumer waits forever.
         binding.registerStreamJob(streamId, job) {
@@ -308,6 +321,12 @@ internal class Router(
                 )
             }
         }
+        // B-13 / B-20: the stream may already have ended (it can finish before attach
+        // returns). Its onEnd ran before the two insertions above, so undo them here.
+        if (ended.get()) {
+            streamPumpJobs.remove(streamId, pump)
+            binding.unregisterStream(streamId)
+        }
 
         diagnostics.trace("openStream", contractId, member, scope.serialize(), epoch = streamEpoch)
         return streamId
@@ -318,16 +337,18 @@ internal class Router(
         // JS asked for the close: claim the gate silently, JS expects no terminal.
         pump.ended.set(true)
         pump.job.cancel("closeStream by JS")
+        pump.binding.unregisterStream(streamId)
         diagnostics.trace("closeStream", streamId)
     }
 
     override fun emitFromJs(streamId: String, value: Map<String, Any?>) {
         // Route into the JS→native stream channel
         val channel = jsStreamChannels[streamId] ?: return // logged no-op
-        val result = channel.trySend(value)
-        result.onFailure {
-            diagnostics.recordDrop()
-            diagnostics.trace("emitFromJs_drop", streamId, code = "BUFFER_FULL")
+        // A drop-oldest channel never refuses a value while open; the channel's own eviction
+        // hook counts slow-consumer drops (item 12). A refusal means the stream already
+        // ended: a late value from JS, ignored.
+        channel.trySend(value).onFailure {
+            diagnostics.trace("emitFromJs_late", streamId, code = "STREAM_ENDED")
         }
     }
 
@@ -389,7 +410,8 @@ internal class Router(
                     // A JS contract is gone. Remove from the provided set.
                     // Also let StateStore apply the Replacing→Unprovided grace window for state.
                     jsProvidedContracts.remove(providedKey(contractId, scope))
-                    stateStore.markJsContractsUnprovided(setOf(contractId))
+                    // B-17: only this scope; sibling instances keep their state.
+                    stateStore.markJsContractUnprovided(contractId, scope)
                     return@synchronized okEnv(null)
                 }
             }
@@ -445,7 +467,8 @@ internal class Router(
             // Unpark any waiting consumers whose fallback chain can resolve this binding.
             parkBuffer.unparkProvided(entry.contractId, entry.scope)
             callbacks = jsCallbacks
-            delta = readinessDeltaLocked("provide", entry.contractId, entry.scope, epoch)
+            delta = readinessDeltaLocked("provide", entry.contractId, entry.scope, epoch) +
+                ("memberHashes" to entry.definition.memberHashes)
         }
         // Subscribe to each provider state flow for change propagation
         for ((stateKey, stateFlow) in entry.adapter.stateFlows()) {
@@ -495,7 +518,9 @@ internal class Router(
         synchronized(lock) {
             val key = bindingKey(entry.contractId, entry.scope)
             val removed = bindings.remove(key, entry)
-            stateStore.markUnprovided(entry.contractId, entry.scope)
+            // B-18: a stale close (the entry was already replaced) must not touch the live
+            // replacement's state.
+            if (removed) stateStore.markUnprovided(entry.contractId, entry.scope)
             streamTerminators = entry.cancelAllStreamJobs()
             if (removed && entry.closeReason == CloseReason.Final) {
                 finalClosedBindings.add(key)
@@ -512,12 +537,18 @@ internal class Router(
      * Await until (contractId, scope) is provided, with timeout.
      * Returns true if provided (native or JS), false if timed out.
      */
-    internal suspend fun awaitProvided(contractId: String, scope: Scope, timeoutMs: Long): Boolean {
+    internal suspend fun awaitProvided(
+        contractId: String,
+        scope: Scope,
+        timeoutMs: Long,
+        /** True for a wait on behalf of a JS call: a reload fails it (B-15). */
+        epochBound: Boolean = false,
+    ): Boolean {
         val deferred = synchronized(lock) {
             if (resolveBinding(contractId, scope) != null) return true
             if (isJsProvided(contractId, scope)) return true
             if (isFinalClosed(contractId, scope)) return false
-            parkBuffer.park(contractId, scope)
+            parkBuffer.park(contractId, scope, epochBound)
         } ?: return false
         return try {
             withTimeout(timeoutMs) { deferred.await() }
@@ -558,6 +589,64 @@ internal class Router(
     }
 
     internal fun getJsCallbacks(): JsDispatcherCallbacks? = jsCallbacks
+
+    /** Counters printed by [dump]; see [EngineCounters]. */
+    internal val counters = EngineCounters()
+
+    /** A native->JS fire-and-forget call failed. */
+    internal fun recordFireFailure() {
+        counters.fireFailures.incrementAndGet()
+        diagnostics.recordFireFail()
+    }
+
+    /** [count] stream values were evicted by a drop-oldest buffer before delivery. */
+    internal fun recordDrops(count: Long) {
+        counters.drops.addAndGet(count)
+        repeat(count.toInt()) { diagnostics.recordDrop() }
+    }
+
+    // ---- native->JS calls in flight (B-19) ----------------------------------------
+
+    private class OutboundCall(
+        val deferred: kotlinx.coroutines.CompletableDeferred<Map<String, Any?>>,
+        val contractId: String,
+        val member: String,
+        val scope: Scope,
+    )
+
+    private val outboundInFlight = ConcurrentHashMap<Long, OutboundCall>()
+    private val outboundIds = AtomicLong(0)
+
+    /**
+     * Track a native->JS call sent through [callbacks] so a reload fails it at once. If the
+     * runtime was already replaced, [deferred] is failed immediately. Returns the id to pass
+     * to [untrackOutbound] when the call ends.
+     */
+    internal fun trackOutbound(
+        callbacks: JsDispatcherCallbacks,
+        deferred: kotlinx.coroutines.CompletableDeferred<Map<String, Any?>>,
+        contractId: String,
+        member: String,
+        scope: Scope,
+    ): Long = synchronized(lock) {
+        val id = outboundIds.incrementAndGet()
+        if (jsCallbacks !== callbacks) {
+            deferred.complete(reloadedEnv(contractId, member, scope))
+        } else {
+            outboundInFlight[id] = OutboundCall(deferred, contractId, member, scope)
+        }
+        id
+    }
+
+    internal fun untrackOutbound(id: Long) {
+        outboundInFlight.remove(id)
+    }
+
+    private fun reloadedEnv(contractId: String, member: String, scope: Scope) = errEnv(
+        "BRIDGE_NOT_READY",
+        "JS runtime reloaded while the call to '$member' on '$contractId' was in flight",
+        contractId, member, scope,
+    )
 
     // ---- JS connection listeners ----------------------------------------------
 
@@ -628,7 +717,7 @@ internal class Router(
             if (isFinalClosed(contractId, scope)) {
                 return errEnv("CONTRACT_NOT_PROVIDED", "Contract '$contractId' not provided in scope ${scope.serialize()}", contractId, member, scope)
             }
-            val provided = awaitProvided(contractId, scope, readinessTimeoutMs)
+            val provided = awaitProvided(contractId, scope, readinessTimeoutMs, epochBound = true)
             if (!provided) {
                 return errEnv(
                     "CONTRACT_NOT_PROVIDED",
@@ -652,28 +741,14 @@ internal class Router(
             okEnv(WireNumbers.normalizeValue(result))
         } catch (e: TimeoutCancellationException) {
             errEnv("TIMEOUT", "Call to '$member' on '$contractId' timed out after ${callTimeoutMs}ms", contractId, member, scope)
-        } catch (e: com.bridgekit.runtime.BridgeKitDecodeException) {
-            errEnv("VALIDATION_FAILED", "Decode failed for '$member' on '$contractId': ${e.message}", contractId, member, scope)
         } catch (e: Throwable) {
             // Throwable, not Exception: an Error from the provider (e.g. TODO() →
             // NotImplementedError) used to escape, kill this coroutine and leave `complete`
             // uncalled, so the JS promise hung until its own timeout.
-            if (isUnknownMember(e, UNKNOWN_MEMBER_PREFIX, member)) {
-                errEnv("METHOD_NOT_FOUND", "Unknown member '$member' on '$contractId': ${e.message}", contractId, member, scope)
-            } else {
-                errEnv("PROVIDER_ERROR", "${e.javaClass.simpleName}: ${e.message}", contractId, member, scope)
-            }
+            val (code, message) = ProviderFailures.classify(e, ProviderFailures.Path.Invoke, contractId, member)
+            errEnv(code, message, contractId, member, scope)
         }
     }
-
-    /**
-     * True only for the generated adapter's unknown-member signal: its `else ->` branch
-     * throws `IllegalArgumentException("Unknown member: $member")` (or
-     * `"Unknown sync member: $member"`). Any other IllegalArgumentException — a provider's
-     * `require()` included — is a provider failure, not a missing member.
-     */
-    private fun isUnknownMember(e: Throwable, prefix: String, member: String): Boolean =
-        e is IllegalArgumentException && e.message == "$prefix$member"
 
     private fun buildNativeStateSnapshot(): List<Map<String, Any?>> {
         synchronized(lock) {
@@ -705,6 +780,8 @@ internal class Router(
             mapOf(
                 "contractId" to entry.contractId,
                 "scope" to scopeToEnvMap(entry.scope),
+                // Capability info (item 11, additive): older peers ignore it.
+                "memberHashes" to entry.definition.memberHashes,
             )
         }
 
@@ -738,7 +815,7 @@ internal class Router(
         }
         appendLine(parkBuffer.dump())
         appendLine(stateStore.dump())
-        appendLine(diagnostics.dumpCounters())
+        appendLine(counters.line())
     }
 
     // ============================================================================
@@ -799,11 +876,6 @@ internal class Router(
 
     internal companion object {
         const val STREAM_BUFFER_CAPACITY = 64
-
-        // Messages of the generated InboundContractAdapter's `else ->` branches
-        // (packages/cli/src/emit/assemble.ts). Generated API V1: frozen.
-        private const val UNKNOWN_MEMBER_PREFIX = "Unknown member: "
-        private const val UNKNOWN_SYNC_MEMBER_PREFIX = "Unknown sync member: "
 
         fun okEnv(value: Any?): Map<String, Any?> = mapOf("ok" to true, "value" to value)
 

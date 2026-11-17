@@ -266,8 +266,18 @@ internal class StateStore(
      * [jsContractIds] is the set of contractIds currently known to be JS-provided.
      */
     fun markJsContractsUnprovided(jsContractIds: Set<String>) {
+        markJsStatesReplacing { key -> key.contractId in jsContractIds }
+    }
+
+    /** Same as [markJsContractsUnprovided] for one contract in one scope only (B-17). */
+    fun markJsContractUnprovided(contractId: String, scope: Scope) {
+        val scopeKey = scope.serialize()
+        markJsStatesReplacing { key -> key.contractId == contractId && key.scopeKey == scopeKey }
+    }
+
+    private fun markJsStatesReplacing(matches: (StoreKey) -> Boolean) {
         for ((key, flow) in states) {
-            if (key.contractId !in jsContractIds) continue
+            if (!matches(key)) continue
 
             val lastKnown = flow.value.valueOrNull()
             synchronized(notifyLock) {

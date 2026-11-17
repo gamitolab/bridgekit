@@ -11,18 +11,29 @@ interface BridgeKitApi {
     /**
      * Register a native provider for [definition] in [scope] and return its [Binding].
      *
-     * [factory] runs exactly once, inside this call, on the caller's thread, for every
-     * contract (with or without state). [eager] does not defer it today and is kept for
-     * source compatibility. [dispatch] picks where JS calls into the provider run; see
-     * [BridgeDispatch].
+     * [factory] runs exactly once, inside this call, on the caller's thread. If it throws,
+     * nothing is registered and an existing provider for the same contract and scope stays
+     * live. [dispatch] picks where JS calls into the provider run; see [BridgeDispatch].
      */
     fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope = Scope.Global,
-        eager: Boolean = false,
         dispatch: BridgeDispatch = BridgeDispatch.Engine,
         factory: () -> P,
     ): Binding
+
+    /** Same as `provide` without [eager]; kept so existing calls compile. */
+    @Deprecated(
+        "The factory always runs inside provide(); eager has no effect. Remove the argument.",
+        ReplaceWith("provide(definition, scope, dispatch, factory)"),
+    )
+    fun <P : Any, C : Any> provide(
+        definition: BridgeContractDefinition<P, C>,
+        scope: Scope = Scope.Global,
+        @Suppress("UNUSED_PARAMETER") eager: Boolean,
+        dispatch: BridgeDispatch = BridgeDispatch.Engine,
+        factory: () -> P,
+    ): Binding = provide(definition, scope, dispatch, factory)
 
     suspend fun <P : Any, C : Any> consume(
         definition: BridgeContractDefinition<P, C>,

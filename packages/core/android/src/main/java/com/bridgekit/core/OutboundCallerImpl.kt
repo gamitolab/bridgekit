@@ -53,12 +53,25 @@ internal class OutboundCallerImpl(
             try {
                 invoke(member, payload)
             } catch (_: Throwable) {
-                // fire-and-forget: errors are swallowed
+                // fire-and-forget: the caller never hears about it, the engine counts it.
+                router.recordFireFailure()
             }
         }
     }
 
     override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? {
+        router.counters.calls.incrementAndGet()
+        try {
+            return invokeUncounted(member, payload)
+        } catch (e: Throwable) {
+            if (e !is kotlinx.coroutines.CancellationException || e is TimeoutCancellationException) {
+                router.counters.errors.incrementAndGet()
+            }
+            throw e
+        }
+    }
+
+    private suspend fun invokeUncounted(member: String, payload: Map<String, Any?>?): Any? {
         // No main-thread guard here on purpose: see MainThreadChecker. This is a
         // suspend function, so running it on Dispatchers.Main yields the thread
         // rather than blocking it. Guarding it rejected the canonical
@@ -69,6 +82,9 @@ internal class OutboundCallerImpl(
 
         val env = buildEnvelope("invoke", member, payload)
         val result = CompletableDeferred<Map<String, Any?>>()
+
+        // Tracked before dispatch, so a reload during or after onInvoke fails it at once (B-19).
+        val trackingId = router.trackOutbound(callbacks, result, contractId, member, scope)
 
         callbacks.onInvoke(env) { ok, err ->
             if (err != null) {
@@ -84,6 +100,8 @@ internal class OutboundCallerImpl(
             withTimeout(callTimeoutMs) { result.await() }
         } catch (_: TimeoutCancellationException) {
             throw BridgeKitException("TIMEOUT", "JS call to '$member' on '$contractId' timed out after ${callTimeoutMs}ms", contractId, member, scope)
+        } finally {
+            router.untrackOutbound(trackingId)
         }
 
         if (raw["ok"] == true) return raw["value"]
@@ -112,22 +130,34 @@ internal class OutboundCallerImpl(
                 }
 
             val streamId = "js_${contractId}_${member}_${streamIdCounter.incrementAndGet()}"
-            val channel = Channel<Map<String, Any?>>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+            // The eviction hook counts drop-oldest evictions (item 12). It also fires for values
+            // left in a CANCELLED channel; this channel is only ever closed, never cancelled.
+            val channel = Channel<Map<String, Any?>>(
+                capacity = 64,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                onUndeliveredElement = { router.recordDrops(1) },
+            )
             val endDeferred = CompletableDeferred<Map<String, Any?>>()
             val endedByJs = AtomicBoolean(false)
 
             router.jsStreamChannels[streamId] = channel
             router.jsStreamEnds[streamId] = endDeferred
 
+            // B-14: one ordered path. Values arrive in [channel] and the terminal in
+            // [endDeferred] from the same JS thread, in order. The terminal closes [channel]
+            // (close keeps buffered values), waits for the value pump to drain it, and only
+            // then ends the flow, so no value emitted before the end is lost or reordered.
             val valuePump = launch {
                 for (valueMap in channel) {
-                    trySend(valueMap["v"])
+                    send(valueMap["v"])
                 }
             }
 
             val endPump = launch {
                 val end = endDeferred.await()
                 endedByJs.set(true)
+                channel.close()
+                valuePump.join()
                 if (end["ok"] == true) {
                     close()
                 } else {
