@@ -60,7 +60,7 @@ jest.mock('react-native-nitro-modules', () => {
 
 // Import AFTER mock
 import { defineContract, t } from '../../contract/contract';
-import { Async, State, Stream } from '../../contract/markers';
+import { Async, State, Stream, Sync } from '../../contract/markers';
 import { BridgeKitJs } from '../bridgekit';
 import { NitroBridgeTransport } from '../nitroTransport';
 
@@ -79,7 +79,12 @@ function mocks(): { host: Mocks; streams: Mocks; state: Mocks } {
 }
 
 const NativeHost = defineContract('runtime.alpha5-compat.native-host.test', {
-  methods: { greet: Async(t.object({ name: t.string() }), t.string()) },
+  methods: {
+    greet: Async(t.object({ name: t.string() }), t.string()),
+    nickname: Async(t.void(), t.nullable(t.object({ nick: t.string() }))),
+    nicknameSync: Sync(t.nullable(t.string())),
+    nameSync: Sync(t.string()),
+  },
   streams: { ticks: Stream(t.number()) },
   state: { language: State(t.literals('ca', 'es'), 'ca') },
 });
@@ -130,9 +135,13 @@ class Alpha5Native {
       this.received.push({ call: 'invoke', epoch: map.epoch });
       const stale = this.stale(map);
       if (stale) return { ...stale, contractId: map.contractId, member: map.member };
+      // The provider answers nil: iOS alpha.5 drops the nil value key (NSDict.toMap).
+      if (map.member === 'nickname') return { ok: true };
       const payload = map.payload as { name: string };
       return { ok: true, value: `hola ${payload.name}` };
     });
+    // Every Sync provider answers nil here, and iOS alpha.5 drops the value key.
+    host.invokeSync.mockImplementation(() => ({ ok: true }));
     streams.open.mockImplementation((env: unknown, onNext: unknown, onEnd: unknown) => {
       const map = env as AnyMapLike;
       this.received.push({ call: 'openStream', epoch: map.epoch });
@@ -310,6 +319,23 @@ describe('alpha.5 host: (c) state read and observe', () => {
     const handle = NativeHost.getState(bk).state.language;
     expect(handle.get()).toBe('es');
     expect(handle.status()).toBe('provided');
+  });
+});
+
+describe('alpha.5 host: (e) iOS drops a nil result value', () => {
+  it('a Sync nullable result answered with no value returns null', () => {
+    expect(NativeHost.getState(connectJs()).nicknameSync()).toBeNull();
+  });
+
+  it('an Async nullable result answered with no value resolves null', async () => {
+    await expect(NativeHost.getState(connectJs()).nickname()).resolves.toBeNull();
+  });
+
+  it('a Sync non-nullable result answered with no value still throws INCOMPATIBLE_CONTRACT', () => {
+    const host = NativeHost.getState(connectJs());
+    expect(() => host.nameSync()).toThrow(
+      expect.objectContaining({ code: 'INCOMPATIBLE_CONTRACT' }),
+    );
   });
 });
 

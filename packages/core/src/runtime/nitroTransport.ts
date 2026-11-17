@@ -234,7 +234,8 @@ export class NitroBridgeTransport implements BridgeTransport {
           kind: 'global' as const,
         },
         // Snapshot entries are already single-wrapped by native: entry.v is the plain value.
-        value: e.v,
+        // A missing v is native's null (a nil dropped by the iOS NSDictionary seam).
+        value: e.v === undefined ? null : e.v,
       };
     });
 
@@ -369,10 +370,13 @@ export class NitroBridgeTransport implements BridgeTransport {
     const tagged = { ...env, epoch: this._epoch };
     return this._getState().observe(
       envelopeToMap(tagged) as unknown as AnyMap,
-      // onChange receives { v: <encoded-value> } per wire rule — unwrap v.
+      // onChange receives { v: <encoded-value> } per wire rule — unwrap v. Provider loss
+      // is {status:'gone'} with no v and reaches the mirror as undefined. Any other map
+      // without v is a nil value dropped by the iOS NSDictionary seam: native's null.
       (valueMap: AnyMap): void => {
         const map = valueMap as unknown as Record<string, unknown>;
-        onChange(map.v);
+        if (map.v !== undefined) onChange(map.v);
+        else onChange('status' in map ? undefined : null);
       },
     );
   }
