@@ -7,12 +7,13 @@
 // Transport methods are no-ops (local state never crosses to native).
 // ---------------------------------------------------------------------------
 
-import { decode, validate } from '../contract/codec';
+import { decode, decodeErrorPath, validate } from '../contract/codec';
 import type { BridgeContract } from '../contract/contract';
 import {
   type BridgeError,
   type BridgeScope,
   createBridgeError,
+  isBridgeError,
   type ResultEnvelope,
 } from '../contract/protocol';
 import type { AnySchema } from '../contract/schema';
@@ -66,7 +67,13 @@ export class StateMirror<T> {
   // Last read-through result, reused only while stateRead keeps returning the same
   // wire value, so repeated unobserved reads stay referentially stable. Every read
   // still asks the transport, so this never masks a native change.
-  private _readCache: { key: string; snapshot: MirrorValue<T> } | null = null;
+  // A failed read caches the fallback it was built on (`base`), so it is reused only
+  // while that fallback is the same object too.
+  private _readCache: {
+    key: string;
+    snapshot: MirrorValue<T>;
+    base: MirrorValue<T> | null;
+  } | null = null;
   // Last snapshot whose status was resolved from readiness (see _resolve), reused while
   // the raw snapshot and the resolved status stay the same (useSyncExternalStore).
   private _resolved: { raw: MirrorValue<T>; snapshot: MirrorValue<T> } | null = null;
@@ -169,22 +176,28 @@ export class StateMirror<T> {
     } catch {
       wireKey = null;
     }
-    const build = (): MirrorValue<T> | null => {
+    // A value that fails to decode or validate is never read: the fallback stands,
+    // carrying the VALIDATION_FAILED error.
+    const build = (): { snapshot: MirrorValue<T>; base: MirrorValue<T> | null } => {
       try {
-        const decoded = this._schema ? decode(this._schema, raw) : raw;
-        if (this._schema && !validate(this._schema, decoded).ok) return null;
-        return { value: decoded as T, status: 'provided' };
-      } catch {
-        return null;
+        return { snapshot: { value: this._decodeChecked(raw), status: 'provided' }, base: null };
+      } catch (error) {
+        diagnostics.incrementErrors();
+        return { snapshot: { ...fallback, error: this._asStateError(error) }, base: fallback };
       }
     };
-    if (wireKey === null) return build() ?? fallback;
+    if (wireKey === null) return build().snapshot;
     const cached = this._readCache;
-    if (cached !== null && cached.key === wireKey) return cached.snapshot;
+    if (
+      cached !== null &&
+      cached.key === wireKey &&
+      (cached.base === null || cached.base === fallback)
+    ) {
+      return cached.snapshot;
+    }
     const built = build();
-    if (built === null) return fallback;
-    this._readCache = { key: wireKey, snapshot: built };
-    return built;
+    this._readCache = { key: wireKey, ...built };
+    return built.snapshot;
   }
 
   private _readEnvelope() {
@@ -352,34 +365,56 @@ export class StateMirror<T> {
     }
 
     try {
-      const decoded = this._schema ? decode(this._schema, raw) : raw;
-      if (this._schema) {
-        const result = validate(this._schema, decoded);
-        if (!result.ok) {
-          throw new Error(`${result.message} at path "${result.path}"`);
-        }
-      }
-      this._value = decoded as T;
+      this._value = this._decodeChecked(raw);
       this._schemalessValue = !this._schema;
       this._settledWithoutInitial = false;
       this._status = successStatus;
       this._error = undefined;
     } catch (error) {
-      const cause = error instanceof Error ? error.message : String(error);
-      this._error = createBridgeError(
-        'INCOMPATIBLE_CONTRACT',
-        `[bridgekit] INCOMPATIBLE_CONTRACT: ${this._contractId}.${this._key} state decode failed: ${cause}`,
-        {
-          contractId: this._contractId,
-          member: this._key,
-          scope: this._scope,
-          details: { cause },
-        },
-      );
+      // Keep the last good value; the push is a payload that does not match the schema.
+      this._error = this._asStateError(error);
       diagnostics.incrementErrors();
     }
     this._updateSnapshot();
     this._notify();
+  }
+
+  /**
+   * Decode and validate an inbound state value. Throws a VALIDATION_FAILED BridgeError
+   * with the failing path (an unknown literal or enum value, a wrong type). Schema-less
+   * values pass through untouched.
+   */
+  private _decodeChecked(raw: unknown): T {
+    const schema = this._schema;
+    if (!schema) return raw as T;
+    let decoded: unknown;
+    try {
+      decoded = decode(schema, raw);
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw this._validationError(decodeErrorPath(error) ?? '', cause);
+    }
+    const result = validate(schema, decoded);
+    if (!result.ok) throw this._validationError(result.path, result.message);
+    return decoded as T;
+  }
+
+  private _validationError(path: string, cause: string): BridgeError {
+    return createBridgeError(
+      'VALIDATION_FAILED',
+      `[bridgekit] VALIDATION_FAILED: ${this._contractId}.${this._key} state decode failed at path "${path}": ${cause}`,
+      {
+        contractId: this._contractId,
+        member: this._key,
+        scope: this._scope,
+        details: { path, cause },
+      },
+    );
+  }
+
+  private _asStateError(error: unknown): BridgeError {
+    if (isBridgeError(error)) return error;
+    return this._validationError('', error instanceof Error ? error.message : String(error));
   }
 
   private _notify(): void {

@@ -9,6 +9,9 @@
 //   fail. Stream and state values travel wrapped {v}.
 // - connect returns native-held state (`snapshot`) and native providers
 //   (`nativeProvided`) registered with provideNative(), like Router.connectDispatcher.
+// - A native provider's `memberHashes` (raw, as the host sends it) travels inside its
+//   `nativeProvided` entry and its `provide` readiness delta, and is read with the same
+//   rules as NitroBridgeTransport (parseMemberHashes): `{}` or malformed = no member info.
 // - invokeSync reaches native Sync implementations only (Router.invokeSync resolves
 //   native bindings; it never calls a JS provider): CONTRACT_NOT_PROVIDED otherwise.
 // - A JS provider's state lives in the native store: stateRead answers the stored
@@ -19,7 +22,15 @@ import type { BridgeScope, CallEnvelope, ResultEnvelope } from '../contract/prot
 import { nextCorrelationId } from './correlationId';
 import { toEnvelopeNumber } from './envelopeNumbers';
 import { serializeScope } from './registry';
-import type { BridgeTransport, ConnectResult, JsDispatcher, StateSnapshotEntry } from './transport';
+import {
+  type BridgeTransport,
+  type ConnectResult,
+  type JsDispatcher,
+  type NativeProvidedEntry,
+  parseMemberHashes,
+  type ReadinessEnvelope,
+  type StateSnapshotEntry,
+} from './transport';
 import { wireScope } from './wireScope';
 
 // ---- Nitro AnyMap wire ------------------------------------------------------
@@ -185,12 +196,22 @@ export interface LoopbackNativeProviderOptions {
   state?: Record<string, unknown>;
   /** Native method implementations (Sync and Async members), by member name. */
   methods?: Record<string, LoopbackNativeMethod>;
+  /**
+   * The raw `memberHashes` map the host declares (keys `methods.x`, `streams.x`,
+   * `state.x`, as `memberHashes(descriptor)` produces), sent in the connect
+   * `nativeProvided` entry and in the `provide` readiness delta. Omitted: the field is
+   * absent on the wire (an older host). It crosses the wire like any value, so a value
+   * JSI cannot carry (undefined, a function) throws here.
+   */
+  memberHashes?: unknown;
 }
 
 interface NativeProvider {
   contractId: string;
   scope: BridgeScope;
   methods: Record<string, LoopbackNativeMethod>;
+  /** Already crossed once; absent when the host sends no member info. */
+  memberHashes?: unknown;
 }
 
 // ---- stream/obs state -------------------------------------------------------
@@ -239,7 +260,12 @@ export class LoopbackTransport implements BridgeTransport {
     const snapshot: Array<Record<string, unknown>> = [];
     const nativeProvided: Array<Record<string, unknown>> = [];
     for (const provider of this._nativeProviders.values()) {
-      nativeProvided.push({ contractId: provider.contractId, scope: provider.scope });
+      const entry: Record<string, unknown> = {
+        contractId: provider.contractId,
+        scope: provider.scope,
+      };
+      if (provider.memberHashes !== undefined) entry.memberHashes = provider.memberHashes;
+      nativeProvided.push(entry);
       const prefix = `${this._providerKey(provider.contractId, provider.scope)}|`;
       for (const [storeKey, v] of this._stateStore) {
         if (!storeKey.startsWith(prefix)) continue;
@@ -265,10 +291,15 @@ export class LoopbackTransport implements BridgeTransport {
           value: e.v,
         }),
       ),
-      nativeProvided: wire.nativeProvided.map((e) => ({
-        contractId: e.contractId as string,
-        scope: e.scope as BridgeScope,
-      })),
+      nativeProvided: wire.nativeProvided.map((e): NativeProvidedEntry => {
+        const parsed: NativeProvidedEntry = {
+          contractId: e.contractId as string,
+          scope: e.scope as BridgeScope,
+        };
+        const memberHashes = parseMemberHashes(e.memberHashes);
+        if (memberHashes !== undefined) parsed.memberHashes = memberHashes;
+        return parsed;
+      }),
     };
   }
 
@@ -285,18 +316,20 @@ export class LoopbackTransport implements BridgeTransport {
    */
   provideNative(contractId: string, opts: LoopbackNativeProviderOptions = {}): void {
     const scope: BridgeScope = opts.scope ?? { kind: 'global' };
-    this._nativeProviders.set(this._providerKey(contractId, scope), {
+    const provider: NativeProvider = {
       contractId,
       scope,
       methods: Object.assign(
         Object.create(null) as Record<string, LoopbackNativeMethod>,
         opts.methods ?? {},
       ),
-    });
+    };
+    if (opts.memberHashes !== undefined) provider.memberHashes = crossWire(opts.memberHashes);
+    this._nativeProviders.set(this._providerKey(contractId, scope), provider);
     for (const [key, value] of Object.entries(opts.state ?? {})) {
       this._writeNative(contractId, scope, key, value);
     }
-    this._sendReadiness('provide', contractId, scope);
+    this._sendReadiness('provide', contractId, scope, provider.memberHashes);
   }
 
   /** A native provider writes its state (stored, then pushed to observers). */
@@ -319,21 +352,30 @@ export class LoopbackTransport implements BridgeTransport {
     this._sendReadiness('unprovide', contractId, scope);
   }
 
-  private _sendReadiness(op: 'provide' | 'unprovide', contractId: string, scope: BridgeScope) {
+  private _sendReadiness(
+    op: 'provide' | 'unprovide',
+    contractId: string,
+    scope: BridgeScope,
+    memberHashes?: unknown,
+  ) {
     const dispatcher = this._dispatcher;
     if (!dispatcher) return;
     this._readinessSeq += 1;
-    dispatcher.onStateWrite(
-      crossEnvelope({
-        op,
-        contractId,
-        member: '',
-        scope,
-        correlationId: '',
-        epoch: this._epoch,
-        seq: this._readinessSeq,
-      }),
-    );
+    const map = envelopeToWire({
+      op,
+      contractId,
+      member: '',
+      scope,
+      correlationId: '',
+      epoch: this._epoch,
+      seq: this._readinessSeq,
+    });
+    // Only a provide declares members (Router sends none on unprovide).
+    if (op === 'provide' && memberHashes !== undefined) map.memberHashes = crossWire(memberHashes);
+    const env: ReadinessEnvelope = wireToEnvelope(map);
+    const parsed = parseMemberHashes(map.memberHashes);
+    if (parsed !== undefined) env.memberHashes = parsed;
+    dispatcher.onStateWrite(env);
   }
 
   private _writeNative(contractId: string, scope: BridgeScope, key: string, value: unknown) {

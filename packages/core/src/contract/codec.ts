@@ -423,7 +423,10 @@ export function encode(schema: AnySchema, value: unknown): unknown {
  * - Tolerant of extra keys (drops them).
  * - optional/missing → undefined
  * - nullable/null → null
- * - literals decoded as-is (skew tolerance handled at higher layers).
+ * - closed sets are strict: a literal, enum value or union variant the schema does not
+ *   list throws CodecDecodeError with its path, like the generated Swift and Kotlin
+ *   decoders. A newer host sending a value this bundle does not know is a real
+ *   incompatibility; it must not reach typed app code.
  */
 export function decode(schema: AnySchema, value: unknown): unknown {
   return decodeAt(schema, value, '');
@@ -458,8 +461,16 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
     case 'json':
       return sanitizeJson(value);
 
-    case 'literals':
-      return sanitizeDecodePassthrough(value); // skew tolerance: unknown values pass through
+    case 'literals': {
+      const literalsSchema = schema as LiteralsSchema;
+      if (!(literalsSchema.values as readonly unknown[]).includes(value)) {
+        throw new CodecDecodeError(
+          path,
+          `[bridgekit] literals decode: Expected one of literal values [${literalsSchema.values.map(String).join(', ')}], got ${describeValue(value)}`,
+        );
+      }
+      return value;
+    }
 
     case 'optional': {
       if (value === undefined) return undefined;
@@ -517,9 +528,22 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
       if (!isObject(value)) return sanitizeDecodePassthrough(value);
       const unionSchema = schema as UnionSchema;
       const discriminantValue = (value as Record<string, unknown>)[unionSchema.discriminant];
-      if (typeof discriminantValue !== 'string') return sanitizeDecodePassthrough(value);
-      const variantSchema = unionSchema.variants[discriminantValue];
-      if (!variantSchema) return sanitizeDecodePassthrough(value);
+      const discriminantPath = appendPath(path, unionSchema.discriminant);
+      if (typeof discriminantValue !== 'string') {
+        throw new CodecDecodeError(
+          discriminantPath,
+          `[bridgekit] union decode: Expected string discriminant "${unionSchema.discriminant}", got ${describeValue(discriminantValue)}`,
+        );
+      }
+      const variantSchema = Object.hasOwn(unionSchema.variants, discriminantValue)
+        ? unionSchema.variants[discriminantValue]
+        : undefined;
+      if (!variantSchema) {
+        throw new CodecDecodeError(
+          discriminantPath,
+          `[bridgekit] union decode: Unknown variant "${discriminantValue}"`,
+        );
+      }
       const decoded = decodeAt(variantSchema, value, path) as Record<string, unknown>;
       if (isObject(decoded)) {
         return { [unionSchema.discriminant]: discriminantValue, ...decoded };
@@ -571,8 +595,15 @@ function decodeAt(schema: AnySchema, value: unknown, path: string): unknown {
     }
 
     case 'enum': {
-      // wire is the numeric value — return as-is (skew tolerance)
-      return sanitizeDecodePassthrough(value);
+      // Wire is the numeric member value; one the schema does not list is rejected.
+      const enumSchema = schema as EnumSchema;
+      if (!enumSchema.members.some((m) => m.value === value)) {
+        throw new CodecDecodeError(
+          path,
+          `[bridgekit] enum decode: Expected one of enum values [${enumSchema.members.map((m) => m.value).join(', ')}], got ${describeValue(value)}`,
+        );
+      }
+      return value;
     }
 
     case 'tuple': {

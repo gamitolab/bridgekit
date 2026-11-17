@@ -3,9 +3,14 @@
 // Routes native→JS ops through codec, NEVER rejects.
 // ---------------------------------------------------------------------------
 
-import { decode, encode, sanitizeAny, validate } from '../contract/codec';
+import { decode, decodeErrorPath, encode, sanitizeAny, validate } from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
-import type { CallEnvelope, ResultEnvelope, ResultErr } from '../contract/protocol';
+import {
+  type CallEnvelope,
+  isBridgeError,
+  type ResultEnvelope,
+  type ResultErr,
+} from '../contract/protocol';
 import type { AnySchema } from '../contract/schema';
 import { diagnostics } from './diagnostics';
 import { type Binding, type Registry, serializeScope } from './registry';
@@ -92,6 +97,41 @@ function outboundValidationError(
     scope: env.scope,
     details: { path: result.path },
   };
+}
+
+type InboundDecode = { ok: true; value: unknown } | { ok: false; error: ResultErr };
+
+/**
+ * Decode a value native sends into a JS provider (invoke / openStream params, a state
+ * write). A value that fails to decode (an unknown literal, enum value or union variant,
+ * a malformed int64 or binary) answers native with VALIDATION_FAILED and the failing
+ * path instead of reaching the provider.
+ */
+function decodeInbound(
+  schema: AnySchema,
+  payload: unknown,
+  env: CallEnvelope,
+  what: string,
+): InboundDecode {
+  try {
+    return { ok: true, value: decode(schema, payload) };
+  } catch (error) {
+    diagnostics.incrementErrors();
+    const cause = error instanceof Error ? error.message : String(error);
+    const path = decodeErrorPath(error) ?? '';
+    return {
+      ok: false,
+      error: {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `[bridgekit] VALIDATION_FAILED: ${env.contractId}.${env.member} ${what} decode failed at path "${path}": ${cause}`,
+        contractId: env.contractId,
+        member: env.member,
+        scope: env.scope,
+        details: { path, cause },
+      },
+    };
+  }
 }
 
 function streamReplayKey(env: CallEnvelope): string {
@@ -252,7 +292,12 @@ export class Dispatcher implements JsDispatcher {
       let params: unknown = env.payload;
       if (streamDesc?.params) {
         // t.* path: schema-driven decode
-        params = decode(streamDesc.params, env.payload);
+        const decoded = decodeInbound(streamDesc.params, env.payload, env, 'stream params');
+        if (!decoded.ok) {
+          transport.endFromJs(streamId, decoded.error);
+          return;
+        }
+        params = decoded.value;
       }
       // Marker path: no params schema → pass-through (value already JSON-shaped)
 
@@ -408,10 +453,28 @@ export class Dispatcher implements JsDispatcher {
     let value: unknown = env.payload;
     if (stateDesc?.value) {
       // t.* path: schema-driven decode
-      value = decode(stateDesc.value, env.payload);
+      const decoded = decodeInbound(stateDesc.value, env.payload, env, 'state');
+      if (!decoded.ok) return decoded.error;
+      value = decoded.value;
     }
     // Marker path: no schema → pass-through (value already JSON-shaped)
-    entry.binding.setState(env.member, value);
+    try {
+      entry.binding.setState(env.member, value);
+    } catch (error) {
+      // The Nitro state-write callback is void: never throw into it. setState rejects a
+      // value that decodes but fails validate() with VALIDATION_FAILED.
+      if (!isBridgeError(error)) throw error;
+      diagnostics.incrementErrors();
+      return {
+        ok: false,
+        code: error.code,
+        message: error.message,
+        contractId: env.contractId,
+        member: env.member,
+        scope: env.scope,
+        ...(error.details !== undefined ? { details: error.details } : {}),
+      };
+    }
     return { ok: true };
   }
 
@@ -582,7 +645,9 @@ export class Dispatcher implements JsDispatcher {
     let params: unknown = env.payload;
     if (methodDesc && 'params' in methodDesc && methodDesc.params) {
       // t.* path: schema-driven decode
-      params = decode(methodDesc.params, env.payload);
+      const decoded = decodeInbound(methodDesc.params, env.payload, env, 'params');
+      if (!decoded.ok) return decoded.error;
+      params = decoded.value;
     }
     // Marker path: no params schema → pass-through (value already JSON-shaped)
 
