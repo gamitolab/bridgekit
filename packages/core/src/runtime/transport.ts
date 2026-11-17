@@ -23,6 +23,26 @@ export interface StateSnapshotEntry {
  */
 export type MemberHashes = Readonly<Record<string, string>>;
 
+/**
+ * Read a host `memberHashes` map as it arrives from the wire. Anything other than a
+ * non-empty plain object whose values are all strings means "no member info" (undefined);
+ * never throws. An empty map is the same as a missing one. The copy has a null prototype
+ * so keys like `constructor` or `__proto__` are plain data.
+ * Same rules as NitroBridgeTransport's reader; LoopbackTransport uses this one.
+ */
+export function parseMemberHashes(raw: unknown): MemberHashes | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  const out = Object.create(null) as Record<string, string>;
+  for (const key of keys) {
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value !== 'string') return undefined;
+    out[key] = value;
+  }
+  return Object.freeze(out);
+}
+
 export interface NativeProvidedEntry {
   contractId: string;
   scope: BridgeScope;
