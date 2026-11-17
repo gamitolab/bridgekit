@@ -2,6 +2,10 @@ package com.bridgekit.expobrownfield.bridgekit
 
 import android.util.Log
 import com.bridgekit.expobrownfield.generated.BridgekitDemoHost
+import com.bridgekit.expobrownfield.generated.EchoNullsParams
+import com.bridgekit.expobrownfield.generated.EchoNullsResult
+import com.bridgekit.expobrownfield.generated.EchoNullsResultEchoed
+import com.bridgekit.expobrownfield.generated.EchoNullsResultEchoedInner
 import com.bridgekit.expobrownfield.generated.PingParams
 import com.bridgekit.expobrownfield.generated.PingResult
 import com.bridgekit.expobrownfield.generated.SayParams
@@ -42,6 +46,22 @@ class DemoHostImpl : BridgekitDemoHost {
         return PingResult(
             reply = "pong: ${params.message}",
             epoch = System.currentTimeMillis().toDouble(),
+        )
+    }
+
+    /**
+     * Nested-null round trip: echoes the payload with one more null in `items`
+     * and reports how many nulls arrived (one in `inner.note`, the rest in `items`).
+     */
+    override suspend fun echoNulls(params: EchoNullsParams): EchoNullsResult {
+        val received = (if (params.inner.note == null) 1 else 0) + params.items.count { it == null }
+        Log.i(TAG, "echoNulls received note=${params.inner.note} items=${params.items} nulls=$received")
+        return EchoNullsResult(
+            echoed = EchoNullsResultEchoed(
+                inner = EchoNullsResultEchoedInner(label = params.inner.label, note = params.inner.note),
+                items = params.items + listOf(null),
+            ),
+            nullsReceived = received.toDouble(),
         )
     }
 

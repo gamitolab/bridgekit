@@ -9,6 +9,7 @@
 //   jsInfoImpl     — impl for demo.jsinfo (consumed by native DemoActivity)
 //   localhostImpl  — impl for demo.local  (pure JS, local-first)
 //   demoReverseImpl — impl for demo.reverse (all four markers, consumed by native)
+//   demoFeatureImpl — impl for bridgekit.demo-feature (native calls getGreeting)
 // ---------------------------------------------------------------------------
 
 import { streamSource } from '@gamitolab/bridgekit';
@@ -51,6 +52,15 @@ export const jsInfoImpl = {
 // ---------------------------------------------------------------------------
 // demo.local — pure JS, local-first (no native cross)
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// bridgekit.demo-feature — native → JS typed query
+// ---------------------------------------------------------------------------
+
+export const demoFeatureImpl = {
+  getGreeting: ({ name }: { name: string }): Promise<string> =>
+    Promise.resolve(`Hello, ${name}! (from the JS demo-feature provider)`),
+};
 
 export const localhostImpl = {
   getMotto: (): string => 'Bridge the gap. Own the contract.',

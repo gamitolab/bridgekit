@@ -12,8 +12,9 @@
       }
     },
     "bridgekit.demo-host": {
-      "hash": "37c69ff7",
+      "hash": "0cd1803d",
       "members": {
+        "methods.echoNulls": "87704d1a",
         "methods.increment": "6c6f31cf",
         "methods.ping": "a65e4d35",
         "methods.say": "0432c111",
