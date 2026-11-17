@@ -115,65 +115,134 @@ export function swiftcTypecheck(filePath: string) {
   );
 }
 
-export function swiftcCompileSwift6MainActor(filePath: string) {
-  // Region-isolation diagnostics (#RegionIsolation) are SIL/codegen-only.
-  // `-typecheck` is a false negative for the Swift 6 MainActor gate.
-  const objectPath = filePath.replace(/\.swift$/, '.o');
+// ---- The BridgeKit module generated code is compiled against ------------------
+//
+// Built from the REAL sources, by rule: every Swift file under ios/runtime plus
+// the engine files listed below, compiled in Swift 5 language mode (as the
+// shipped engine is) into its own `BridgeKit` module. Generated code is then
+// typechecked, compiled and linked against it exactly like a host target does:
+// only `import BridgeKit`, no implicit Foundation re-export, in Swift 5 or
+// Swift 6 mode. Nothing is hand-copied, so a runtime or engine change cannot
+// leave a stale stub behind; a new dependency on an engine file that is not
+// listed fails the build with a message that names that file.
+
+export const iosRuntimeDir = path.join(repoRoot, 'packages/core/ios/runtime');
+export const iosEngineDir = path.join(repoRoot, 'packages/core/ios/engine');
+
+/**
+ * Engine files generated code (and the test programs) depend on. Everything
+ * else in ios/engine is Router/Nitro plumbing that generated code never sees.
+ */
+export const ENGINE_FILES_FOR_GENERATED_CODE = [
+  'BindingEntry.swift', // InboundContractAdapter, Binding, CloseReason
+  'BridgeContractDefinition.swift', // BridgeContractDefinition, OutboundCaller
+  'BridgeDispatch.swift', // BridgeDispatch, bridgeKitDispatch
+  'BridgeKitDiagnostics.swift', // used by bridgeKitReportDecodeError (runtime)
+  'BridgeState.swift', // BridgeState, BridgeStateSource
+  'BridgeUnknownMemberError.swift', // unknown-member error thrown by adapters
+] as const;
+
+export function bridgeKitModuleSources(): string[] {
+  const runtime = readdirSync(iosRuntimeDir)
+    .filter((f) => f.endsWith('.swift'))
+    .sort()
+    .map((f) => path.join(iosRuntimeDir, f));
+  const engine = ENGINE_FILES_FOR_GENERATED_CODE.map((f) => {
+    const file = path.join(iosEngineDir, f);
+    if (!existsSync(file)) {
+      throw new Error(
+        `ENGINE_FILES_FOR_GENERATED_CODE lists ${f}, which no longer exists in packages/core/ios/engine`,
+      );
+    }
+    return file;
+  });
+  return [...runtime, ...engine];
+}
+
+/** Engine files that declare `symbol` at top level (for the missing-file message). */
+function engineFilesDeclaring(symbol: string): string[] {
+  const decl = new RegExp(
+    `^(?:public |internal |open |final |@[A-Za-z]+ )*(?:struct|class|enum|protocol|func|typealias|actor|let|var) ${symbol}\\b`,
+    'm',
+  );
+  return readdirSync(iosEngineDir)
+    .filter((f) => f.endsWith('.swift'))
+    .filter((f) => decl.test(readFileSync(path.join(iosEngineDir, f), 'utf8')));
+}
+
+/** Readable explanation when the module does not build. */
+export function explainBridgeKitModuleFailure(
+  stderr: string,
+  compiledSources: string[] = bridgeKitModuleSources(),
+): string {
+  const compiled = new Set(compiledSources.map((f) => path.basename(f)));
+  const missing = [
+    ...new Set(
+      [...stderr.matchAll(/cannot find (?:type )?'([A-Za-z_][A-Za-z0-9_]*)' in scope/g)].map(
+        (m) => m[1] as string,
+      ),
+    ),
+  ];
+  const hints = missing.map((symbol) => {
+    const files = engineFilesDeclaring(symbol).filter((f) => !compiled.has(f));
+    return files.length > 0
+      ? `- '${symbol}' is declared in packages/core/ios/engine/${files.join(', ')}, which is not in ENGINE_FILES_FOR_GENERATED_CODE (swift-harness.ts): add it there.`
+      : `- '${symbol}' is not declared in any engine file outside ENGINE_FILES_FOR_GENERATED_CODE.`;
+  });
+  return [
+    'The BridgeKit module for generated code (ios/runtime/*.swift + ENGINE_FILES_FOR_GENERATED_CODE) did not build.',
+    ...hints,
+    '',
+    stderr,
+  ].join('\n');
+}
+
+let bridgeKitModuleDir: string | undefined;
+
+/**
+ * Build (once per test file) `libBridgeKit.dylib` and `BridgeKit.swiftmodule`
+ * from the real sources, with testing enabled so test programs can reach
+ * internal API through `@testable import BridgeKit`. Returns the directory.
+ */
+export function buildBridgeKitModule(): string {
+  if (bridgeKitModuleDir !== undefined) return bridgeKitModuleDir;
+  const workspace = makeWorkspace('bridgekit-module');
+  const build = compileBridgeKitModule(bridgeKitModuleSources(), workspace);
+  if (build.status !== 0) throw new Error(explainBridgeKitModuleFailure(build.stderr));
+  bridgeKitModuleDir = workspace;
+  return workspace;
+}
+
+/** Compile `sources` into libBridgeKit.dylib + BridgeKit.swiftmodule in `outDir`. */
+export function compileBridgeKitModule(sources: string[], outDir: string) {
   return spawnSync(
     '/usr/bin/swiftc',
     [
-      '-c',
-      '-wmo',
-      '-swift-version',
-      '6',
-      '-strict-concurrency=complete',
-      '-default-isolation=MainActor',
-      filePath,
-      '-sdk',
-      simulatorSdkPath(),
-      '-target',
-      'arm64-apple-ios15.0-simulator',
-      '-o',
-      objectPath,
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-}
-
-export function writeGeneratedWithRuntimeStubs(generatedPath: string, destPath: string): void {
-  const generated = readFileSync(generatedPath, 'utf8').replace(/^import BridgeKit\n/m, '');
-  writeFileSync(destPath, `${swiftBridgeKitStubs()}\n${generated}`, 'utf8');
-}
-
-// Host-like typecheck. The committed facade re-exports Foundation (its umbrella
-// header imports it with `export *`) and the stub files start with
-// `import Foundation`, so both hid a generated file that used NSNull without
-// importing Foundation. A host on the SPM BridgeKit module gets no implicit
-// Foundation: build the stubs as a separate `BridgeKit` module (no re-export)
-// and typecheck the generated file against it, as a host target compiles it.
-export function buildHostLikeStubModule(): string {
-  const workspace = makeWorkspace('host-like');
-  const stubsPath = path.join(workspace, 'BridgeKit.swift');
-  writeFileSync(stubsPath, swiftBridgeKitStubs(), 'utf8');
-  const emit = spawnSync(
-    '/usr/bin/swiftc',
-    [
+      '-emit-library',
       '-emit-module',
       '-parse-as-library',
+      '-enable-testing',
       '-module-name',
       'BridgeKit',
       '-swift-version',
       '5',
-      stubsPath,
+      ...sources,
       '-emit-module-path',
-      path.join(workspace, 'BridgeKit.swiftmodule'),
+      path.join(outDir, 'BridgeKit.swiftmodule'),
+      '-Xlinker',
+      '-install_name',
+      '-Xlinker',
+      '@rpath/libBridgeKit.dylib',
+      '-o',
+      path.join(outDir, 'libBridgeKit.dylib'),
     ],
     { cwd: repoRoot, encoding: 'utf8' },
   );
-  if (emit.status !== 0) {
-    throw new Error(`stub BridgeKit module failed to build:\n${emit.stderr}`);
-  }
-  return workspace;
+}
+
+/** Kept for existing call sites: the module directory to pass as `-I`. */
+export function buildHostLikeStubModule(): string {
+  return buildBridgeKitModule();
 }
 
 export function hostLikeTypecheck(modulesDir: string, filePath: string, swiftVersion: '5' | '6') {
@@ -188,7 +257,7 @@ export function expectHostLikeTypecheck(
   generatedPath: string,
   swiftVersions: Array<'5' | '6'> = ['5', '6'],
 ): Record<string, string> {
-  const modulesDir = buildHostLikeStubModule();
+  const modulesDir = buildBridgeKitModule();
   const outputs: Record<string, string> = {};
   for (const swiftVersion of swiftVersions) {
     const check = hostLikeTypecheck(modulesDir, generatedPath, swiftVersion);
@@ -202,15 +271,37 @@ export function expectHostLikeTypecheck(
   return outputs;
 }
 
+/**
+ * Swift 6 + complete concurrency + MainActor default isolation, compiled to an
+ * object (region-isolation diagnostics are SIL-only, so `-typecheck` would be a
+ * false negative), against the BridgeKit module.
+ */
+export function swiftcCompileSwift6MainActor(filePath: string) {
+  const objectPath = filePath.replace(/\.swift$/, '.o');
+  return spawnSync(
+    '/usr/bin/swiftc',
+    [
+      '-c',
+      '-wmo',
+      '-swift-version',
+      '6',
+      '-strict-concurrency=complete',
+      '-default-isolation=MainActor',
+      '-I',
+      buildBridgeKitModule(),
+      filePath,
+      '-o',
+      objectPath,
+    ],
+    { cwd: repoRoot, encoding: 'utf8' },
+  );
+}
+
 // Default gate: host-like Swift 5 + Swift 6, then the Swift 6 + MainActor
-// region-isolation compile. The committed facade is opt-in (see below).
+// region-isolation compile. The committed facade is opt-in.
 export function expectSwift5AndSwift6MainActor(generatedPath: string): void {
   expectHostLikeTypecheck(generatedPath);
-
-  const workspace = makeWorkspace('swift6-mainactor');
-  const combined = path.join(workspace, 'GeneratedWithStubs.swift');
-  writeGeneratedWithRuntimeStubs(generatedPath, combined);
-  const swift6 = swiftcCompileSwift6MainActor(combined);
+  const swift6 = swiftcCompileSwift6MainActor(generatedPath);
   if (swift6.status !== 0) {
     throw new Error(
       `Swift 6 + MainActor compile failed (${swift6.status}):\n${swift6.stdout}\n${swift6.stderr}`,
@@ -219,230 +310,10 @@ export function expectSwift5AndSwift6MainActor(generatedPath: string): void {
   expect(swift6.status).toBe(0);
 }
 
-export function swiftcExecutable(sourcePath: string, outputPath: string) {
-  return spawnSync('/usr/bin/swiftc', ['-parse-as-library', sourcePath, '-o', outputPath], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-}
-
-// Inlined verbatim into the harness stubs below. A hand-written copy of this
-// surface silently drifted once: the emitter moved to
-// bridgeKitThrow(path:expectedType:actualValue:) and bridgeKitReportDecodeError
-// while the stub still declared only the field: overload, so the harness
-// typechecked generated code against an API the runtime no longer matched.
-// Reading the shipped source makes that class of drift impossible.
-export const decodeErrorSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/runtime/BridgeKitDecodeError.swift',
-);
-
-// The real engine BridgeState holder, inlined like BridgeKitDecodeError above:
-// generated provider protocols declare `BridgeState<T>` and inbound adapters
-// build `BridgeStateSource`, so the harness must run the shipped semantics.
-export const bridgeStateSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/engine/BridgeState.swift',
-);
-
-export const bridgeDispatchSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/engine/BridgeDispatch.swift',
-);
-
-export function swift6NonisolatedBridgeDispatch(src: string): string {
-  return src
-    .replace(
-      '\npublic enum BridgeDispatch: Sendable {',
-      '\nnonisolated public enum BridgeDispatch: Sendable {',
-    )
-    .replace(
-      '\ninternal enum BridgeDispatchContext',
-      '\nnonisolated internal enum BridgeDispatchContext',
-    )
-    .replace('\npublic func bridgeKitDispatch<', '\nnonisolated public func bridgeKitDispatch<')
-    .replace(
-      '\ninternal func bridgeKitRunOnMain<',
-      '\nnonisolated internal func bridgeKitRunOnMain<',
-    )
-    .replace(
-      '\ninternal func bridgeKitIsMainThread',
-      '\nnonisolated internal func bridgeKitIsMainThread',
-    )
-    .replace(
-      '\ninternal struct BridgeDispatchBox',
-      '\nnonisolated internal struct BridgeDispatchBox',
-    );
-}
-
-export function swift6NonisolatedBridgeState(src: string): string {
-  return src
-    .replace('\npublic final class BridgeState<', '\nnonisolated public final class BridgeState<')
-    .replace(
-      '\nprivate final class BridgeStateCore<',
-      '\nnonisolated private final class BridgeStateCore<',
-    )
-    .replace(
-      '\ninternal final class BridgeStateSinkToken',
-      '\nnonisolated internal final class BridgeStateSinkToken',
-    )
-    .replace(
-      '\npublic final class BridgeStateSource',
-      '\nnonisolated public final class BridgeStateSource',
-    );
-}
-
-export function swift6NonisolatedRuntimeHelpers(src: string): string {
-  return src
-    .replaceAll(
-      'public struct BridgeKitDecodeError',
-      'nonisolated public struct BridgeKitDecodeError',
-    )
-    .replaceAll('@inline(__always)\npublic func ', '@inline(__always)\nnonisolated public func ')
-    .replaceAll('\npublic func ', '\nnonisolated public func ');
-}
-
-// The real engine error generated adapters throw for an unknown member.
-const unknownMemberErrorSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/engine/BridgeUnknownMemberError.swift',
-);
-
-export function swiftBridgeKitStubs(): string {
-  const decodeErrorSource = readFileSync(decodeErrorSourcePath, 'utf8');
-  const errorSource = readFileSync(unknownMemberErrorSourcePath, 'utf8')
-    .replace(/^import Foundation\n/m, '')
-    .replace('\npublic struct BridgeUnknownMemberError', '\nPUBLIC_STRUCT_UNKNOWN_MEMBER');
-  const bridgeStateSource = readFileSync(bridgeStateSourcePath, 'utf8').replace(
-    /^import Foundation\n/m,
-    '',
-  );
-  const bridgeDispatchSource = readFileSync(bridgeDispatchSourcePath, 'utf8').replace(
-    /^import Foundation\n/m,
-    '',
-  );
-  return `
-import Foundation
-
-#if swift(>=6.0)
-${swift6NonisolatedRuntimeHelpers(decodeErrorSource)}
-${errorSource.replace('PUBLIC_STRUCT_UNKNOWN_MEMBER', 'nonisolated public struct BridgeUnknownMemberError')}
-#else
-${decodeErrorSource}
-${errorSource.replace('PUBLIC_STRUCT_UNKNOWN_MEMBER', 'public struct BridgeUnknownMemberError')}
-#endif
-
-#if swift(>=6.0)
-${swift6NonisolatedBridgeState(bridgeStateSource)}
-${swift6NonisolatedBridgeDispatch(bridgeDispatchSource)}
-#else
-${bridgeStateSource}
-${bridgeDispatchSource}
-#endif
-
-#if swift(>=6.0)
-nonisolated public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#else
-public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#else
-public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateSources() -> [String: BridgeStateSource]
-}
-#else
-public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateSources() -> [String: BridgeStateSource]
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    nonisolated public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    nonisolated open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    nonisolated open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#else
-open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#endif
-`;
-}
-
 /**
- * Compile generated Swift files together with the runtime stubs and a `@main`
- * program, then run it, in each Swift language mode. The program reports
+ * Compile generated Swift files together with a `@main` program against the
+ * BridgeKit module (linked), then run it, in each Swift language mode. The
+ * program may use internal BridgeKit API (`@testable import`). It reports
  * failures on stderr with a non-zero exit.
  */
 export function expectGeneratedProgramRuns(
@@ -451,6 +322,7 @@ export function expectGeneratedProgramRuns(
   mainSource: string,
   swiftVersions: Array<'5' | '6'> = ['5', '6'],
 ): void {
+  const moduleDir = buildBridgeKitModule();
   const workspace = makeWorkspace(`${name}-runtime`);
   const programPath = path.join(workspace, `${name}.swift`);
   const generated = generatedFiles.map((file) =>
@@ -458,12 +330,32 @@ export function expectGeneratedProgramRuns(
       .replace(/^import BridgeKit\n/m, '')
       .replace(/^import Foundation\n/m, ''),
   );
-  writeFileSync(programPath, [swiftBridgeKitStubs(), ...generated, mainSource].join('\n'), 'utf8');
+  writeFileSync(
+    programPath,
+    ['@testable import BridgeKit', 'import Foundation', ...generated, mainSource].join('\n'),
+    'utf8',
+  );
   for (const swiftVersion of swiftVersions) {
     const bin = path.join(workspace, `${name}-swift${swiftVersion}`);
     const compile = spawnSync(
       '/usr/bin/swiftc',
-      ['-parse-as-library', '-swift-version', swiftVersion, programPath, '-o', bin],
+      [
+        '-parse-as-library',
+        '-swift-version',
+        swiftVersion,
+        '-I',
+        moduleDir,
+        '-L',
+        moduleDir,
+        '-lBridgeKit',
+        '-Xlinker',
+        '-rpath',
+        '-Xlinker',
+        moduleDir,
+        programPath,
+        '-o',
+        bin,
+      ],
       { cwd: repoRoot, encoding: 'utf8' },
     );
     if (compile.status !== 0) {
@@ -478,6 +370,7 @@ export function expectGeneratedProgramRuns(
         `Swift ${swiftVersion} ${name} program failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
       );
     }
+    expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
   }
 }
 
