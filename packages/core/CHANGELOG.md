@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-## [0.3.0-alpha.6] - 2026-11-12
+## [0.3.0-alpha.6] - 2026-11-17
 
 ### Added
 
@@ -38,6 +38,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests` with NitroModules
   linked, and `scripts/ios-seam-retention-check.sh` proves the seam symbols
   survive dead-strip and strip.
+- `supports(member)` on the JS contract handle: `true` when the host declares
+  the member with the same signature, `false` when it is missing or changed,
+  `undefined` when the host sent no member information (hosts built before
+  this release). Native hosts announce each provided contract's member hashes.
+- iOS `BridgeKitDiagnostics` with the Android surface: tracing flag, counters
+  and `dump()`.
+- JS diagnostics report a dropped fire-and-forget call in every build and
+  expose `onFireDropped(listener)`.
+- Testing: seeded native providers in `createTestBridge()` can declare their
+  members, and the test transport now follows the native wire shape.
 
 ### Changed
 
@@ -52,6 +62,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   runtime. Read state through `useBridgeState` or the contract handle.
 - The iOS facade (`ios-facade`) is no longer verified by CI. It still ships,
   and its check runs on demand (`RELEASING.md`).
+- **Breaking (Android):** `provide(..., eager = ...)` is deprecated. The factory
+  always runs inside `provide`; use the overload without `eager`.
+- A call to a member the provider does not have yields `METHOD_NOT_FOUND` on
+  both platforms, for methods and for streams.
+- Native→JS stream delivery on iOS is bounded at 64 values and drops the
+  oldest, as Android does; drops are counted.
+- JS validates params and provider results before sending. A value that does
+  not match the schema rejects an `Async` call with `VALIDATION_FAILED`.
+- `t.optional(...)` infers an optional key (`k?: T`).
+- `t.binary()`: every runtime emits padded Base64 and accepts padded or
+  unpadded input; anything else fails validation.
+- Contract state status: `initial` only before the bridge has connected,
+  `unprovided` afterwards when nobody provides the contract.
+- One JS runtime per process is now stated and enforced: a second connection
+  drops everything that belonged to the first.
 
 ### Fixed
 
@@ -112,6 +137,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Nitro never reach the host `provide()`.
 - `BridgeKitNitro` disables `SWIFT_VERIFY_EMITTED_MODULE_INTERFACE` so Xcode 27
   does not rebuild the C++ umbrella while verifying the Swift module.
+- A provider result that is null at the top level reaches JS as `null`. On
+  iOS the value was dropped and a `nullable` Sync or Async result threw
+  `INCOMPATIBLE_CONTRACT`. JS now reads a missing value as null where the
+  schema admits it, so hosts already published work with a new bundle, and
+  the iOS Nitro layer sends the explicit null.
+- An explicit `null` round-trips as `null` at every position the schema
+  allows. Native types still collapse `optional(nullable(T))` to one optional,
+  so absent and null are equivalent there.
+- After a binding is replaced, a stream reopened by JS reaches the new
+  provider.
+- JS-provided streams deliver every value before their terminal.
+- A native wait for a JS contract is no longer failed when JS connects.
+- `unprovide` affects only its own scope, and a late close no longer marks
+  the replacement's state as unprovided.
+- In-flight native→JS calls fail at once when the JS runtime reloads.
+- Android: decode failures map to `VALIDATION_FAILED`; fire failures and
+  stream drops are counted.
+- iOS: data races around binding close and a crash when a non-default runtime
+  was released with live tasks.
+- An app that imports only `@gamitolab/bridgekit/contract` keeps loading the
+  runtime on first use in React Native and Node CommonJS; the entry no longer
+  loads it at import time. Pure Node ESM needs the runtime entry imported.
+- A state handle of a native contract that closed ends as `unprovided`, not
+  `stale` for ever.
 
 ## [0.3.0-alpha.5] - 2026-10-30
 

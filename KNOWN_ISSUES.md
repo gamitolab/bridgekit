@@ -28,22 +28,6 @@ Draft upstream issue (not filed):
 > list. Please accept extra xcframeworks / Swift package products so a
 > C++-free API can ship beside the RN framework without a local path package.
 
-### RT-IOS-01 — iOS has no diagnostics module
-
-Android exposes `BridgeKitDiagnostics` (structured logcat traces, drop and
-fire-failure counters, `dumpCounters()`). iOS has no equivalent.
-
-- **Observed:** on iOS, a seam encoding failure on `onStreamOpen`,
-  `onStreamClose` or `onStateWrite` — the three callbacks that carry no
-  terminal — is reported with `print` through
-  `SeamEncoding.reportFailure` (`packages/core/ios/engine/SeamEncoding.swift`)
-  instead of a counter. `dump()` on iOS has no counters section.
-- **Not affected:** invoke, stream values and stream terminals. Those carry the
-  failure to JS as a typed `SEAM_ENCODE_FAILED` error; the parity tests cover it.
-- **Closes it:** an iOS diagnostics module with the Android surface, and
-  redirecting `SeamEncoding.reportFailure` to it. That function is the single
-  call site to change.
-
 ### RT-IOS-02 — the iOS engine does not compile clean under the Swift 6 language mode
 
 The engine serialises everything through one `NSRecursiveLock` and shares it by
@@ -79,17 +63,34 @@ one. Mirrored *state* does get a grace window (`StateStore.replacingGraceMs`,
 - **Closes it:** parking the in-flight call in `ParkBuffer` on `Replacing`, on
   both platforms, with a test that exercises the race.
 
-### DSL-01 — `t.binary()` is not validated across the native boundary
+### BF-IOS-03 — the iOS facade is not verified by CI
 
-`t.binary()` exists in the TypeScript DSL with a Base64 codec and round-trips on
-the JS side. No native binary-specific codec exists and no on-device test
-carries a binary payload end to end.
+`packages/core/ios-facade` still ships in the npm package, but nothing in CI
+rebuilds or checks it, and the committed interface predates part of the public
+API of this release.
 
-- **Observed:** treat `t.binary()` as a JS-level, experimental capability.
-  Payloads cross as Base64 strings; nothing rejects them, nothing proves them.
-- **Closes it:** a native round-trip test on both platforms, and a decision on
-  whether the wire format should carry blobs (see *Hard transport limits* in
-  `apps/docs/src/content/docs/reference/limitations.md`).
+- **Observed:** a consumer that compiles against the facade may not find newer
+  symbols. No known consumer uses it today.
+- **Closes it:** regenerate it with `packages/core/scripts/build-ios-xcframework.sh`
+  and run the `iOS Facade` workflow by hand (`RELEASING.md`), or remove it.
+
+### DSL-02 — native types cannot tell absent from null for `optional(nullable(T))`
+
+Generated Swift and Kotlin collapse `optional(nullable(T))` to one optional
+type, so a native provider cannot send "present and null" for such a field; JS
+receives it as absent.
+
+- **Not affected:** `nullable(T)` and `optional(T)` on their own, at every
+  position, and top-level results.
+- **Closes it:** doubly-optional generated types, which would make host code
+  harder to write. Not planned.
+
+### RT-CORE-04 — one JS runtime per process
+
+A second JS runtime connecting drops the streams, observers and JS-provided
+contracts of the first, and nothing from the first can be invoked afterwards.
+
+- **Closes it:** per-runtime dispatcher slots. Not planned.
 
 ### TOOLING-01 — `pnpm audit` still reports advisories that need a major bump
 
@@ -118,6 +119,42 @@ tool this repository does not own, or has no fix:
   release (see `RELEASING.md`).
 
 ## Resolved, not yet published
+
+### WIRE-03 — a null result at the top level threw on iOS
+
+A `nullable` Sync or Async result returned as nil by an iOS provider lost its
+`value` at the Nitro seam, and JS threw `INCOMPATIBLE_CONTRACT`. Reported from
+production on 0.3.0-alpha.5.
+
+- **Fix:** JS reads a missing value as null where the schema admits null
+  (results, stream values, state), which also covers hosts already published;
+  the iOS Nitro layer sends an explicit null for `value` and `v`.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### RT-IOS-01 — iOS had no diagnostics module
+
+- **Fix:** `BridgeKitDiagnostics` on iOS with the Android surface; seam and
+  decode failures are counted instead of printed.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### DSL-01 — `t.binary()` was not validated across the native boundary
+
+- **Fix:** round-trip tests on both engines and one Base64 rule in JS, Swift
+  and Kotlin: padded output, padded or unpadded input, everything else
+  rejected.
+- **Ships in:** `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli`
+  0.3.0-alpha.6.
+
+### RT-CORE-05 — stream and readiness lifecycle gaps on both engines
+
+A stream reopened after a binding was replaced reached the old provider;
+JS-provided streams could lose values before their end; a native wait for a JS
+contract failed when JS connected; `unprovide` ignored scope; a late close
+marked the replacement unprovided; in-flight native→JS calls waited their full
+timeout on reload.
+
+- **Fix:** each one reproduced with a test and fixed on iOS and Android.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### BF-IOS-02 — hosts had to keep the `BKTransport*` symbols alive by hand
 
@@ -160,7 +197,7 @@ sent by JS.
 - **Fix:** the Nitro layer converts nulls and containers itself, and generated
   decoders treat absent, nil and `NSNull` alike. Hosts regenerate bindings.
 - **Execution:** `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests.swift`
-  with NitroModules linked. No CI job runs it yet.
+  with NitroModules linked, and the `iOS Nitro` workflow runs it in CI.
 - **Ships in:** `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli` 0.3.0-alpha.6.
 
 ### RT-IOS-04 — reopening a stream ended the new stream

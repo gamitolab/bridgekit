@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-## [0.3.0-alpha.6] - 2026-11-12
+## [0.3.0-alpha.6] - 2026-11-17
 
 ### Added
 
@@ -25,6 +25,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Generated Swift value types are `Equatable` when every member is, so a
   `BridgeState` holding one drops an equal re-assignment, as a Kotlin
   `StateFlow` does. Types that carry `t.json()` values stay non-Equatable.
+- `bridgekit compat <old.lock> <new.lock>` classifies every contract and
+  member change as compatible or breaking, with `--json`. Run it before
+  shipping a bundle to hosts that were built with the old lock.
+- `--swift-access <internal|public|package>`, `--header` and `--footer`.
+- Contract files may import pure fragments through relative imports.
+- The lock records its format version, the generator version and platform.
+- **Breaking:** `Stream(value, params)` generates the params on both
+  platforms; before, they were dropped. Providers of such streams gain a
+  parameter.
+- Generated Kotlin decode failures throw `BridgeKitDecodeException` with the
+  value path. Generated Kotlin no longer uses `android.util.Base64`.
+- Generation fails when two generated types collide or shadow a platform
+  type, instead of emitting code that does not compile.
+- The header marker carries the CLI version.
 
 ### Fixed
 
@@ -42,6 +56,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pump State/streams with `AsyncStream.makeStream()` plus an
   `@unchecked Sendable` adapter; host protocols are not `Sendable`. Swift 5
   output is unchanged.
+- `t.json()` inside an object, array or state compiles in Swift 6.
+- A contract with no members generates Swift that compiles.
+- `--check` verifies the `--into` mirror, and the lock comparison covers
+  members and platform.
+- Unknown members throw the engine's dedicated error from generated Swift.
 
 ## [0.3.0-alpha.5] - 2026-10-30
 
