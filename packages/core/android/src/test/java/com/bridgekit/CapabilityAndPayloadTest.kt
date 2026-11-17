@@ -64,4 +64,35 @@ class CapabilityAndPayloadTest {
         binding.close()
         assertFalse(stub.stateWrites.single { it["op"] == "unprovide" }.containsKey("memberHashes"))
     }
+
+    // ---- item 14: binary payloads -----------------------------------------------
+
+    @Test
+    fun `a binary value round-trips as Base64 text through invoke and state`() {
+        val bytes = byteArrayOf(0, 1, 2, 127, -128, -1)
+        val state = MutableStateFlow(Base64.getEncoder().encodeToString(bytes))
+        BridgeKit(router).provide(BinaryDefinition()) { state }
+
+        val done = LinkedBlockingQueue<Map<String, Any?>>()
+        router.invoke(
+            mapOf(
+                "contractId" to "bin.probe", "member" to "reverse", "scope" to mapOf("kind" to "global"),
+                "payload" to mapOf("data" to Base64.getEncoder().encodeToString(bytes)),
+            ),
+        ) { done.add(it) }
+        val result = done.poll(3, TimeUnit.SECONDS)!!
+        assertEquals(true, result["ok"])
+        assertArrayEquals(bytes.reversedArray(), Base64.getDecoder().decode(result["value"] as String))
+
+        val readEnv = mapOf("contractId" to "bin.probe", "member" to "blob", "scope" to mapOf("kind" to "global"))
+        @Suppress("UNCHECKED_CAST")
+        fun readBlob() = (router.stateRead(readEnv)["value"] as Map<String, Any?>)["v"]
+        assertArrayEquals(bytes, Base64.getDecoder().decode(readBlob() as String))
+
+        val next = byteArrayOf(9, 8, 7)
+        state.value = Base64.getEncoder().encodeToString(next)
+        val deadline = System.currentTimeMillis() + 3_000
+        while (readBlob() != state.value && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertArrayEquals(next, Base64.getDecoder().decode(readBlob() as String))
+    }
 }
