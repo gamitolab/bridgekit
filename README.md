@@ -47,15 +47,22 @@ and codecs.
 > **Alpha.** The public API may still change before `1.0`.
 >
 > The two native runtimes implement the same contract model. The gaps that
-> remain between them — for example, iOS has no diagnostics module, and the iOS
-> engine builds in the Swift 5 language mode — are tracked in
+> remain between them — for example, the iOS engine builds in the Swift 5
+> language mode — are tracked in
 > [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md).
 >
 > CI runs the JS, Kotlin (JVM) and Swift (host) unit tests, the generated-code
 > compile checks, `generate --check`, the Expo plugin tests and the iOS seam
 > retention check on every pull request; pull requests that touch the iOS Nitro
-> transport also run its XCTests on a simulator. CI does not run the example
-> apps on a device or simulator.
+> transport also run its XCTests on a simulator. The Callstack brownfield example
+> is packaged and its native host built in Release when packaging inputs change,
+> on `main` and before every core release. CI does not run the example apps on a
+> device or simulator. The iOS facade (`packages/core/ios-facade`) still ships
+> but is no longer checked by CI; its check runs on demand.
+>
+> Ship JS bundles over the air with `bridgekit compat` in CI and
+> `supports(member)` at runtime; see
+> [contract evolution & OTA](apps/docs/src/content/docs/codegen/drift.md).
 
 ## Packages
 

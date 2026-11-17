@@ -40,7 +40,7 @@ as shown in [Kotlin](/usage/kotlin/) and [Swift](/usage/swift/).
    installs the native router that every JS call lands on.
 
    ```kotlin
-   BridgeKit.default.provide(MyHostContract, Scope.Global, eager = true) { MyHostImpl() }
+   BridgeKit.default.provide(MyHostContract) { MyHostImpl() }
    ```
 
 3. **Optional: run ServiceLoader discovery.** If feature AARs ship `BridgeKitModule`s, call
@@ -194,6 +194,21 @@ Run from `packages/core`:
 - `scripts/ios-nitro-tests.sh` — runs the Nitro-layer `AnyMapCodecTests` on an iOS simulator
   with NitroModules linked. It rewrites `apps/example/ios`'s `Podfile.lock` and project file;
   discard that diff and run a plain `pod install` afterwards.
+
+## Importing only the contract entry
+
+An app may import only `@gamitolab/bridgekit/contract` (contracts and their hooks) and never
+the package root. On React Native (Metro) and in Node CommonJS this keeps working: the first
+call that needs the runtime loads it. In **pure Node ES modules** the contract entry cannot load
+it lazily; such a call fails with `BRIDGE_NOT_READY` naming the fix — add
+`import '@gamitolab/bridgekit';` once at startup. The package's `sideEffects` field lists the
+runtime modules that register themselves on load, so a bundler that tree-shakes keeps them.
+
+## The iOS facade
+
+`packages/core/ios-facade` (a C++-clean `BridgeKit.framework` skeleton) still ships in the
+package, but nothing consumes it and CI no longer checks it. Its check runs on demand; see
+`RELEASING.md`. Hosts use the `BridgeKit` Swift package or the pods described above.
 
 ## Where to next
 

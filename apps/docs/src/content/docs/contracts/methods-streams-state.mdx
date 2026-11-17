@@ -14,11 +14,14 @@ and a `t.*` form.
 
 #### `t.fire(params?)` · `Void(params?)`
 
-Fire-and-forget. No result, and the call never throws or rejects. If the payload
-does not encode, no provider is bound, the member is missing or the provider
-throws, the call is dropped and counted in `dump().counters.firesDropped`; dev
-builds also log a warning. Use `Async` (with a `t.void()` result if there is
-nothing to return) whenever the caller must know the call succeeded.
+Fire-and-forget. No result, and the call never throws or rejects. If the params
+fail validation, no provider is bound, the member is missing or the provider
+throws, the call is dropped. Every drop, in every build, is counted in
+`dump().counters.firesDropped`, warned once per member and error code with
+`console.warn`, and passed to `diagnostics.onFireDropped` listeners
+(`{ contractId, member, code, message }`). Use `Async` (with a `t.void()` result if
+there is nothing to return) whenever the caller must know the call succeeded or must
+react to a failure.
 
 ```ts
 import { defineContract, t } from '@gamitolab/bridgekit/contract';
@@ -65,6 +68,23 @@ synchronously from native. For most "read a value at render time" needs, model t
 sync reads.
 </Aside>
 
+## Errors
+
+Calls that fail reject (`Async`), throw (`Sync`) or end the stream (`Stream`) with a
+`BridgeError` whose `code` says why:
+
+| Code | When |
+|---|---|
+| `VALIDATION_FAILED` | JS validates params before sending: a value that does not match the schema never leaves JS. Also a payload or result that fails to decode on either side (the error carries the field path). |
+| `METHOD_NOT_FOUND` | the provider's generated binding has no such member (a host older than the bundle) |
+| `PROVIDER_ERROR` | the provider threw |
+| `CONTRACT_NOT_PROVIDED` | no provider in this scope after the readiness wait, or the provider closed |
+| `TIMEOUT` | an `Async` call exceeded its timeout |
+| `CANCELLED` | the caller's `AbortSignal` fired; this only stops the wait in JS — the native provider keeps running and its late result is discarded |
+| `BRIDGE_NOT_READY` | the JS runtime reloaded, or the call came from a replaced `BridgeKitJs` instance |
+
+Use `isBridgeError(err, code?)` to test for one.
+
 ## Streams
 
 ```ts
@@ -91,14 +111,15 @@ Neither option re-subscribes anything: the replay value lives only as long as
 that stream, and it is gone after the provider closes, is replaced or JS
 reloads. Anything that must survive those belongs in **state**.
 
-Buffering does not depend on these options. A JS consumer that iterates with
-`for await` and an Android consumer each have a 64-value buffer that drops the
-oldest value when full (JS counts it in `dump().streamDrops`). The iOS consumer
-stream is unbounded.
+Buffering does not depend on these options. Stream delivery is bounded at 64 values
+behind a slow consumer and drops the oldest value first, on both native platforms and for
+a JS consumer that iterates with `for await`. Drops are counted: `dump().streamDrops` in
+JS and `BridgeKitDiagnostics.dropCount` on iOS. Android counts in `dropCount` the values it
+drops on the JS→native path.
 
 Closing or replacing a native binding ends every stream open on it with one
-`CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again to get a new
-stream.
+`CONTRACT_NOT_PROVIDED` terminal, on both platforms. Subscribe again: a new subscription
+reaches the current provider.
 
 The native provider returns a platform stream type:
 
@@ -146,8 +167,17 @@ BridgeValue<T> = Available(value) | Initial(value) | Replacing(lastKnown) | Unpr
 
 Binding close transitions observers to `Unprovided`; a replacement shows
 `Replacing` for a short grace window first. A re-provide resets to the new
-provider's current value with a normal change notification. In JS the same
-information is the mirror status: `'initial' | 'provided' | 'stale' | 'unprovided'`.
+provider's current value with a normal change notification.
+
+In JS the same information is the state status, and the hook (`useBridgeState`,
+`Contract()`) and the handle (`getState().state.<key>.status()`) apply one rule:
+
+| Status | When |
+|---|---|
+| `'initial'` | the bridge has not connected yet; the value is the contract's initial |
+| `'provided'` | a provider exists and the value is its value |
+| `'stale'` | the provider went away and a replacement may follow (the grace window), or JS is reconnecting; the value is the last known one |
+| `'unprovided'` | connected, and no provider exists in this scope |
 
 The native provider exposes state as a platform-native reactive type:
 

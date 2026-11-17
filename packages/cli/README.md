@@ -49,11 +49,18 @@ can share a schema:
 ```ts
 // src/contracts/schemas/address.ts — a fragment
 import { t } from '@gamitolab/bridgekit/contract';
-export const Address = t.object({ street: t.string(), city: t.string() });
 
+export const Address = t.object({ street: t.string(), city: t.string() });
+```
+
+```ts
 // src/contracts/profile.contract.ts
-import { defineContract, t } from '@gamitolab/bridgekit/contract';
+import { Async, defineContract, t } from '@gamitolab/bridgekit/contract';
 import { Address } from './schemas/address';
+
+export const Profile = defineContract('app.profile', {
+  methods: { getAddress: Async(t.object({ userId: t.string() }), Address) },
+});
 ```
 
 A relative import must resolve (extensionless or `.ts`, after symlinks) to an

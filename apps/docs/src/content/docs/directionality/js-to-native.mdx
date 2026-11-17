@@ -86,10 +86,14 @@ let binding = BridgeKitRuntime.default.provide(AppHostContract()) { AppHostProvi
 
 A `Sync` provider runs on the calling JS thread, so keep it to an in-memory read.
 
-`Void` never throws or rejects on the JS side. If the payload does not encode, no provider is
-bound, the member is missing or the provider throws, the call is dropped and counted in
-`dump().counters.firesDropped` (dev builds also log a warning). Use `Async` (with a `t.void()`
-result if there is nothing to return) when the caller must know the call worked.
+`Void` never throws or rejects on the JS side. If the params fail validation, no provider is
+bound, the member is missing or the provider throws, the call is dropped. In every build the
+drop is counted in `dump().counters.firesDropped`, warned once per member and error code, and
+passed to `diagnostics.onFireDropped` listeners. Use `Async` (with a `t.void()` result if there
+is nothing to return) when the caller must know the call worked.
+
+Params of every call are validated against the schema before anything is sent: an invalid
+`Async` rejects and an invalid `Sync` throws `VALIDATION_FAILED` with the field path.
 
 <Aside type="note">
 A JS call into a contract that is not provided yet waits for it, bounded by the readiness

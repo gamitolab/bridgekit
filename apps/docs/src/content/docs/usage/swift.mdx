@@ -225,5 +225,13 @@ it connects. A provider registered later is announced to JS when it registers. F
 instance-scoped providers are registered when the surface appears and closed when it goes away.
 
 `BridgeKitRuntime.default.dump()` returns a `String` with the epoch, bindings, stream pumps,
-park buffer and state store. See [Auto-discovery (Android)](/usage/discovery/) for the Android
+park buffer, state store and `BridgeKitDiagnostics` counters; see
+[Observability](/guides/observability/). There is one JS runtime per process: when JS reloads,
+native→JS calls still in flight fail at once with `BRIDGE_NOT_READY`.
+
+## Testing host code
+
+`BridgeKitApi` is a protocol (`provide(_:scope:dispatch:factory:)`, `consume`, `isProvided`,
+`addJsConnectionListener`). Host code that takes `any BridgeKitApi` instead of
+`BridgeKitRuntime.default` can be tested with a fake that records what it provides. See [Auto-discovery (Android)](/usage/discovery/) for the Android
 `ServiceLoader` equivalent.

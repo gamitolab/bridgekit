@@ -103,8 +103,8 @@ The CLI reads both styles the same way: it imports the contract file and reads
 the runtime descriptor. See [The BridgeKit CLI](/codegen/cli/).
 </Aside>
 
-A method or stream may not be named `state` or `isProvided`, because the
-consumer object carries those names; `defineContract` throws on either.
+A method or stream may not be named `state`, `isProvided` or `supports`, because the
+consumer object carries those names; `defineContract` throws on any of them.
 
 ## Direction is a matter of who implements
 
@@ -127,23 +127,24 @@ export const ExampleFeature = defineContract('example.feature', {
 ## The purity rule (enforced)
 
 `@gamitolab/bridgekit/contract` is a **pure, side-effect-free** entrypoint: `defineContract`,
-the `t` namespace, the markers, and type utilities — nothing else. A contract file may
-import **only** this subpath.
+the `t` namespace, the markers, and type utilities. A contract file may import **only** this
+subpath and *fragments*: relative `.ts` files in the project that follow the same rule.
 
 ```text
 // allowed
 import { defineContract, t } from '@gamitolab/bridgekit/contract';
+import { Address } from './schemas/address';       // a fragment: imports only the contract entry
 
 // rejected by the CLI with file:line
-import { PickedFile } from './shared-schemas.contract';
-import { analytics } from '../analytics';
+import { analytics } from '../analytics';           // imports app code
+import { z } from 'zod';                            // another package
 ```
 
-The CLI scans each contract file's import specifiers before running it and
-**fails with `file:line`** on any relative import, other package, dynamic
-`import()` or `require()`. Shared schemas therefore live in the same file. Why it matters: it lets the generator, Jest, and web builds import contracts
-safely — the transport-connecting side effect lives in the native runtime entry
-(`index.native.ts`), not in the contract module.
+The CLI scans each contract file's imports, and each fragment's, before running any of them,
+and **fails with `file:line`** on another package, a `node:` builtin, a `.js` specifier, a path
+outside the project or inside `node_modules`, a dynamic `import()` or a `require()`. Name
+fragments without the `.contract.ts` suffix so the CLI does not treat them as contracts. See
+[The BridgeKit CLI](/codegen/cli/).
 
 ## Type utilities
 

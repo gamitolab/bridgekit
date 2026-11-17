@@ -32,7 +32,8 @@ src/                      shared demo UI + contracts (cloned from apps/example)
 app.json, metro/babel     Expo toolchain (newArchEnabled, expo/metro-config, babel-preset-expo)
 ios/                      existing native app (xcodegen project.yml + Podfile)
   BridgeKitExpoBrownfield/
-    AppDelegate.swift        native entry; calls BridgekitDemoInitializer.configure() first
+    AppDelegate.swift        native entry; calls BridgekitDemoInitializer.configure() first;
+                             its SceneDelegate (UIScene lifecycle, required on iOS 27) owns the window
     HomeViewController.swift native home screen with "Open BridgeKit RN demo"
     ReactViewController.swift hosts the RN root view
     ReactNativeFactory.mm    RCTReactNativeFactory + RCTDefaultReactNativeFactoryDelegate
@@ -60,7 +61,9 @@ android/                  existing native app
 
 ## Build & run
 
-> Not executed in this repo (the working policy here is "never build"). Sequence:
+The iOS app builds and runs in Release with the JS bundle embedded: the bundle phase
+resolves the entry like the Expo iOS template and bundles with `@expo/cli export:embed`.
+Sequence:
 
 ```bash
 # from repo root

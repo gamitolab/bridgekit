@@ -50,9 +50,13 @@ The consumer object holds:
 - **`state`** — one `StateHandle` per state key;
 - **`isProvided()`** — whether a provider (native or JS) exists for this contract in the
   consumer's scope. It is about the whole contract, not one member.
+- **`supports(member)`** — whether the native host has a given member with the same
+  signature: `true`, `false`, or `undefined` when unknown (no native provider, a JS provider,
+  or a host that does not announce its members). Use it to gate members added after your
+  oldest supported host; see [Contract evolution & OTA](/codegen/drift/).
 
 The component re-renders when any of the contract's state changes. A method or stream cannot be
-named `state` or `isProvided`; `defineContract` throws if one is.
+named `state`, `isProvided` or `supports`; `defineContract` throws if one is.
 
 ## `StateHandle`
 
@@ -79,6 +83,11 @@ the cached mirror. When nothing is subscribed and the contract is provided nativ
 one synchronous call to native and return the live native value, not the contract's initial
 value. When the contract is not provided, they make no native call and return the last known
 value with status `'unprovided'` (or `'stale'`).
+
+The status follows one rule for the hook and the handle: `'initial'` only before the bridge
+has connected; `'unprovided'` once connected with no provider in this scope; `'provided'` with
+a provider; `'stale'` while a replacement may follow (the provider just went away) or JS is
+reconnecting, with the last known value.
 
 ## The hook surface
 

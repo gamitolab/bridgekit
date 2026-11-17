@@ -17,13 +17,22 @@ Each contract covers a different slice. All of them live in `src/demo/contracts/
 
 ```ts
 // demo-host.contract.ts — NATIVE provides, JS consumes
-import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+import { Async, defineContract, State, Stream, Sync, t, Void } from '@gamitolab/bridgekit/contract';
+
+const nestedNulls = t.object({
+  inner: t.object({ label: t.string(), note: t.nullable(t.string()) }),
+  items: t.array(t.nullable(t.number())),
+});
 
 export const useDemoHost = defineContract('bridgekit.demo-host', {
   methods: {
     ping: Async(t.object({ message: t.string() }), t.object({ reply: t.string(), epoch: t.number() })),
     increment: Async(t.number()),
     say: Void(t.object({ text: t.string() })),
+    // nulls inside an object and an array, both ways
+    echoNulls: Async(nestedNulls, t.object({ echoed: nestedNulls, nullsReceived: t.number() })),
+    // a top-level null result: native answers nil / null
+    lastNote: Sync(t.nullable(t.string())),
   },
   streams: { ticker: Stream(t.number()), echoes: Stream(t.string()) },
   state: { counter: State(t.number(), 0) },
@@ -241,7 +250,7 @@ Kotlin `interface` and a plain Swift `protocol`; you implement it directly.
 // BridgekitDemoInitializer.kt — called from MainApplication.onCreate, before React Native
 val bridgeKit = BridgeKit.default
 bridgeKit.initialize(host)
-bridgeKit.provide(BridgekitDemoHostContract, Scope.Global, eager = true) { DemoHostImpl() }
+bridgeKit.provide(BridgekitDemoHostContract, Scope.Global) { DemoHostImpl() }
 
 class DemoHostImpl : BridgekitDemoHost {
   override val counter = MutableStateFlow(0.0)
@@ -308,10 +317,20 @@ for the full mapping.
 
 | Surface | Direction | Markers |
 |---|---|---|
-| `bridgekit.demo-host` | native provides, JS consumes | `Async` (ping, increment), `Void` (say), `Stream` (ticker, echoes), `State` (counter) |
+| `bridgekit.demo-host` | native provides, JS consumes | `Async` (ping, increment, echoNulls), `Sync` (lastNote), `Void` (say), `Stream` (ticker, echoes), `State` (counter) |
 | `bridgekit.demo-jsinfo` | JS provides, native consumes | `Async` ×3, `Stream` (clockTicks) |
 | `bridgekit.demo-reverse` | JS provides, native consumes | `Async`, `Void`, `Stream`, `State` (JS → native state push) |
 | `bridgekit.localhost` | JS → JS (local-first) | `Sync`, `Async`, `State` — no native crossing |
+
+`echoNulls` shows nulls nested in an object and an array crossing both ways (native appends
+one more `null` and counts what it received), and `lastNote` shows a top-level `null` result
+reaching JS as `null`.
+
+The three iOS examples (`apps/example`, the Callstack brownfield host and the Expo brownfield
+example) use the UIScene lifecycle: a scene delegate creates the window and starts React
+Native, while BridgeKit providers are still registered in
+`application(_:didFinishLaunchingWithOptions:)`. They build and run in Release, and the two
+brownfield examples package their React Native framework in Release.
 
 CI runs the unit tests of each runtime but does not run this screen on a device or simulator;
 run the example app to see it end to end.
