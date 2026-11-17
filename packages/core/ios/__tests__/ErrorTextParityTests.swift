@@ -99,4 +99,51 @@ final class ErrorTextParityTests: XCTestCase {
         XCTAssertEqual(e.member, "m")
         XCTAssertEqual(e.scope, .global)
     }
+
+    func test_jsToNativeTimeoutText() {
+        let router = Router(callTimeoutMs: 50)
+        SupportRetain.keep(router)
+        let adapter = SupportAdapter()
+        adapter.invokeHandler = { _, _ in try await Task.sleep(nanoseconds: 2_000_000_000); return nil }
+        router.registerBinding(BindingEntry(definition: SupportDefinition(id: Self.contractId), scope: .global, adapter: adapter))
+        let done = expectation(description: "done")
+        var result: [String: Any?] = [:]
+        router.invoke(env: env) { result = $0; done.fulfill() }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(result["code"] as? String, "TIMEOUT")
+        XCTAssertEqual(result["message"] as? String, "Call to 'm' on '\(Self.contractId)' timed out after 50ms")
+    }
+
+    func test_decodeFailureTextForInvokeAndInvokeSync() {
+        let decode = BridgeKitDecodeError(field: "x", expectedType: "Int")
+        let r = router {
+            $0.invokeHandler = { _, _ in throw decode }
+            $0.syncHandler = { _, _ in throw decode }
+        }
+        let expected = "Decode failed for 'm' on '\(Self.contractId)': \(decode.description)"
+        let done = expectation(description: "done")
+        var result: [String: Any?] = [:]
+        r.invoke(env: env) { result = $0; done.fulfill() }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(result["code"] as? String, "VALIDATION_FAILED")
+        XCTAssertEqual(result["message"] as? String, expected)
+        let sync = r.invokeSync(env: env)
+        XCTAssertEqual(sync["code"] as? String, "VALIDATION_FAILED")
+        XCTAssertEqual(sync["message"] as? String, expected)
+    }
+
+    func test_reloadText() async {
+        let router = Router()
+        SupportRetain.keep(router)
+        _ = router.connectDispatcher(epochInfo: [:], callbacks: supportCallbacks())
+        let caller = OutboundCallerImpl(contractId: Self.contractId, scope: .global, router: router, callTimeoutMs: 5_000)
+        let call = Task { () -> Error? in
+            do { _ = try await caller.invoke(member: "getThing", payload: nil); return nil } catch { return error }
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        _ = router.connectDispatcher(epochInfo: [:], callbacks: supportCallbacks())
+        let error = await call.value as? BridgeKitError
+        XCTAssertEqual(error?.code, "BRIDGE_NOT_READY")
+        XCTAssertEqual(error?.message, "JS runtime reloaded while the call to 'getThing' on '\(Self.contractId)' was in flight")
+    }
 }

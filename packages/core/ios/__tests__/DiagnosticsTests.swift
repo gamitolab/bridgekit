@@ -95,7 +95,7 @@ final class DiagnosticsTests: XCTestCase {
         BridgeKitDiagnostics.devTracing = true
         BridgeKitDiagnostics.traceSinkForTesting = { lines.append($0) }
         bridgeKitReportDecodeError(BridgeKitDecodeError(field: "status", expectedType: "String"), context: "state.status")
-        XCTAssertEqual(BridgeKitDiagnostics.decodeFailureCount, 1)
+        XCTAssertEqual(BridgeKitDiagnostics.reportedDecodeFailureCount, 1)
         XCTAssertEqual(lines.count, 1)
         XCTAssertTrue(lines.first?.hasPrefix("decode||state.status||VALIDATION_FAILED|") == true, "\(lines)")
     }
@@ -118,10 +118,12 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(fields.dropFirst(4).first, "OK")
     }
 
-    func test_dumpIncludesTheCounters() {
+    func test_dumpCountersListsTheProcessWideCounters() {
         BridgeKitDiagnostics.recordDrop()
-        XCTAssertEqual(BridgeKitDiagnostics.dumpCounters(), "calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0 decodeFailures=0")
-        XCTAssertTrue(router().dump().contains("calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0 decodeFailures=0"))
+        XCTAssertEqual(
+            BridgeKitDiagnostics.dumpCounters(),
+            "calls=0 errors=0 drops=1 fireFailures=0 seamEncodeFailures=0 reportedDecodeFailures=0"
+        )
         BridgeKitDiagnostics.reset()
         XCTAssertEqual(BridgeKitDiagnostics.dropCount, 0)
     }

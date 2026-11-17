@@ -110,8 +110,12 @@ internal final class StreamHub {
     /// Upstream Tasks fan out OUTSIDE the lock.
     private let lock: NSRecursiveLock
 
-    internal init(lock: NSRecursiveLock) {
+    /// Called once per value a full stream buffer dropped (the Router's counters).
+    private let onDrop: () -> Void
+
+    internal init(lock: NSRecursiveLock, onDrop: @escaping () -> Void = {}) {
         self.lock = lock
+        self.onDrop = onDrop
     }
 
     // MARK: - attach
@@ -241,7 +245,7 @@ internal final class StreamHub {
             let provider = openOnMain
                 ? try await bridgeKitRunOnMain(openStream)
                 : openStream()
-            for try await value in Self.bounded(provider) {
+            for try await value in Self.bounded(provider, onDrop: onDrop) {
                 // Snapshot under the lock, fan out OUTSIDE it.
                 guard let snapshot = consumersForValue(value, of: entry, replay: replay) else {
                     return  // closed by its consumers or cancelAll: nothing to deliver
@@ -253,6 +257,13 @@ internal final class StreamHub {
             finish(entry, .ok, contractId: contractId, member: member, scope: scope)
         } catch is CancellationError {
             // Cooperative cancel — no terminal emitted. Whoever cancelled closed the entry.
+        } catch let e as BridgeKitDecodeError {
+            // Same code and text as invoke/invokeSync, and as Android's stream terminal.
+            finish(
+                entry,
+                .failure(code: "VALIDATION_FAILED", message: "Decode failed for '\(member)' on '\(contractId)': \(e.description)"),
+                contractId: contractId, member: member, scope: scope
+            )
         } catch let e as BridgeUnknownMemberError {
             finish(
                 entry,
@@ -269,13 +280,16 @@ internal final class StreamHub {
     /// instead of the provider's stream growing without bound. Same policy as
     /// Android's hub (buffer 64, DROP_OLDEST). Errors and the end pass through;
     /// cancelling the consumer of the buffer cancels the provider stream.
-    private static func bounded(_ provider: AsyncThrowingStream<Any?, Error>) -> AsyncThrowingStream<Any?, Error> {
+    private static func bounded(
+        _ provider: AsyncThrowingStream<Any?, Error>,
+        onDrop: @escaping () -> Void
+    ) -> AsyncThrowingStream<Any?, Error> {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(Router.STREAM_BUFFER_CAPACITY)) { continuation in
             let pump = Task {
                 do {
                     for try await value in provider {
                         if case .dropped = continuation.yield(value) {
-                            BridgeKitDiagnostics.recordDrop()
+                            onDrop()
                         }
                     }
                     continuation.finish()

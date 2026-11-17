@@ -54,6 +54,7 @@ internal final class OutboundCallerImpl: OutboundCaller {
     }
 
     private func recordCall(member: String, code: String, started: UInt64) {
+        router.counters.recordOutboundCall(failed: code != "OK")
         BridgeKitDiagnostics.recordCall(failed: code != "OK")
         BridgeKitDiagnostics.trace(
             op: "outboundInvoke", contractId: contractId, member: member, scope: scope.serialized(),
@@ -154,7 +155,7 @@ internal final class OutboundCallerImpl: OutboundCaller {
                 _ = try await invoke(member: member, payload: payload)
             } catch {
                 // Nobody awaits a fire: count it so the failure is visible.
-                BridgeKitDiagnostics.recordFireFail()
+                self.router.recordFireFailure()
             }
         }
     }
@@ -186,7 +187,7 @@ internal final class OutboundCallerImpl: OutboundCaller {
                 let sink = JsStreamSink(
                     onValue: { value in
                         if case .dropped = continuation.yield(value) {
-                            BridgeKitDiagnostics.recordDrop()
+                            self.router.recordDrop()
                         }
                     },
                     onEnd: { end in

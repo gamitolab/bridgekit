@@ -124,6 +124,27 @@ internal final class Router {
     private var inFlightCalls: [UInt64: (epoch: Int64, fail: () -> Void)] = [:]
     private var nextInFlightId: UInt64 = 0
 
+    // MARK: Counters
+
+    /// This Router's counters, printed by dump() (Android EngineCounters parity).
+    internal let counters: EngineCounters
+
+    private static func dropRecorder(_ counters: EngineCounters) -> () -> Void {
+        { counters.recordDrop(); BridgeKitDiagnostics.recordDrop() }
+    }
+
+    /// A stream buffer dropped one value (either direction).
+    internal func recordDrop() {
+        counters.recordDrop()
+        BridgeKitDiagnostics.recordDrop()
+    }
+
+    /// A native->JS fire failed.
+    internal func recordFireFailure() {
+        counters.recordFireFailure()
+        BridgeKitDiagnostics.recordFireFail()
+    }
+
     // MARK: StreamHub
 
     private var streamHub: StreamHub
@@ -173,7 +194,9 @@ internal final class Router {
         self.strictHashCheck = strictHashCheck
         self.stateStore = StateStore(lock: lock)
         self.parkBuffer = ParkBuffer()
-        self.streamHub = StreamHub(lock: lock)
+        let counters = EngineCounters()
+        self.counters = counters
+        self.streamHub = StreamHub(lock: lock, onDrop: Router.dropRecorder(counters))
     }
 
     // MARK: - BridgeKitNativeDelegate
@@ -202,7 +225,7 @@ internal final class Router {
 
         let started = DispatchTime.now().uptimeNanoseconds
         let complete: ([String: Any?]) -> Void = { result in
-            Self.recordCall(op: "invoke", result: result, contractId: contractId, member: member,
+            self.recordCall(op: "invoke", result: result, contractId: contractId, member: member,
                             scope: scope, started: started, epoch: currentEpoch)
             complete(result)
         }
@@ -230,7 +253,7 @@ internal final class Router {
     func invokeSync(env: [String: Any?]) -> [String: Any?] {
         let started = DispatchTime.now().uptimeNanoseconds
         let result = invokeSyncUntraced(env: env)
-        Self.recordCall(
+        recordCall(
             op: "invokeSync", result: result,
             contractId: env["contractId"] as? String ?? "", member: env["member"] as? String ?? "",
             scope: parseScopeEnv(env), started: started, epoch: currentEpoch()
@@ -238,12 +261,13 @@ internal final class Router {
         return result
     }
 
-    /// Count one handled call in BridgeKitDiagnostics and trace it.
-    private static func recordCall(
+    /// Count one handled call (this Router and BridgeKitDiagnostics) and trace it.
+    private func recordCall(
         op: String, result: [String: Any?], contractId: String, member: String,
         scope: Scope, started: UInt64, epoch: Int64
     ) {
         let failed = result["ok"] as? Bool != true
+        counters.recordCall(result: result)
         BridgeKitDiagnostics.recordCall(failed: failed)
         let durMs = Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
         BridgeKitDiagnostics.trace(
@@ -336,7 +360,7 @@ internal final class Router {
 
         // Cancel and recreate StreamHub.
         streamHub.cancelAll()
-        streamHub = StreamHub(lock: lock)
+        streamHub = StreamHub(lock: lock, onDrop: Router.dropRecorder(counters))
 
         // Take all JS→native streams (atomic with the epoch increment); they are
         // ended outside the lock below.
@@ -1104,7 +1128,7 @@ internal final class Router {
         }
         lines.append(parkBuffer.dump())
         lines.append(stateStore.dump())
-        lines.append(BridgeKitDiagnostics.dumpCounters())
+        lines.append(counters.line())
         return lines.joined(separator: "\n")
     }
 }
