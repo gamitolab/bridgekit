@@ -245,7 +245,7 @@ nonisolated private final class BridgekitDemoJsinfoOutboundClient: BridgekitDemo
     }
     func getUserSegments() async throws -> [String] {
         let result = try await caller.invoke(member: "getUserSegments", payload: nil)
-        return try ((result as? [Any?]) ?? bridgeKitThrow(path: "result", expectedType: "Array", actualValue: result)).enumerated().map { index, item in try ((item as? String) ?? bridgeKitThrow(path: ("result") + "[\(index)]", expectedType: "String", actualValue: item)) }
+        return try ((result as? [Any?]) ?? bridgeKitThrow(path: "result", expectedType: "Array", actualValue: result)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> String in let item: Any? = pair.element; let path1: String = ("result") + "[\(pair.offset)]"; return try ((item as? String) ?? bridgeKitThrow(path: path1, expectedType: "String", actualValue: item)) }
     }
     func clockTicks() -> AsyncStream<Double> {
         let (stream, continuation) = AsyncStream<Double>.makeStream()
@@ -278,7 +278,7 @@ private class BridgekitDemoJsinfoOutboundClient: BridgekitDemoJsinfoClient {
     }
     func getUserSegments() async throws -> [String] {
         let result = try await caller.invoke(member: "getUserSegments", payload: nil)
-        return try ((result as? [Any?]) ?? bridgeKitThrow(path: "result", expectedType: "Array", actualValue: result)).enumerated().map { index, item in try ((item as? String) ?? bridgeKitThrow(path: ("result") + "[\(index)]", expectedType: "String", actualValue: item)) }
+        return try ((result as? [Any?]) ?? bridgeKitThrow(path: "result", expectedType: "Array", actualValue: result)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> String in let item: Any? = pair.element; let path1: String = ("result") + "[\(pair.offset)]"; return try ((item as? String) ?? bridgeKitThrow(path: path1, expectedType: "String", actualValue: item)) }
     }
     func clockTicks() -> AsyncStream<Double> {
         let throwing = caller.stream(member: "clockTicks", payload: nil)

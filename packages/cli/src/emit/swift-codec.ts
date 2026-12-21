@@ -59,6 +59,7 @@ export class SwiftCodecWalker {
   private readonly className: string;
   private readonly register: (fn: string) => void;
   private readonly registered: Set<string>;
+  private pathVarCount = 0;
 
   constructor(
     emitter: SwiftTypeEmitter,
@@ -88,6 +89,12 @@ export class SwiftCodecWalker {
       this.register(BASE64_HELPER_FN);
     }
     return `${this.className}Codecs.decodeBridgeBase64(${stringExpr})`;
+  }
+
+  /** A fresh name for an element path, so nested closures never shadow one. */
+  private nextPathVar(): string {
+    this.pathVarCount += 1;
+    return `path${this.pathVarCount}`;
   }
 
   private typeName(node: SchemaNode, ctxName: string): string {
@@ -247,28 +254,25 @@ export class SwiftCodecWalker {
         return `try (${typeName}(rawValue: (${raw} as? String) ?? ${decodeFailure(typeName)}) ?? ${decodeFailure(typeName)})`;
       }
 
+      // Array and record closures state their signature and bind the element
+      // path first. Left to inference, a nested collection became one expression
+      // that swiftc gave up on ("unable to type-check in reasonable time").
       case 'array': {
         const item = (node as ArrayNode).item;
         const itemCtx = `${ctxName}Item`;
-        const itemExpr = this.decodeExprAtPath(
-          'item',
-          item,
-          itemCtx,
-          `(${pathExpr}) + "[\\(index)]"`,
-        );
-        return `try ((${raw} as? [Any?]) ?? ${decodeFailure('Array')}).enumerated().map { index, item in ${itemExpr} }`;
+        const itemType = this.emitter.emit(item, itemCtx).typeName;
+        const pathVar = this.nextPathVar();
+        const itemExpr = this.decodeExprAtPath('item', item, itemCtx, pathVar);
+        return `try ((${raw} as? [Any?]) ?? ${decodeFailure('Array')}).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> ${itemType} in let item: Any? = pair.element; let ${pathVar}: String = (${pathExpr}) + "[\\(pair.offset)]"; return ${itemExpr} }`;
       }
 
       case 'record': {
         const value = (node as RecordNode).value;
         const valueCtx = `${ctxName}Value`;
-        const valExpr = this.decodeExprAtPath(
-          'entry.value',
-          value,
-          valueCtx,
-          `(${pathExpr}) + "." + entry.key`,
-        );
-        const mapExpr = `try ((${raw} as? [String: Any?]) ?? ${decodeFailure('Dictionary')}).map { entry in (entry.key, ${valExpr}) }`;
+        const valueType = this.emitter.emit(value, valueCtx).typeName;
+        const pathVar = this.nextPathVar();
+        const valExpr = this.decodeExprAtPath('entry.value', value, valueCtx, pathVar);
+        const mapExpr = `try ((${raw} as? [String: Any?]) ?? ${decodeFailure('Dictionary')}).map { (entry: (key: String, value: Any?)) throws -> (String, ${valueType}) in let ${pathVar}: String = (${pathExpr}) + "." + entry.key; return (entry.key, ${valExpr}) }`;
         return `Dictionary(uniqueKeysWithValues: ${mapExpr})`;
       }
 

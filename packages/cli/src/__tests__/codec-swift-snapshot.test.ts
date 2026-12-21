@@ -166,7 +166,11 @@ describe('Swift codec snapshots', () => {
 
     expect(swift).toContain('bridgeKitThrow(path: "result", expectedType: "Array"');
     expect(swift).toContain('bridgeKitThrow(path: "result", expectedType: "Dictionary"');
-    expect(swift).toContain('+ "[\\(index)]"');
+    expect(swift).toContain('+ "[\\(pair.offset)]"');
+    // Collection closures state their signature: inferred, a nested collection
+    // became one expression swiftc gave up type-checking on slower machines.
+    expect(swift).toMatch(/\.map \{ \(pair: \(offset: Int, element: Any\?\)\) throws -> /);
+    expect(swift).toMatch(/\.map \{ \(entry: \(key: String, value: Any\?\)\) throws -> \(String, /);
     expect(swift).toContain('+ "." + entry.key');
     expect(swift).toContain('actualValue: item');
     expect(swift).toContain('actualValue: entry.value');

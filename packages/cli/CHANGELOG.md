@@ -42,6 +42,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Generated Swift decodes nested collections (for example
+  `t.record(t.array(t.number()))`) through closures with a stated signature.
+  Before, the decoder was one inferred expression and swiftc could fail with
+  "unable to type-check this expression in reasonable time" on older
+  toolchains or slower machines. Regenerate Swift bindings.
 - Generated Swift always imports Foundation. A contract with a nullable member
   used `NSNull` without it and failed to compile in a host target that had no
   other Foundation import.

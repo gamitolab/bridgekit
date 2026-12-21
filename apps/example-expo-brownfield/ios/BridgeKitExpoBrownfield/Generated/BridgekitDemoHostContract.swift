@@ -193,7 +193,7 @@ nonisolated private enum BridgekitDemoHostCodecs {
     static func decodeEchoNullsResultEchoed(_ raw: [String: Any?], path: String = "") throws -> EchoNullsResultEchoed {
         return EchoNullsResultEchoed(
             inner: try BridgekitDemoHostCodecs.decodeEchoNullsResultEchoedInner(try ((raw["inner"] as Any? as? [String: Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "inner" : path + ".inner", expectedType: "EchoNullsResultEchoedInner", actualValue: raw["inner"] as Any?)), path: path.isEmpty ? "inner" : path + ".inner"),
-            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { index, item in BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: (path.isEmpty ? "items" : path + ".items") + "[\(index)]", expectedType: "Double", actualValue: item)))) }
+            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> Double? in let item: Any? = pair.element; let path1: String = (path.isEmpty ? "items" : path + ".items") + "[\(pair.offset)]"; return BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: path1, expectedType: "Double", actualValue: item)))) }
         )
     }
 
@@ -235,7 +235,7 @@ nonisolated private enum BridgekitDemoHostCodecs {
     static func decodeEchoNullsParams(_ raw: [String: Any?], path: String = "") throws -> EchoNullsParams {
         return EchoNullsParams(
             inner: try BridgekitDemoHostCodecs.decodeEchoNullsParamsInner(try ((raw["inner"] as Any? as? [String: Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "inner" : path + ".inner", expectedType: "EchoNullsParamsInner", actualValue: raw["inner"] as Any?)), path: path.isEmpty ? "inner" : path + ".inner"),
-            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { index, item in BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: (path.isEmpty ? "items" : path + ".items") + "[\(index)]", expectedType: "Double", actualValue: item)))) }
+            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> Double? in let item: Any? = pair.element; let path2: String = (path.isEmpty ? "items" : path + ".items") + "[\(pair.offset)]"; return BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: path2, expectedType: "Double", actualValue: item)))) }
         )
     }
 
@@ -326,7 +326,7 @@ private enum BridgekitDemoHostCodecs {
     static func decodeEchoNullsResultEchoed(_ raw: [String: Any?], path: String = "") throws -> EchoNullsResultEchoed {
         return EchoNullsResultEchoed(
             inner: try BridgekitDemoHostCodecs.decodeEchoNullsResultEchoedInner(try ((raw["inner"] as Any? as? [String: Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "inner" : path + ".inner", expectedType: "EchoNullsResultEchoedInner", actualValue: raw["inner"] as Any?)), path: path.isEmpty ? "inner" : path + ".inner"),
-            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { index, item in BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: (path.isEmpty ? "items" : path + ".items") + "[\(index)]", expectedType: "Double", actualValue: item)))) }
+            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> Double? in let item: Any? = pair.element; let path1: String = (path.isEmpty ? "items" : path + ".items") + "[\(pair.offset)]"; return BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: path1, expectedType: "Double", actualValue: item)))) }
         )
     }
 
@@ -368,7 +368,7 @@ private enum BridgekitDemoHostCodecs {
     static func decodeEchoNullsParams(_ raw: [String: Any?], path: String = "") throws -> EchoNullsParams {
         return EchoNullsParams(
             inner: try BridgekitDemoHostCodecs.decodeEchoNullsParamsInner(try ((raw["inner"] as Any? as? [String: Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "inner" : path + ".inner", expectedType: "EchoNullsParamsInner", actualValue: raw["inner"] as Any?)), path: path.isEmpty ? "inner" : path + ".inner"),
-            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { index, item in BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: (path.isEmpty ? "items" : path + ".items") + "[\(index)]", expectedType: "Double", actualValue: item)))) }
+            items: try ((raw["items"] as Any? as? [Any?]) ?? bridgeKitThrow(path: path.isEmpty ? "items" : path + ".items", expectedType: "Array", actualValue: raw["items"] as Any?)).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> Double? in let item: Any? = pair.element; let path2: String = (path.isEmpty ? "items" : path + ".items") + "[\(pair.offset)]"; return BridgekitDemoHostCodecs.isBridgeNull(item) ? nil : try ((item as? Double) ?? Double(try ((item as? Int) ?? bridgeKitThrow(path: path2, expectedType: "Double", actualValue: item)))) }
         )
     }
 
