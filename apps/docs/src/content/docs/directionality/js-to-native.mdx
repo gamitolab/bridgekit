@@ -1,6 +1,6 @@
 ---
 title: JS → Native
-description: The primary direction — native provides a capability, React Native consumes it. Methods, streams and state flowing from Kotlin to JS.
+description: The primary direction — native provides a capability, React Native consumes it. Methods, streams and state flowing from Kotlin or Swift to JS.
 sidebar:
   order: 1
 ---
@@ -9,21 +9,46 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 <span class="dir-pill">JS consumes · Native provides</span>
 
-This is the primary direction for **host / platform capabilities**: a native provider
-registers an implementation, and React Native consumes it through a typed proxy. Both
-Android (Kotlin) and iOS (Swift) are fully supported.
+This is the direction for **host and platform capabilities**: a native provider (Kotlin or
+Swift) registers an implementation, and React Native consumes it through a typed proxy.
+
+```ts
+// app-host.contract.ts
+import { Async, defineContract, State, Stream, Sync, t, Void } from '@gamitolab/bridgekit/contract';
+
+export const AppHost = defineContract('app.host', {
+  methods: {
+    isLoggedIn: Async(t.boolean()),
+    saveFile: Async(
+      t.object({ url: t.string(), name: t.string() }),
+      t.literals('success', 'already-exists', 'cancelled', 'error'),
+    ),
+    showLogin: Void(),
+    getDeviceInfo: Sync(t.object({ model: t.string() })),
+  },
+  streams: { notifications: Stream(t.string()) },
+  state: { connectivity: State(t.object({ online: t.boolean() }), { online: false }) },
+});
+```
 
 ## Methods
 
-The JS proxy mirrors the contract's methods. `query` becomes an `async` call; `fire` returns
-nothing; `querySync` reads synchronously.
+The JS proxy mirrors the contract's methods. `Async` returns a promise, `Void` returns nothing,
+and `Sync` returns its value synchronously.
 
 ```tsx
-const app = useBridge(AppHost);
+import { AppHost } from './app-host.contract';
 
-await app.saveFile({ url, name });   // query → Promise<'success' | ...>
-app.showLogin();                          // fire → void
-const info = app.getDeviceInfo();         // querySync → value, synchronously
+function SaveButton() {
+  const app = AppHost();
+
+  const onPress = async () => {
+    await app.saveFile({ url: 'https://example.com/a.pdf', name: 'a.pdf' }); // Promise<'success' | ...>
+    app.showLogin();                                                          // void
+    const info = app.getDeviceInfo();                                         // { model: string }
+  };
+  return null;
+}
 ```
 
 Native implements the generated interface:
@@ -35,6 +60,9 @@ class AppHostProvider : AppHost {
   override suspend fun isLoggedIn(): Boolean = session.isLoggedIn()
   override suspend fun saveFile(params: SaveFileParams): SaveFileResult = /* ... */
   override fun showLogin() { /* ... */ }
+  override fun getDeviceInfo(): GetDeviceInfoResult = GetDeviceInfoResult(model = Build.MODEL)
+  override fun notifications(): Flow<String> = pushService.messages()
+  override val connectivity = MutableStateFlow(Connectivity(online = true))
 }
 
 BridgeKit.default.provide(AppHostContract) { AppHostProvider() }
@@ -43,9 +71,12 @@ BridgeKit.default.provide(AppHostContract) { AppHostProvider() }
 <TabItem label="Swift">
 ```swift
 final class AppHostProvider: AppHost {
-  func isLoggedIn() throws -> Bool { session.isLoggedIn() }
+  func isLoggedIn() async throws -> Bool { session.isLoggedIn() }
   func saveFile(_ params: SaveFileParams) async throws -> SaveFileResult { /* ... */ }
   func showLogin() { /* ... */ }
+  func getDeviceInfo() throws -> GetDeviceInfoResult { GetDeviceInfoResult(model: "iPhone") }
+  func notifications() -> AsyncStream<String> { pushService.messages() }
+  let connectivity = BridgeState(Connectivity(online: true))
 }
 
 let binding = BridgeKitRuntime.default.provide(AppHostContract()) { AppHostProvider() }
@@ -53,17 +84,28 @@ let binding = BridgeKitRuntime.default.provide(AppHostContract()) { AppHostProvi
 </TabItem>
 </Tabs>
 
+A `Sync` provider runs on the calling JS thread, so keep it to an in-memory read.
+
+`Void` never throws or rejects on the JS side. If the params fail validation, no provider is
+bound, the member is missing or the provider throws, the call is dropped. In every build the
+drop is counted in `dump().counters.firesDropped`, warned once per member and error code, and
+passed to `diagnostics.onFireDropped` listeners. Use `Async` (with a `t.void()` result if there
+is nothing to return) when the caller must know the call worked.
+
+Params of every call are validated against the schema before anything is sent: an invalid
+`Async` rejects and an invalid `Sync` throws `VALIDATION_FAILED` with the field path.
+
 <Aside type="note">
-A JS call into a not-yet-provided contract **waits, bounded** — it covers the
-Activity-recreation / view-controller lifecycle gap instead of failing instantly. A binding
-closing with reason `replacing` holds incoming calls for a short grace window; only a final
-close yields `CONTRACT_NOT_PROVIDED`.
+A JS call into a contract that is not provided yet waits for it, bounded by the readiness
+timeout (5000 ms by default), instead of failing at once. A JS-side binding closed with
+`'replacing'` holds incoming calls for the JS registry's grace window. Native bindings have no
+such window: replacing a native provider does not park in-flight calls.
 </Aside>
 
 ## Streams (native → JS)
 
-The provider exposes a platform stream type; BridgeKit collects it **once** per `(binding,
-stream, params)` and multiplexes to every JS subscriber.
+The provider returns a platform stream type. BridgeKit shares one upstream collection per
+contract, member, scope and parameters across the JS subscribers of that stream.
 
 <Tabs>
 <TabItem label="Kotlin">
@@ -75,7 +117,7 @@ override fun notifications(): Flow<String> = pushService.messages()
 ```swift
 func notifications() -> AsyncStream<String> {
     AsyncStream { continuation in
-        let task = Task { for await code in pushService.messages() { continuation.yield(code) } }
+        let task = Task { for await message in pushService.messages() { continuation.yield(message) } }
         continuation.onTermination = { _ in task.cancel() }
     }
 }
@@ -84,49 +126,48 @@ func notifications() -> AsyncStream<String> {
 </Tabs>
 
 ```tsx
-const notes = app.notifications();
-const off = notes.subscribe((note) => addNotification(note));   // Unsubscribe
+import { AppHost } from './app-host.contract';
+
+const notes = AppHost.getState().notifications();
+const off = notes.subscribe((note) => console.log(note)); // returns an unsubscribe
 // or: for await (const note of notes) { ... }
+off();
 ```
 
-Closing the JS subscription cancels the underlying collection. The default backpressure is a
-lossless bounded buffer (drop-oldest + logged diagnostic on overflow).
+Unsubscribing closes the JS subscription. Buffering differs per runtime: Android buffers 64
+values and drops the oldest on overflow, iOS does not bound its buffer, and a JS
+`for await` consumer keeps 64 values and drops the oldest (counted in `dump().streamDrops`).
+
+Closing or replacing the native binding ends every stream open on it with one
+`CONTRACT_NOT_PROVIDED` terminal. Subscribe again to get a new stream.
+
+`latestOnly` and `sticky` (`Stream(t.number(), { latestOnly: true })`) mean the same thing in
+every runtime: while the stream is open, a subscriber that joins late receives the last value
+first. Nothing re-subscribes after a provider rebind or a JS reload; anything that must survive
+those belongs in `State`.
 
 ## State (native → JS)
 
-Native owns a mutable reactive value; the router subscribes to it and feeds updates into the
-`StateStore`. On the JS side a **StateMirror** subscribes via `BridgeState.observe()` and
-serves `useBridgeState` through `useSyncExternalStore`.
-
-<Tabs>
-<TabItem label="Kotlin">
-```kotlin
-override val connectivity = MutableStateFlow(Connectivity(online = true))
-```
-</TabItem>
-<TabItem label="Swift">
-```swift
-// Expose state as an AsyncStream — the runtime subscribes in a background Task.
-var connectivity: AsyncStream<Connectivity> { get }
-```
-</TabItem>
-</Tabs>
+Native owns the value: a `MutableStateFlow<T>` in Kotlin, a `BridgeState<T>` in Swift (see
+[Swift: provide & consume](/usage/swift/#provider-state-bridgestate)). JS reads it through the
+contract hook:
 
 ```tsx
-const { value, status } = useBridgeState(AppHost, 'connectivity');
-// status: 'initial' | 'available' | 'unprovided'
+import { AppHost } from './app-host.contract';
+
+function Banner() {
+  const { connectivity } = AppHost().state;
+  const online = connectivity.get().online;                // typed { online: boolean }
+  const status = connectivity.status();  // 'initial' | 'provided' | 'stale' | 'unprovided'
+  return null;
+}
 ```
 
-Two properties make this cheap and total:
-
-1. **`get()` is always local** — it reads the cached mirror, never crossing the bridge.
-2. **Hydration on connect** — `connectDispatcher` returns a snapshot of all native-provided
-   state, so JS mirrors are populated the instant the runtime connects. `BridgeKitReady`
-   implies hydrated mirrors.
-
-Per-hook subscriptions never cross the bridge: there is exactly **one** multiplexed native
-observation per `(contract, state key)`, released via `unobserve` when the JS subscriber
-count reaches zero.
+- **Synchronous reads.** While something is subscribed, `get()` and `status()` read the JS
+  mirror. With no subscriber they make one synchronous call to native and return the live
+  value.
+- **Hydration on connect.** When the JS dispatcher connects, native returns a snapshot of the
+  state it provides, so JS mirrors start from native values rather than the contract initials.
 
 ---
 

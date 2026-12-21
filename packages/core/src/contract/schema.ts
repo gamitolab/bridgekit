@@ -125,12 +125,23 @@ export type AnySchema =
 
 // ---- type inference -------------------------------------------------------
 
-type InferObjectFields<TFields extends Record<string, AnySchema>> = {
-  [K in keyof TFields]: Infer<TFields[K]>;
-};
+/** Flattens an intersection into one plain object type (keeps hovers and .d.ts readable). */
+type Simplify<T> = { [K in keyof T]: T[K] } & {};
+
+/**
+ * Object fields: a field declared with `t.optional(...)` becomes an optional key
+ * (`k?: T | undefined`); every other field stays a required key.
+ */
+type InferObjectFields<TFields extends Record<string, AnySchema>> = Simplify<
+  {
+    [K in keyof TFields as TFields[K] extends OptionalSchema ? never : K]: Infer<TFields[K]>;
+  } & {
+    [K in keyof TFields as TFields[K] extends OptionalSchema ? K : never]?: Infer<TFields[K]>;
+  }
+>;
 
 type InferVariants<TKey extends string, TVariants extends Record<string, ObjectSchema>> = {
-  [K in keyof TVariants]: { [D in TKey]: K } & InferObjectFields<TVariants[K]['fields']>;
+  [K in keyof TVariants]: Simplify<{ [D in TKey]: K } & InferObjectFields<TVariants[K]['fields']>>;
 }[keyof TVariants];
 
 type InferTuple<TItems extends readonly AnySchema[]> = {

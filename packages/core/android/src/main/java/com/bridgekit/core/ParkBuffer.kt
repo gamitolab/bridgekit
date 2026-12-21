@@ -29,13 +29,19 @@ internal class ParkBuffer {
     private val waiters = ConcurrentHashMap<ParkKey, CopyOnWriteArrayList<CompletableDeferred<Boolean>>>()
 
     /**
+     * Waiters that belong to the current JS bundle (a JS->native call parked for a native
+     * provider). [failEpochBound] fails them on reload; native waits are not in this set.
+     */
+    private val epochBound: MutableSet<CompletableDeferred<Boolean>> = ConcurrentHashMap.newKeySet()
+
+    /**
      * Register a waiter for (contractId, scope).
      * Returns a [CompletableDeferred] that completes true when the contract is provided,
      * or false when the caller should fail.
      *
      * If the buffer is already full, returns null (caller should fail immediately).
      */
-    fun park(contractId: String, scope: Scope): CompletableDeferred<Boolean>? {
+    fun park(contractId: String, scope: Scope, epochBound: Boolean = false): CompletableDeferred<Boolean>? {
         val key = ParkKey(contractId, scope.serialize())
         val list = waiters.getOrPut(key) { CopyOnWriteArrayList() }
         // Capacity check: only count waiters that have not yet completed.
@@ -45,6 +51,10 @@ internal class ParkBuffer {
         if (list.size >= MAX_PARKED) return null
         val deferred = CompletableDeferred<Boolean>()
         list.add(deferred)
+        if (epochBound) {
+            this.epochBound.add(deferred)
+            deferred.invokeOnCompletion { this.epochBound.remove(deferred) }
+        }
         return deferred
     }
 
@@ -89,7 +99,16 @@ internal class ParkBuffer {
     }
 
     /**
-     * Fail all parked ops across all contracts — called during epoch swap for native→JS direction.
+     * Fail the waiters parked by the previous JS bundle (B-15): called on epoch swap. Native
+     * waits (`awaitProvided` from native code) keep waiting for a provide or their timeout.
+     */
+    fun failEpochBound() {
+        for (deferred in epochBound.toList()) deferred.complete(false)
+        for ((_, list) in waiters) list.removeIf { it.isCompleted }
+    }
+
+    /**
+     * Fail all parked ops across all contracts.
      */
     fun failAllPending() {
         for ((_, list) in waiters) {

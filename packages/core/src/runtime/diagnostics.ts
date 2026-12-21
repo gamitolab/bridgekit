@@ -2,7 +2,25 @@
 // Diagnostics — dev-mode structured trace + counters.
 // ---------------------------------------------------------------------------
 
+import type { BridgeErrorCode } from '../contract/protocol';
 import { isBridgeKitDev } from './env';
+
+// ---- fire-dropped event ------------------------------------------------------
+
+/**
+ * A fire-and-forget (`Void`) call that did not reach a provider, or whose provider
+ * failed. `Void` never throws or rejects to its caller; this event is how the
+ * failure becomes observable in every build.
+ */
+export interface FireDroppedEvent {
+  contractId: string;
+  member: string;
+  /** Why the fire was dropped (e.g. METHOD_NOT_FOUND, PROVIDER_ERROR, VALIDATION_FAILED). */
+  code: BridgeErrorCode;
+  message: string;
+}
+
+export type FireDroppedListener = (event: FireDroppedEvent) => void;
 
 // ---- trace event -----------------------------------------------------------
 
@@ -57,6 +75,47 @@ class DiagnosticsImpl {
 
   incrementFiresDropped(): void {
     this._counters.firesDropped++;
+  }
+
+  private _fireDroppedListeners = new Set<FireDroppedListener>();
+
+  /**
+   * Observe every dropped fire-and-forget (`Void`) call, in every build.
+   * Returns an unsubscribe function. A listener that throws is ignored.
+   */
+  onFireDropped(listener: FireDroppedListener): () => void {
+    this._fireDroppedListeners.add(listener);
+    return () => {
+      this._fireDroppedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Report a dropped `Void` call: counts it, warns once per contract.member and code
+   * (in every build, not only dev), and notifies `onFireDropped` listeners.
+   * Never throws.
+   */
+  reportFireDropped(event: FireDroppedEvent): void {
+    this._counters.firesDropped++;
+    const key = `fire-dropped:${event.contractId}.${event.member}:${event.code}`;
+    if (!this._warned.has(key)) {
+      this._warned.add(key);
+      try {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[BridgeKit] fire ${event.contractId}.${event.member} dropped (${event.code}): ${event.message}`,
+        );
+      } catch {
+        // A broken console must not make a Void call throw.
+      }
+    }
+    for (const listener of Array.from(this._fireDroppedListeners)) {
+      try {
+        listener(event);
+      } catch {
+        // A throwing listener must not make a Void call throw.
+      }
+    }
   }
 
   incrementOpenStreams(): void {

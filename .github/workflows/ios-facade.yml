@@ -1,64 +1,26 @@
 name: iOS Facade
 
-# The distributable iOS facade (packages/core/ios-facade/) is a generated artifact:
-# a C++-clean BridgeKit.framework skeleton (interface + modulemap + headers, no
-# binary) that ships in the npm package and lets consumers (Axion) expose BridgeKit
-# without dragging Nitro/C++. It MUST stay in sync with the iOS Swift source. This
-# workflow rebuilds it on a Mac and fails if the committed copy is stale or leaks
-# C++ — so a source change can never ship with a divergent facade.
-
-# This is also the ONLY job that compiles packages/core/ios at all. While it was
-# manual-only, two blocking Swift compile errors survived 23 days on main
-# (Router.isFinalClosed had never compiled), because nothing else builds the iOS
-# runtime. That alone justifies the runner time.
+# MANUAL ONLY. Nothing gates on this workflow: no push, pull request or release
+# trigger, and release.yml does not call it. Nobody consumes
+# packages/core/ios-facade today, so the facade is not maintained by CI. The
+# files, scripts/build-ios-xcframework.sh and this workflow are kept so the
+# facade can be rebuilt and checked on demand (Actions -> iOS Facade -> Run
+# workflow) if a consumer appears.
 #
-# Previously workflow_dispatch-only: the whole ios-xcframework/ workspace was
-# gitignored, so `pod install` could not run from a clean clone. The hand-authored
-# inputs (Podfile, Podfile.lock, umbrella header, build host, privacy manifest)
-# are committed now, so this runs on PRs that touch anything the facade is built
-# from.
-# DELIBERATELY NOT ON PULL REQUESTS.
+# What a run proves: packages/core/ios archives as a library-evolution
+# BridgeKit.xcframework (Nitro-free engine; ios/nitro is excluded since #61),
+# the committed facade declares the same API as a fresh build, its interface is
+# C++-clean, and generated Swift typechecks against it
+# (BRIDGEKIT_FACADE_TYPECHECK=1, set only here). About 30 minutes.
 #
-# This job archives React Native twice under library-evolution to produce a
-# framework whose public interface is 126 lines of pure Swift. It takes ~30
-# minutes. Putting that on every iOS pull request would make contributing
-# miserable, which is the opposite of what BridgeKit exists for.
-#
-# The two failure modes it protects against are already covered on PRs, cheaply,
-# by the `swift` job in ci-baseline.yml:
-#   - "does packages/core/ios compile?"  -> swiftc -typecheck of the engine (~2s)
-#   - "is the committed facade stale?"   -> compile-swift.test.ts typechecks
-#     generated Swift against packages/core/ios-facade (~48s), which is precisely
-#     how the S5 facade skew was caught.
-#
-# What only the full archive can prove — that the xcframework links, that the
-# plain-Swift SPM binaryTarget consumer builds, and that the regenerated facade
-# is byte-identical — is checked where it actually matters: on main, on release
-# tags, and on demand.
+# The committed facade is generated, so a run comparing it is only meaningful
+# after regenerating: packages/core/scripts/build-ios-xcframework.sh, then
+# commit packages/core/ios-facade/.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/core/ios/**'
-      - 'packages/core/ios-facade/**'
-      - 'packages/core/ios-xcframework/**'
-      - 'packages/core/nitrogen/generated/ios/**'
-      - 'packages/core/nitro.json'
-      - 'packages/core/BridgeKit.podspec'
-      - 'packages/core/scripts/build-ios-xcframework.sh'
-      - 'packages/core/scripts/create-ios-xcframework-project.rb'
-      - 'packages/core/scripts/patch-nitrogen-namespaces.js'
-      - '.github/workflows/ios-facade.yml'
-  # release.yml calls this before publishing, so a release can never ship an
-  # unverified facade even though tags do not trigger it directly.
-  workflow_call:
   workflow_dispatch:
 
 concurrency:
   group: ios-facade-${{ github.ref }}
-  # Superseded runs are cancelled, including on main. This job takes ~30 minutes,
-  # so consecutive merges otherwise queue half-hour macOS jobs behind each other
-  # to verify states that are already obsolete. Only the current tip matters.
   cancel-in-progress: true
 
 jobs:
@@ -68,6 +30,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      # Before the ~30 minute build, so a toolchain mismatch is visible at the
+      # top of the log instead of being inferred from a diff at the bottom.
+      - name: Report toolchain against the committed facade
+        id: toolchain
+        uses: ./.github/actions/facade-toolchain
 
       - uses: pnpm/action-setup@v4
 
@@ -82,11 +50,6 @@ jobs:
       - name: Build BridgeKit.xcframework + extract facade
         run: ./packages/core/scripts/build-ios-xcframework.sh
 
-      - name: Report toolchain
-        run: |
-          xcodebuild -version
-          swiftc --version
-
       # Compares the DECLARATIONS in the committed facade against the ones just
       # built, not the bytes.
       #
@@ -99,12 +62,24 @@ jobs:
       # Xcode bump on either side, and a guard that cries wolf gets disabled.
       #
       # What actually matters is what consumers compile against: the declarations.
+      #
+      # Declarations are printed differently across compilers too: Swift 6.4
+      # (Xcode 27) prints module selectors (`Swift::Int64`, `BridgeKit::Scope`)
+      # where 6.3 printed `Swift.Int64`. Both spellings are normalised to `.`;
+      # the C++-clean check below still reads the raw files.
       - name: Verify committed ios-facade declares the same API
+        env:
+          COMMITTED_SWIFT: ${{ steps.toolchain.outputs.committed }}
+          RUNNER_SWIFT: ${{ steps.toolchain.outputs.runner }}
         run: |
           set -euo pipefail
 
-          # Drop compiler metadata headers; keep declarations.
-          normalise() { grep -vE '^// swift-(compiler-version|module-flags)' "$1" | sed '/^[[:space:]]*$/d'; }
+          # Drop compiler metadata headers and blank lines; unify module selectors.
+          normalise() {
+            grep -vE '^// swift-(compiler-version|module-flags)' "$1" \
+              | sed -E 's/([A-Za-z_][A-Za-z0-9_]*)::/\1./g' \
+              | sed '/^[[:space:]]*$/d'
+          }
 
           status=0
           while IFS= read -r built; do
@@ -117,7 +92,10 @@ jobs:
             fi
             if ! diff -u <(normalise "$committed") <(normalise "$built") > /tmp/iface.diff; then
               echo "::error::$rel declares a different API than the committed copy."
-              echo "The iOS Swift source changed without regenerating the facade. Run"
+              if [ "$COMMITTED_SWIFT" != "$RUNNER_SWIFT" ]; then
+                echo "::error title=Facade toolchain mismatch::The committed facade was generated with Swift $COMMITTED_SWIFT and this runner has Swift $RUNNER_SWIFT. Read the diff below before regenerating: if it is only printing differences, the gate needs a new normalisation or the runner needs a matching Xcode, not a new facade."
+              fi
+              echo "If the iOS Swift source changed without regenerating the facade, run"
               echo "packages/core/scripts/build-ios-xcframework.sh and commit packages/core/ios-facade/."
               cat /tmp/iface.diff
               status=1
@@ -144,3 +122,15 @@ jobs:
             exit 1
           fi
           echo "✅ facade interface is C++-clean (no Nitro/C++ leak)"
+
+      # The CLI's facade typechecks are opt-in: they read the committed facade,
+      # which CI no longer maintains. They run here and nowhere automatic.
+      - name: Typecheck generated Swift against the committed facade
+        env:
+          BRIDGEKIT_FACADE_TYPECHECK: '1'
+        run: |
+          set -euo pipefail
+          git checkout -- packages/core/ios-facade
+          pnpm --filter @gamitolab/bridgekit build
+          pnpm --filter @gamitolab/bridgekit-cli build
+          pnpm --filter @gamitolab/bridgekit-cli exec jest --config ./jest.config.cjs compile-swift.test.ts

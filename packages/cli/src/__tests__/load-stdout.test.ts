@@ -2,8 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { assertCliDistFresh } from './helpers/cliDist.js';
+
 const cliRoot = process.cwd();
 const cliEntry = path.join(cliRoot, 'dist/index.js');
+
+// Spawns dist/index.js: refuse a dist compiled from older sources.
+beforeAll(() => assertCliDistFresh(cliRoot));
 
 function runCli(args: string[], cwd: string) {
   return spawnSync(process.execPath, [cliEntry, ...args], {

@@ -1,10 +1,24 @@
 // Method / stream / state descriptors + defineContract.
 
 import { validate } from './codec';
+import { buildContractHook } from './contractHook';
 import { stableHash } from './hash';
-import type { ContractHook, DerivedConsumer, MarkerContractInput } from './markers';
+import type {
+  ConsumerMembers,
+  ContractHook,
+  MarkerContractInput,
+  NoReservedMembers,
+  ReservedConsumerMember,
+} from './markers';
 import type { AnySchema, Infer, ObjectSchema } from './schema';
 import { t } from './schema';
+
+// Names the consumer object (Contract() / Contract.getState()) defines itself.
+const RESERVED_CONSUMER_MEMBERS: readonly ReservedConsumerMember[] = [
+  'isProvided',
+  'state',
+  'supports',
+];
 
 // ---- method descriptors ---------------------------------------------------
 
@@ -287,15 +301,23 @@ function validateContractId(id: string): void {
  * @throws (via t.union) if any union variant declares its discriminant key.
  */
 // Overload A: marker-style input → ContractHook (also BridgeContract-compatible).
-export function defineContract<const T extends MarkerContractInput>(
-  id: string,
-  shape: T,
-): ContractHook<T> & BridgeContract<DerivedConsumer<T>>;
+export function defineContract<
+  const T extends MarkerContractInput & {
+    methods?: NoReservedMembers;
+    streams?: NoReservedMembers;
+  },
+>(id: string, shape: T): ContractHook<T> & BridgeContract<ConsumerMembers<T>>;
 
 // Overload B: t.* style input → BridgeContract (also callable as ContractHook)
 export function defineContract<
-  TMethods extends Record<string, MethodDescriptor> = Record<never, MethodDescriptor>,
-  TStreams extends Record<string, StreamDescriptor> = Record<never, StreamDescriptor>,
+  TMethods extends Record<string, MethodDescriptor> & NoReservedMembers = Record<
+    never,
+    MethodDescriptor
+  >,
+  TStreams extends Record<string, StreamDescriptor> & NoReservedMembers = Record<
+    never,
+    StreamDescriptor
+  >,
   TState extends Record<string, StateDescriptor> = Record<never, StateDescriptor>,
 >(
   id: string,
@@ -320,6 +342,21 @@ export function defineContract(
   const methods = shape.methods ?? {};
   const streams = shape.streams ?? {};
   const state = shape.state ?? {};
+
+  for (const [section, members] of [
+    ['methods', methods],
+    ['streams', streams],
+  ] as const) {
+    for (const name of RESERVED_CONSUMER_MEMBERS) {
+      if (Object.hasOwn(members, name)) {
+        throw new Error(
+          `[bridgekit] defineContract("${id}"): ${section}.${name} uses a reserved name. ` +
+            `The contract consumer already exposes ${RESERVED_CONSUMER_MEMBERS.map((n) => `"${n}"`).join(', ')}; ` +
+            'rename this member.',
+        );
+      }
+    }
+  }
 
   for (const [key, stateDescriptor] of Object.entries(state)) {
     const result = validate(stateDescriptor.value, stateDescriptor.initial);
@@ -349,12 +386,12 @@ export function defineContract(
 // Wraps a BridgeContract with the ContractHook callable interface.
 // Lazy: does not import runtime at module eval time.
 function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknown> {
-  // Dynamically import to avoid circular dep at module load time.
-  let _cachedHook: ReturnType<typeof import('./contractHook')['buildContractHook']> | null = null;
+  // Built on first use. contractHook only imports types from this module (no cycle) and
+  // never loads the runtime: it reaches it through the accessors in runtimeAccess.
+  let _cachedHook: ReturnType<typeof buildContractHook> | null = null;
 
   const getHook = () => {
     if (_cachedHook) return _cachedHook;
-    const { buildContractHook } = require('./contractHook') as typeof import('./contractHook');
     _cachedHook = buildContractHook(contract);
     return _cachedHook;
   };
@@ -381,14 +418,26 @@ function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknow
     configurable: false,
   });
 
-  for (const prop of [
-    'getState',
-    'scoped',
-    'useProvide',
-    'id',
-    '$descriptor',
-    '$contract',
-  ] as const) {
+  // Pure statics come straight from the contract so reading them never loads the hook
+  // module (and with it the runtime). Same values and enumerability as buildContractHook.
+  Object.defineProperty(hook, 'id', {
+    get: () => contract.descriptor.id,
+    enumerable: true,
+    configurable: false,
+  });
+  Object.defineProperty(hook, '$descriptor', {
+    get: () => Object.freeze(contract.descriptor),
+    enumerable: false,
+    configurable: false,
+  });
+  Object.defineProperty(hook, '$contract', {
+    get: () => 'com.bridgekit.contract' as const,
+    enumerable: true,
+    configurable: false,
+  });
+
+  // Runtime-backed statics resolve the hook (and the runtime) only when used.
+  for (const prop of ['getState', 'scoped', 'useProvide'] as const) {
     Object.defineProperty(hook, prop, {
       get: () => {
         const h = getHook();
@@ -396,7 +445,7 @@ function _wrapWithHook(contract: BridgeContract<unknown>): BridgeContract<unknow
         if (typeof val === 'function') return val.bind(h);
         return val;
       },
-      enumerable: prop === 'id' || prop === '$contract',
+      enumerable: false,
       configurable: false,
     });
   }

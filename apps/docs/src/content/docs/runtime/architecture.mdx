@@ -9,8 +9,7 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 BridgeKit is a single choke point with a fixed transport at its center. Everything above the
 transport is generated or written by you; the transport itself is the one Nitrogen-built part.
-The same architecture is implemented on both Android (Kotlin) and iOS (Swift), validated
-end-to-end on both platforms.
+The same architecture is implemented in Kotlin (Android) and Swift (iOS).
 
 ## The layers
 
@@ -19,101 +18,94 @@ end-to-end on both platforms.
 │ contracts (pure) │ JS Registry │ typed proxies │ hooks │ state mirrors      │
 │                    JS Dispatcher (one per epoch)                            │
 └──────────────▲──────────────────────────────────────────┬──────────────────┘
-   long-held callbacks (epoch-tagged)        invoke / stream / state ops
+   callbacks held by native (epoch-tagged)    invoke / stream / state ops
                │         Nitro generic transport (fixed, internal)           │
 ┌──────────────┴──────────────────────────────────────────▼──────────────────┐
 │ BridgeHost · BridgeStreams · BridgeState (3 hybrid objects)                 │
-│ Native core: Registry · Router · Epoch manager · Park buffer · State store  │
-│ provide/consume · scope handles · (Android) ServiceLoader · lifecycle ext  │
+│ Native core: Router · State store · Stream hub · Park buffer                │
+│ provide / consume · (Android) ServiceLoader discovery                       │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## The native core
 
-The Kotlin and Swift cores mirror each other in responsibility. Where the concurrency
-primitives differ, the table notes both.
+The Kotlin and Swift cores have the same pieces. Where the concurrency primitives differ, the
+tabs note it.
 
 <Tabs>
 <TabItem label="Kotlin (Android)">
 
 | Piece | Responsibility |
 |---|---|
-| **`BridgeKit`** | Public entry point. `BridgeKit.default` installs the `Router` as the JNI delegate. `provide` / `consume` / `tryConsume` / `isProvided` / `initialize` / `dump`. |
-| **`Router`** | The routing engine. Async/sync dispatch, epoch swap on `connectDispatcher`, stream pumps, state channel, scope resolution (`instance → feature → global`). Thread-safe via `ConcurrentHashMap` + `AtomicLong` epoch. |
-| **`StateStore`** | Thread-safe (`ConcurrentHashMap`) bidirectional state, keyed by `(contractId, stateKey, scope)`, holding `MutableStateFlow<BridgeValue<Any?>>`. |
-| **`StreamHub`** | Multiplexes one provider `Flow<T>` across N consumers via `MutableSharedFlow(extraBufferCapacity=64, DROP_OLDEST)`. |
-| **`OutboundCallerImpl`** | The native → JS call engine behind generated `outbound()` proxies. Main-thread ANR guard throws before parking. |
-| **Park buffer** | Holds durable native-side interests (consume subscriptions, observations) across epochs and replays them on reconnect. |
+| **`BridgeKit`** | Public entry point. `BridgeKit.default` (the only public instance) installs the `Router` as the native delegate. `provide` / `consume` / `tryConsume` / `isProvided` / `addJsConnectionListener` / `initialize` / `dump`. |
+| **`Router`** | Routing engine: async and sync dispatch, epoch swap on `connectDispatcher`, stream pumps, state, scope resolution (`instance → feature → global`). |
+| **`StateStore`** | State per `(contract, key, scope)` as `MutableStateFlow<BridgeValue<Any?>>`. A replaced provider's state shows `Replacing` for a 250 ms grace window before `Unprovided`. |
+| **`StreamHub`** | Shares one upstream provider `Flow` per contract, member, scope and parameters across subscribers, through a `MutableSharedFlow` that buffers 64 values and drops the oldest. |
+| **`OutboundCallerImpl`** | The native → JS call engine behind the generated clients. `fire` runs in the background and swallows errors; `invokeSync` throws `UnsupportedOperationException`. |
+| **`ParkBuffer`** | Holds native callers waiting for a contract to be provided. |
 
 </TabItem>
 <TabItem label="Swift (iOS)">
 
 | Piece | Responsibility |
 |---|---|
-| **`BridgeKitRuntime`** | Public entry point. `BridgeKitRuntime.default` installs the `Router` as the `BridgeKitNative.delegate`. `provide` / `consume` / `isProvided` / `awaitProvided` / `dump`. |
-| **`Router`** | The routing engine. Async/sync dispatch, epoch swap on `connectDispatcher`, stream pumps, state channel, scope resolution (`instance → feature → global`). Thread-safe via a single `NSRecursiveLock` (NOT an actor — an actor would deadlock sync specs on the JS thread). |
-| **`StateStore`** | Lock-guarded bidirectional state, keyed by `(contractId, stateKey, scopeKey)`, holding `BridgeValue<Any?>`. Provider state iterated in background `Task`s; JS writes via `writeFromJs`. |
-| **`StreamHub`** | Multiplexes one provider `AsyncThrowingStream` across N consumers; first consumer starts an upstream `Task`, others join. Fan-out runs outside the lock. |
-| **`OutboundCallerImpl`** | The native → JS call engine. Polls `awaitDispatcher` on a 10ms tick; wraps each continuation in `OnceContinuation` to guard against double-resume crashes; `withBridgeTimeout` races the op against `Task.sleep`. `invokeSync` throws `NOT_SUPPORTED`. |
-| **`OnceContinuation`** | Guards every `CheckedContinuation` — Swift crashes on double-resume. Used in ParkBuffer, OutboundCallerImpl, and stream ends. |
-| **Park buffer** | Same role as Android. Re-parked and replayed on epoch swap. |
+| **`BridgeKitRuntime`** | Public entry point. `BridgeKitRuntime.default` installs the `Router` as the native delegate. `provide` / `consume` / `isProvided` / `awaitProvided` / `addJsConnectionListener` / `dump`. |
+| **`Router`** | Routing engine, guarded by one `NSRecursiveLock`. It is deliberately not an actor: an actor hop would deadlock `Sync` calls arriving on the JS thread. |
+| **`StateStore`** | Lock-guarded state per `(contract, key, scope)`, with the same 250 ms `replacing` grace window. |
+| **`BridgeState`** | The provider-side state holder: assignments publish to the store synchronously, in order. |
+| **`StreamHub`** | Shares one upstream provider stream across subscribers, never across bindings. Delivery to a slow consumer buffers 64 values and drops the oldest, counted in `BridgeKitDiagnostics.dropCount`. |
+| **`OutboundCallerImpl`** | The native → JS call engine. Waits for the JS dispatcher by polling every 10 ms up to the readiness timeout, guards continuations with `OnceContinuation`, and races each call against its timeout. `invokeSync` throws `BridgeKitError` with code `NOT_SUPPORTED`. |
 
 </TabItem>
 </Tabs>
 
 ## The fixed transport — three hybrid objects
 
-These are the **only** Nitrogen specs in the system, and they are internal. The same three
-hybrid objects exist on both platforms:
+These are the **only** Nitrogen specs in the system (`packages/core/src/specs`), and they are
+internal. The same three hybrid objects exist on both platforms:
 
 - **`BridgeHost`** — `invoke(env): Promise<AnyMap>`, `invokeSync(env): AnyMap`,
-  `connectDispatcher(epochInfo, onInvoke, onStreamOpen, onStreamClose, onStateWrite): AnyMap`.
+  `connectDispatcher(...)`, which hands native the JS dispatcher callbacks and returns the
+  connection result.
 - **`BridgeStreams`** — `open(env, onNext, onEnd): streamId`, `close(streamId)`,
   `emitFromJs(streamId, value)`, `endFromJs(streamId, end)`.
 - **`BridgeState`** — `read(env): AnyMap`, `observe(env, onChange): obsId`, `unobserve(obsId)`,
   `write(env): AnyMap`.
 
-All callbacks the native side holds are reference-counted by Nitro and auto-dispatched to the
-JS thread. Every one is **epoch-tagged** and released on epoch end.
-
-<Aside type="note">
-There are no per-field crossings. AnyMap conversion is confined to BridgeKit core and uses
-bulk crossings — **one hop per message**, not per field. On Android this is one JNI hop;
-on iOS the same boundary is the Nitro C++/Swift seam via `AnyMapCodec`.
-</Aside>
+Each message crosses as one `AnyMap`, with a codec on each side that encodes and validates the
+payload against the contract.
 
 ## Epochs in one paragraph
 
-The JS runtime is recreated as part of normal production lifecycle, so `connectDispatcher` is
-an **epoch swap**. Each connect allocates a monotonic epoch id and atomically supersedes the
-previous dispatcher: prior-epoch stream pumps and `Flow` / `AsyncStream` collections are
-cancelled, in-flight native → JS calls fail with `BRIDGE_NOT_READY`, callbacks are released,
-and JS-provided contracts go `Unprovided` until the new bundle re-registers. Durable native
-interests are re-parked and replayed. The connect returns a **state snapshot** so JS mirrors
-hydrate immediately. Full detail: **[Scopes, bindings & epochs](/directionality/scopes/)**.
+The JS runtime can be recreated during the app's life, so `connectDispatcher` is an **epoch
+swap**. Each connect takes a new, increasing epoch id and supersedes the previous dispatcher:
+prior-epoch stream pumps are cancelled, JS-provided contracts are marked unprovided until the
+new bundle registers them, and requests carrying an old epoch are rejected with
+`BRIDGE_NOT_READY`. On iOS, native→JS calls still waiting on the old runtime fail at once
+with `BRIDGE_NOT_READY`; on Android they wait for their call timeout. The connect returns a **state
+snapshot** (and, from iOS hosts, each native contract's member hashes for `supports()`) so JS
+mirrors start from native values. There is **one JS runtime per process**: a second dispatcher
+replaces the first. Nothing re-subscribes for you; native code that must react to a reload uses
+`addJsConnectionListener`. Full detail: **[Scopes, bindings & epochs](/directionality/scopes/)**.
 
 ## iOS packaging
 
-The iOS runtime ships as source in the npm package and is compiled by CocoaPods. A single
-podspec (`BridgeKit.podspec`) at the package root is resolved by React Native autolinking, so
-consumers add nothing to their `Podfile`. App code imports one module, `BridgeKit`; the
-generated contract files compile into the app target itself.
+The iOS runtime ships as source in the npm package. Autolinking installs `BridgeKitNitro`
+(the Nitro/JSI transport, from the package-root podspec), which adds the public, pure-Swift
+`BridgeKit` pod to the same target. App code imports one module, `BridgeKit`; the generated
+contract files compile into the app target itself.
 
-Because the pod builds the Nitro-backed Swift sources directly, the C++ seam is visible at the
-target boundary: the consuming target sets `SWIFT_OBJC_INTEROP_MODE = objcxx`, adds the
-NitroModules private headers to `HEADER_SEARCH_PATHS`, and links with `-ObjC -lc++`. See
-[Installation](/start/installation/) for the exact values.
+A brownfield host can instead link the public `BridgeKit` module as a Swift package and set the
+"host provides runtime" build mode, so the React Native framework does not carry a second copy.
+See [Installation](/start/installation/#ios-brownfield-the-host-provides-the-runtime).
 
-## The wire protocol + epoch model are shared
+## The wire protocol is shared
 
-The wire protocol — `{ "v": value }` wrapping, `{ "status": "gone" }` observer signals,
-`correlationId` per call, `AnyMap`-only payloads — is identical on both platforms. The epoch
-model (monotonic counter, stale-op rejection, 250ms grace for replacing, park-buffer replay)
-is also shared. Full detail: **[Wire protocol](/runtime/wire-protocol/)**.
+The call and result envelopes, the error codes and the epoch model are the same on both
+platforms. Full detail: **[Wire protocol](/runtime/wire-protocol/)**.
 
-## Why a single choke point matters
+## Diagnostics
 
-Because every op funnels through one place, observability is nearly free: every op carries a
-`correlationId`, dev mode emits one structured trace format to both the JS console and
-logcat/Xcode console, and `dump()` can print bindings, park-buffer contents, open streams,
-mirror values, epoch and readiness on demand. See **[Observability & debugging](/guides/observability/)**.
+Every op goes through one place, which makes it easy to inspect. `dump()` exists on all three
+runtimes, and both native engines have `BridgeKitDiagnostics` with the same trace format and
+counters. See **[Observability & debugging](/guides/observability/)**.

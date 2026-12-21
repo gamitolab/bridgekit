@@ -1,53 +1,79 @@
 ---
 title: End-to-end demo walkthrough
-description: A complete real app — the BridgekitDemo screen — traced from four contracts through JS providers and global registration to the screen, proving all directions on-device.
+description: The example app's demo screen, traced from its contracts through JS providers and global registration to the screen and the native providers.
 sidebar:
   order: 1
 ---
 
 import { Steps, Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-This is the real demo that validated BridgeKit on-device — on **both** platforms. The same
-four contracts drive a React Native screen against an Android (Kotlin) provider and against an
-iOS (Swift) provider with UI parity. It exercises **every** direction and **every** marker. We
-trace it from contracts to screen using the actual source.
+This page traces the example app (`apps/example`) from its contracts to its screen. The
+contracts and providers are the real ones; the hook code is condensed from `useDemoState.ts`. One React Native screen talks to an Android (Kotlin) provider and an iOS (Swift)
+provider, and covers every direction and every marker.
 
-## The four contracts
+## The contracts
 
-Each contract proves a different slice of the matrix.
+Each contract covers a different slice. All of them live in `src/demo/contracts/`.
 
 ```ts
 // demo-host.contract.ts — NATIVE provides, JS consumes
+import { Async, defineContract, State, Stream, Sync, t, Void } from '@gamitolab/bridgekit/contract';
+
+const nestedNulls = t.object({
+  inner: t.object({ label: t.string(), note: t.nullable(t.string()) }),
+  items: t.array(t.nullable(t.number())),
+});
+
 export const useDemoHost = defineContract('bridgekit.demo-host', {
-  methods: { ping: Async<{ message: string }, { reply: string; epoch: number }>(), increment: Async<number>(), say: Void<{ text: string }>() },
-  streams: { ticker: Stream<number>(), echoes: Stream<string>() },
-  state:   { counter: State<number>(0) },
+  methods: {
+    ping: Async(t.object({ message: t.string() }), t.object({ reply: t.string(), epoch: t.number() })),
+    increment: Async(t.number()),
+    say: Void(t.object({ text: t.string() })),
+    // nulls inside an object and an array, both ways
+    echoNulls: Async(nestedNulls, t.object({ echoed: nestedNulls, nullsReceived: t.number() })),
+    // a top-level null result: native answers nil / null
+    lastNote: Sync(t.nullable(t.string())),
+  },
+  streams: { ticker: Stream(t.number()), echoes: Stream(t.string()) },
+  state: { counter: State(t.number(), 0) },
 });
 ```
 
 ```ts
 // demo-jsinfo.contract.ts — JS provides, NATIVE consumes
-// (the bridgekit equivalent of the old getReactNativeVersion / getUserLevel Nitro modules)
+import { Async, defineContract, Stream, t } from '@gamitolab/bridgekit/contract';
+
 export const useDemoJsinfo = defineContract('bridgekit.demo-jsinfo', {
-  methods: { getReactNativeVersion: Async<string>(), getUserLevel: Async<{ level: number; label: string }>(), getUserSegments: Async<string[]>() },
-  streams: { clockTicks: Stream<number>() },
+  methods: {
+    getReactNativeVersion: Async(t.string()),
+    getUserLevel: Async(t.object({ level: t.number(), label: t.string() })),
+    getUserSegments: Async(t.array(t.string())),
+  },
+  streams: { clockTicks: Stream(t.number()) },
 });
 ```
 
 ```ts
-// demo-reverse.contract.ts — JS provides, NATIVE consumes — ALL four markers
+// demo-reverse.contract.ts — JS provides, NATIVE consumes — all four markers
+import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
+
 export const useDemoReverse = defineContract('bridgekit.demo-reverse', {
-  methods: { greetFromJs: Async<{ name: string }, string>(), onNativeEvent: Void<{ type: string; payload?: unknown }>() },
-  streams: { jsCounter: Stream<number>() },
-  state:   { jsStatus: State<string>('js-idle') },
+  methods: {
+    greetFromJs: Async(t.object({ name: t.string() }), t.string()),
+    onNativeEvent: Void(t.object({ type: t.string(), payload: t.optional(t.json()) })),
+  },
+  streams: { jsCounter: Stream(t.number()) },
+  state: { jsStatus: State(t.string(), 'js-idle') },
 });
 ```
 
 ```ts
-// localhost.contract.ts — pure JS, local-first (never registered in Kotlin)
+// localhost.contract.ts — pure JS, local-first (no native provider)
+import { Async, defineContract, State, Sync, t } from '@gamitolab/bridgekit/contract';
+
 export const useLocalhost = defineContract('bridgekit.localhost', {
-  methods: { getMotto: Sync<string>(), greet: Async<{ name: string }, string>() },
-  state:   { mood: State<string>('happy') },
+  methods: { getMotto: Sync(t.string()), greet: Async(t.object({ name: t.string() }), t.string()) },
+  state: { mood: State(t.string(), 'happy') },
 });
 ```
 
@@ -57,31 +83,40 @@ export const useLocalhost = defineContract('bridgekit.localhost', {
 // providers.ts
 import { streamSource } from '@gamitolab/bridgekit';
 
+declare const RN_VERSION: string; // the real file reads it from react-native/package.json
+
 export const jsInfoImpl = {
-  getReactNativeVersion: () => Promise.resolve(RN_VERSION),
+  getReactNativeVersion: (): Promise<string> => Promise.resolve(RN_VERSION),
   getUserLevel: () => Promise.resolve({ level: 3, label: 'Senior Engineer' }),
   getUserSegments: () => Promise.resolve(['employee', 'premium', 'beta-tester']),
-  clockTicks: () => streamSource<number>((emit) => {
-    let tick = 0;
-    const iv = setInterval(() => { emit(tick); tick += 1; }, 1000);
-    return () => clearInterval(iv);            // teardown
-  }),
+  clockTicks: () =>
+    streamSource<number>((emit) => {
+      let tick = 0;
+      const iv = setInterval(() => { emit(tick); tick += 1; }, 1000);
+      return () => clearInterval(iv); // teardown
+    }),
 };
 
 export const localhostImpl = {
-  getMotto: () => 'Bridge the gap. Own the contract.',
-  greet: async ({ name }: { name: string }) => `Hello, ${name}! Resolved entirely in JS.`,
+  getMotto: (): string => 'Bridge the gap. Own the contract.',
+  greet: async ({ name }: { name: string }): Promise<string> => `Hello, ${name}! Resolved entirely in JS.`,
 };
 
 export const demoReverseImpl = {
   greetFromJs: ({ name }: { name: string }) => Promise.resolve(`Hi ${name}, from JS reverse provider!`),
-  onNativeEvent: ({ type, payload }: { type: string; payload?: unknown }) =>
-    console.log(`[BridgeKit] Void received: type=${type} payload=${JSON.stringify(payload)}`),
-  jsCounter: () => streamSource<number>((emit, end) => {
-    let tick = 0;
-    const iv = setInterval(() => { emit(tick); tick += 1; if (tick >= 20) { clearInterval(iv); end(); } }, 500);
-    return () => clearInterval(iv);
-  }),
+  onNativeEvent: ({ type, payload }: { type: string; payload?: unknown }): void => {
+    console.log(`[BridgeKit] Void received: type=${type} payload=${JSON.stringify(payload)}`);
+  },
+  jsCounter: () =>
+    streamSource<number>((emit, end) => {
+      let tick = 0;
+      const iv = setInterval(() => {
+        emit(tick);
+        tick += 1;
+        if (tick >= 20) { clearInterval(iv); end(); }
+      }, 500);
+      return () => clearInterval(iv);
+    }),
 };
 ```
 
@@ -89,148 +124,146 @@ export const demoReverseImpl = {
 
 `registerHostProviders.ts` is imported **once at the JS entry point** — a module-load side
 effect, never inside a component. It registers the providers native may consume at any time,
-regardless of which screen is visible.
+whatever screen is visible.
 
 ```ts
 // registerHostProviders.ts
 import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+import { useDemoJsinfo } from './demo-jsinfo.contract';
+import { useLocalhost } from './localhost.contract';
+import { jsInfoImpl, localhostImpl } from './providers';
 
 const bk = getDefaultBridgeKit();
 
-// native consumes JS — binding lives for the bundle lifetime, never closed
+// native consumes JS — the binding lives for the bundle lifetime, never closed
 export const jsInfoBinding = bk.provide(useDemoJsinfo, jsInfoImpl);
 
-// must exist before the screen's first consumer snapshot, so the local State
-// handle resolves local-first instead of creating a transport-backed mirror
+// registered before the screen's first render, so the local State handle
+// resolves local-first instead of creating a transport-backed mirror
 export const localhostBinding = bk.provide(useLocalhost, localhostImpl);
 ```
 
 <Aside type="caution" title="Registration timing">
-The `BRIDGE_NOT_READY` readiness window is bounded. Providers that native consumes must be
-registered **before** native tries to consume them — that's why this lives at the entry
-point, not in a component effect.
+A native call into JS that arrives before the JS bundle has registered its provider can fail.
+Register providers native may call at the JS entry point, not in a component effect. The example
+app's native side also retries its first calls until JS is ready.
 </Aside>
 
-## 3. Wire consumers + logic in one hook
+## 3. Wire consumers and logic in one hook
 
-`useDemoState` centralises all stateful logic so the screen stays pure layout. The key moves:
+`useDemoState` holds all the stateful logic so the screen stays layout. The key moves, condensed into two small hooks:
 
-#### Provide `demo.reverse` with a binding ref (needs `setState`)
-
-```ts
-const reverseBindingRef = useRef<Binding | null>(null);
-
-useEffect(() => {
-  const bk = getDefaultBridgeKit();
-  const binding = bk.provide(useDemoReverse, demoReverseImpl);
-  reverseBindingRef.current = binding;
-  return () => { binding.close('final'); reverseBindingRef.current = null; };
-}, []);
-
-// cycle the JS-owned state every 3s → native observes the change
-useEffect(() => {
-  const iv = setInterval(() => {
-    const next = nextStatus();
-    reverseBindingRef.current?.setState('jsStatus', next);  // JS → native state push
-  }, 3000);
-  return () => clearInterval(iv);
-}, []);
-```
-
-#### Consume `demo.host` in a single snapshot
-
-```ts
-// One destructure → methods, stream accessors AND state handles from the SAME snapshot,
-// avoiding two buildSnapshot() calls that could yield mismatched mirrors.
-const { ping, increment, say, ticker, echoes, state: hostState } = useDemoHost();
-const counterHandle = hostState.counter;            // StateHandle<number>
-
-const { getMotto, greet, state: localhostState } = useLocalhost();
-const localhostMoodHandle = localhostState.mood;
-```
-
-#### Subscribe to streams and state
-
-```ts
-// counter state → React state
-useEffect(() => counterHandle.subscribe(setCounterValue), []);
-
-// native ticker stream
-useEffect(() => {
-  const unsub = ticker().subscribe((v) => setTickerValues((p) => [...p, v].slice(-20)));
-  return unsub;
-}, []);
-
-// native echoes back uppercased 'say' payloads
-useEffect(() => {
-  const unsub = echoes().subscribe((text) => setEchoEntries((p) => [...p.slice(-19), entry(text)]));
-  return unsub;
-}, []);
-
-// local-first mood state
-useEffect(() => localhostMoodHandle.subscribe(setMood), []);
-```
-
-<Aside type="note" title="Why effects here are correct">
-These effects synchronize with an **external system** (the bridge stream/state source) and
-return their unsubscribe as cleanup. That is the legitimate use of an effect — subscribing to
-something outside React. Reads at render time (`counterHandle.get()`, `getMotto()`) stay
-synchronous and local.
-</Aside>
-
-#### Handlers
-
-```ts
-const handlePing = async () => {
-  const r = await ping({ message: pingMessage });          // JS → native async
-  setPingResult(`${r.reply} · epoch ${r.epoch}`);
-};
-const handleSay = () => say({ text });                     // JS → native fire
-const handleMoodCycle = () =>                              // write local-first state
-  getDefaultBridgeKit().registry.resolve(useLocalhost.id, GLOBAL_SCOPE)?.binding.setState('mood', next);
-```
-
-## 4. The screen is pure composition
+#### Provide `bridgekit.demo-reverse` with a binding ref (it needs `setState`)
 
 ```tsx
-// screens/BridgekitDemo/index.native.tsx
-function BridgekitDemo() {
-  const s = useDemoState();
-  return (
-    <ScrollView>
-      <NativeToJsSection {...s} />   {/* native → JS: ping, counter, ticker, echoes */}
-      <JsToNativeSection {...s} />   {/* JS → native: version, level, segments, jsStatus */}
-      <LocalSection {...s} />        {/* local-first: motto, greet, mood */}
-    </ScrollView>
-  );
+import { useEffect, useRef } from 'react';
+import { getDefaultBridgeKit, type Binding } from '@gamitolab/bridgekit';
+import { useDemoReverse } from './demo-reverse.contract';
+import { demoReverseImpl } from './providers';
+
+export function useReverseProvider() {
+  const reverseBindingRef = useRef<Binding | null>(null);
+
+  useEffect(() => {
+    const binding = getDefaultBridgeKit().provide(useDemoReverse, demoReverseImpl);
+    reverseBindingRef.current = binding;
+    return () => { binding.close('final'); reverseBindingRef.current = null; };
+  }, []);
+
+  // cycle the JS-owned state every 3 s; native observes the change
+  useEffect(() => {
+    const labels = ['js-idle', 'js-loading', 'js-ready', 'js-active'];
+    let i = 0;
+    const iv = setInterval(() => {
+      i = (i + 1) % labels.length;
+      reverseBindingRef.current?.setState('jsStatus', labels[i]); // JS → native state push
+    }, 3000);
+    return () => clearInterval(iv);
+  }, []);
 }
 ```
 
-## 5. The native side provides `demo.host`
+#### Consume `bridgekit.demo-host` and subscribe
 
-The screen above consumes `demo.host`; the native side provides it. The provider is the same
-shape on both platforms — `ping`/`increment` as async, `say` as void, `ticker`/`echoes` as
-streams, `counter` as native-owned state. The generated binding is a plain Kotlin `interface`
-and a plain Swift `protocol`; you implement it directly.
+```tsx
+import { useEffect, useState } from 'react';
+import { useDemoHost } from './demo-host.contract';
+import { useLocalhost } from './localhost.contract';
+
+export function useHostReadout() {
+  // One call returns methods, stream accessors and state handles together.
+  const { ping, say, ticker, echoes, state: hostState } = useDemoHost();
+  const { getMotto, state: localhostState } = useLocalhost();
+
+  const [counter, setCounter] = useState(hostState.counter.get());
+  const [ticks, setTicks] = useState<number[]>([]);
+  const [mood, setMood] = useState(localhostState.mood.get());
+
+  // counter state → React state
+  useEffect(() => hostState.counter.subscribe(setCounter), []);
+
+  // native ticker stream
+  useEffect(() => ticker().subscribe((v) => setTicks((p) => [...p, v].slice(-20))), []);
+
+  // native echoes back uppercased 'say' payloads
+  useEffect(() => echoes().subscribe((text) => console.log(text)), []);
+
+  // local-first mood state
+  useEffect(() => localhostState.mood.subscribe(setMood), []);
+
+  const handlePing = async () => {
+    const r = await ping({ message: 'hello from RN' }); // JS → native async
+    console.log(`${r.reply} · epoch ${r.epoch}`);
+  };
+  const handleSay = (text: string) => say({ text });   // JS → native fire
+
+  return { counter, ticks, mood, motto: getMotto(), handlePing, handleSay };
+}
+```
+
+<Aside type="note" title="Why effects here are correct">
+These effects synchronize with an **external system** (the bridge stream or state source) and
+return their unsubscribe as cleanup. Reads at render time (`hostState.counter.get()`,
+`getMotto()`) stay synchronous.
+</Aside>
+
+The mood button writes the local-first state through the provider's binding: the real app
+looks it up with `getDefaultBridgeKit().registry.resolve(useLocalhost.id, GLOBAL_SCOPE)` and
+calls `binding.setState('mood', next)` on it.
+
+## 4. The screen is composition
+
+`App.tsx` calls `useDemoState()` and passes the result to three sections:
+`NativeToJsSection` (ping, counter, ticker, echoes), `JsToNativeSection` (version, level,
+segments, `jsStatus`) and `LocalSection` (motto, greet, mood).
+
+## 5. The native side provides `bridgekit.demo-host`
+
+The provider has the same shape on both platforms: `ping`/`increment` async, `say` void,
+`ticker`/`echoes` streams, `counter` native-owned state. The generated binding is a plain
+Kotlin `interface` and a plain Swift `protocol`; you implement it directly.
 
 <Tabs>
 <TabItem label="Kotlin">
 
 ```kotlin
-// BridgekitDemoInitializer.kt — registered once at app init
+// BridgekitDemoInitializer.kt — called from MainApplication.onCreate, before React Native
 val bridgeKit = BridgeKit.default
 bridgeKit.initialize(host)
-bridgeKit.provide(BridgekitDemoHostContract, Scope.Global, eager = true) { DemoHostImpl() }
+bridgeKit.provide(BridgekitDemoHostContract, Scope.Global) { DemoHostImpl() }
 
 class DemoHostImpl : BridgekitDemoHost {
   override val counter = MutableStateFlow(0.0)
   private val sayChannel = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 64)
 
-  override suspend fun ping(p: PingParams) =
-    PingResult("pong: ${p.message}", System.currentTimeMillis().toDouble())
+  override suspend fun ping(params: PingParams) =
+    PingResult(reply = "pong: ${params.message}", epoch = System.currentTimeMillis().toDouble())
   override suspend fun increment(): Double { val n = counter.value + 1.0; counter.value = n; return n }
-  override fun say(p: SayParams) { sayChannel.tryEmit(p.text) }
-  override fun ticker(): Flow<Double> = flow { var t = 0.0; while (isActive) { emit(t++); delay(1000) } }
+  override fun say(params: SayParams) { sayChannel.tryEmit(params.text) }
+  override fun ticker(): Flow<Double> = flow {
+    var t = 0.0
+    while (currentCoroutineContext().isActive) { emit(t); t += 1.0; delay(1_000) }
+  }
   override fun echoes(): Flow<String> = sayChannel.map { it.uppercase() }
 }
 ```
@@ -239,52 +272,65 @@ class DemoHostImpl : BridgekitDemoHost {
 <TabItem label="Swift">
 
 ```swift
-// BridgekitDemoInitializer.swift — registered once at app init
-let bridgeKit = BridgeKitRuntime.default
-_ = bridgeKit.provide(BridgekitDemoHostContract(), scope: .global) { DemoHostImpl() }
+// BridgekitDemoInitializer.swift — called from the AppDelegate, before React Native
+_ = BridgeKitRuntime.default.provide(BridgekitDemoHostContract(), scope: .global) { DemoHostImpl() }
 
 final class DemoHostImpl: BridgekitDemoHost {
-  func ping(_ p: PingParams) async throws -> PingResult {
-    PingResult(reply: "pong: \(p.message)", epoch: Double(Date().timeIntervalSince1970 * 1000))
+  // Thread-safe state holder: assigning publishes to JS synchronously, in order.
+  let counter = BridgeState<Double>(0)
+
+  func ping(_ params: PingParams) async throws -> PingResult {
+    PingResult(reply: "pong: \(params.message)", epoch: Double(Date().timeIntervalSince1970 * 1000))
   }
   func increment() async throws -> Double {
-    counterLock.lock(); _counter += 1; let v = _counter; counterLock.unlock(); pushCounter(v); return v
+    var next: Double = 0
+    counter.update { $0 += 1; next = $0 }
+    return next
   }
-  func say(_ p: SayParams) { echoText(p.text.uppercased()) }
+  func say(_ params: SayParams) { echoText(params.text.uppercased()) }
   func ticker() -> AsyncStream<Double> {
-    AsyncStream { cont in Task { var i = 0.0; while true {
-      try? await Task.sleep(nanoseconds: 1_000_000_000); i += 1; cont.yield(i)
-    } } }
+    AsyncStream { continuation in
+      let task = Task {
+        var tick: Double = 0
+        while !Task.isCancelled {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          tick += 1
+          continuation.yield(tick)
+        }
+      }
+      continuation.onTermination = { _ in task.cancel() }
+    }
   }
-  func echoes() -> AsyncStream<String> { AsyncStream { cont in /* register continuation by UUID */ } }
-  var counter: AsyncStream<Double> { AsyncStream { cont in cont.yield(_counter); /* register */ } }
+  func echoes() -> AsyncStream<String> { AsyncStream { continuation in /* register continuation by UUID */ } }
 }
 ```
 
 </TabItem>
 </Tabs>
 
-The provider markers map the same way the [generated Swift](/codegen/generated-swift/) and
-[generated Kotlin](/codegen/generated-kotlin) bindings describe: `suspend fun` ↔ `async throws`,
-`Flow<T>` ↔ `AsyncStream<T>`, `MutableStateFlow<T>` ↔ a native-owned `AsyncStream<T>` getter.
+The provider members map the same way on both platforms: `suspend fun` ↔ `async throws`,
+`Flow<T>` ↔ `AsyncStream<T>`, `MutableStateFlow<T>` ↔ `BridgeState<T>`. See
+[generated Swift](/codegen/generated-swift/) and [generated Kotlin](/codegen/generated-kotlin)
+for the full mapping.
 
-<Aside type="note" title="iOS demo C++ isolation (harness-only)">
-The iOS demo isolates all Nitro C++ interop in a dedicated `BridgeKitDemoKit` module, reached
-from the app target through an Objective-C shim (`NSClassFromString` + a selector). That keeps
-C++ headers out of the demo app target. This is a **demo-harness** detail tied to the
-CocoaPods build — the production the host app end-state needs none of it: it is pure SPM with
-Swift-only facades. See [Migrating a feature to BridgeKit](/guides/migration/).
-</Aside>
+## What each part covers
 
-## What each part proves
-
-| Surface | Direction | Markers exercised |
+| Surface | Direction | Markers |
 |---|---|---|
-| `demo.host` | native → JS | `Async` (ping, increment), `Void` (say), `Stream` (ticker, echoes), `State` (counter) |
-| `demo.jsinfo` | JS → native | `Async` ×3, `Stream` (clockTicks) |
-| `demo.reverse` | JS → native | **all four** — `Async`, `Void`, `Stream`, `State` (incl. JS→native state push) |
-| `localhost` | JS → JS (local-first) | `Sync`, `Async`, `State` — **no native crossing** |
+| `bridgekit.demo-host` | native provides, JS consumes | `Async` (ping, increment, echoNulls), `Sync` (lastNote), `Void` (say), `Stream` (ticker, echoes), `State` (counter) |
+| `bridgekit.demo-jsinfo` | JS provides, native consumes | `Async` ×3, `Stream` (clockTicks) |
+| `bridgekit.demo-reverse` | JS provides, native consumes | `Async`, `Void`, `Stream`, `State` (JS → native state push) |
+| `bridgekit.localhost` | JS → JS (local-first) | `Sync`, `Async`, `State` — no native crossing |
 
-That single screen is the on-device proof that the four primitives work in **both**
-directions, against **both** native providers (Android Kotlin and iOS Swift), and that
-local-first resolution sidesteps the bridge entirely.
+`echoNulls` shows nulls nested in an object and an array crossing both ways (native appends
+one more `null` and counts what it received), and `lastNote` shows a top-level `null` result
+reaching JS as `null`.
+
+The three iOS examples (`apps/example`, the Callstack brownfield host and the Expo brownfield
+example) use the UIScene lifecycle: a scene delegate creates the window and starts React
+Native, while BridgeKit providers are still registered in
+`application(_:didFinishLaunchingWithOptions:)`. They build and run in Release, and the two
+brownfield examples package their React Native framework in Release.
+
+CI runs the unit tests of each runtime but does not run this screen on a device or simulator;
+run the example app to see it end to end.

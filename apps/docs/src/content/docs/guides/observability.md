@@ -1,76 +1,95 @@
 ---
 title: Observability & debugging
-description: Correlation ids, structured traces on both JS console and logcat, BridgeKit.dump(), and the live debug screen.
+description: dump() on JS, Android and iOS, dev tracing, fire-and-forget counters and error context.
 sidebar:
   order: 3
 ---
 
-Observability is built in — and the single-choke-point architecture makes it cheap. Every
-operation funnels through one place, so tracing and introspection come almost for free.
-
-## Correlation ids & structured traces
-
-Every op carries a `correlationId`. In dev mode, BridgeKit emits a structured trace event for
-each op in **one shared format** to the **JS console** and to the native log (logcat on
-Android, `os_log` on iOS, both under the `BridgeKit` tag):
-
-```text
-op · contract · member · scope · duration · code · origin-side · epoch
-```
-
-Because the JS and native traces share a format and a correlation id, you can follow a single
-call across the boundary end to end.
+When a contract "isn't working", call `dump()` on the side that should see the provider first.
+It answers the two questions that usually matter: *is the binding present in the scope I'm
+resolving?* and *which epoch is current?*
 
 ## `dump()`
 
-Available on **every** side — JS, Android, and iOS. It prints a live snapshot of everything
-the runtime is holding:
+Every runtime has one.
 
-- bindings per scope,
-- park-buffer contents,
-- open streams (and their buffer fill),
-- state mirror values,
-- the current epoch,
-- readiness,
-- the cumulative counters: `calls`, `errors`, `firesDropped`, `openStreams`, `streamDrops`.
+**JS** — `dump()` on a `BridgeKitJs` instance returns an object:
 
 ```ts
-// JS
-BridgeKit.dump();
+import { getDefaultBridgeKit } from '@gamitolab/bridgekit';
+
+const state = getDefaultBridgeKit().dump();
+// state.bindings        — JS providers per contract + scope
+// state.mirrors         — state mirrors per contract + scope
+// state.nativeReadiness — which native contracts JS knows are provided
+// state.openStreams     — current count of open stream subscriptions
+// state.streamDrops     — values dropped by bounded consumer queues
+// state.counters        — { calls, errors, firesDropped }
+// state.epoch           — current connection generation
 ```
 
+**Android and iOS** — `dump()` returns a `String`; it does not log anything by itself. Log it
+where you need it:
+
 ```kotlin
-// Kotlin
-BridgeKit.default.dump()
+Log.d("BridgeKit", BridgeKit.default.dump())
 ```
 
 ```swift
-// Swift
-BridgeKitRuntime.default.dump()
+print(BridgeKitRuntime.default.dump())
 ```
 
-## Errors always state *why*
+Both contain the epoch, the bindings, the open stream pumps, the park buffer, the state
+store and a line of `BridgeKitDiagnostics` counters.
 
-Every error envelope embeds readiness and provision context, so a failure reads as a
-diagnosis rather than a riddle:
+## Dev tracing
+
+- **JS** — in dev builds BridgeKit logs one `console.debug('[bridgekit]', event)` per op with
+  the op, contract, member, scope key, duration and error code. The default follows `__DEV__` /
+  `NODE_ENV`; turn it on or off with `setBridgeKitDevTracing(enabled)`.
+- **Android** — `BridgeKit.devTracing` (default: the library's `BuildConfig.DEBUG`) writes one
+  logcat line per op under the `BridgeKit` tag:
+  `op|contract|member|scope|code|durationMs|epoch`.
+- **iOS** — `BridgeKitDiagnostics.devTracing` (on in `DEBUG` builds) writes the same
+  `op|contract|member|scope|code|durMs|epoch` line per op to `os.Logger` (subsystem
+  `com.bridgekit`). Counters: `callCount`, `errorCount`, `dropCount` (stream values dropped
+  behind a slow consumer), `fireFailCount`, `seamEncodeFailureCount`, `decodeFailureCount`;
+  `dumpCounters()` and `reset()`.
+
+## Dropped fire-and-forget calls
+
+A `Void` call never throws, so its failures are only visible here. In every build JS warns
+once per contract member and error code, counts the drop in `dump().counters.firesDropped`, and
+calls every `diagnostics.onFireDropped` listener:
+
+```ts
+import { diagnostics } from '@gamitolab/bridgekit';
+
+diagnostics.onFireDropped(({ contractId, member, code, message }) => {
+  reportToCrashlytics(`${contractId}.${member} ${code}: ${message}`);
+});
+```
+
+On iOS, failed native→JS fires count in `BridgeKitDiagnostics.fireFailCount`.
+
+Every call envelope carries a `correlationId`, but the trace lines above do not print it.
+
+## Errors carry their context
+
+Error envelopes and `BridgeError`s carry the contract, member and scope where they are known,
+so a failure names the call that failed:
 
 ```text
-TIMEOUT: dispatcher connected, contract 'app.host' not provided in scope feature(YourApp.Feature)
+[bridgekit] CONTRACT_NOT_PROVIDED: contract 'app.host' not provided in scope feature:YourApp.Feature within 5000ms
 ```
 
-## Fire-and-forget is not invisible
+See [Wire protocol & errors](/runtime/wire-protocol/) for the codes.
 
-Fire-and-forget failures (no provider, no method) are **counted** and surfaced in `dump()`.
-A dropped `fire` in production is a number you can see, not a silent void.
+## Fire-and-forget is counted
 
-## The live debug screen
+A JS `Void` call never throws or rejects. When it is dropped (the payload does not encode, no
+provider is bound, the member is missing, or the provider throws), it is counted in
+`dump().counters.firesDropped`, and dev builds log a warning.
 
-The harness app ships a debug screen that renders `dump()` **live**, on Android and on iOS.
-You watch bindings appear, streams fill, state mirrors update, and the epoch tick over on a
-runtime reload, in real time — the same screen, the same snapshot, on both platforms.
-
-:::tip
-When a contract "isn't working", reach for `dump()` first. It almost always answers the only
-two questions that matter: *is the binding present in the scope I'm resolving?* and *is the
-dispatcher connected for the current epoch?*
-:::
+If the caller must know a call succeeded, declare it `Async` (with a `t.void()` result if there
+is nothing to return).

@@ -16,11 +16,47 @@ export interface StateSnapshotEntry {
   value: unknown;
 }
 
+/**
+ * Per-member hashes a native host declares for a contract it provides. Keys are the
+ * ones `memberHashes(descriptor)` produces (`methods.x`, `streams.x`, `state.x`).
+ * Absent when the host sent none (older hosts) or sent a malformed map.
+ */
+export type MemberHashes = Readonly<Record<string, string>>;
+
+/**
+ * Read a host `memberHashes` map as it arrives from the wire. Anything other than a
+ * non-empty plain object whose values are all strings means "no member info" (undefined);
+ * never throws. An empty map is the same as a missing one. The copy has a null prototype
+ * so keys like `constructor` or `__proto__` are plain data.
+ * Shared by NitroBridgeTransport and LoopbackTransport so both read the field identically.
+ */
+export function parseMemberHashes(raw: unknown): MemberHashes | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  const out = Object.create(null) as Record<string, string>;
+  for (const key of keys) {
+    const value = (raw as Record<string, unknown>)[key];
+    if (typeof value !== 'string') return undefined;
+    out[key] = value;
+  }
+  return Object.freeze(out);
+}
+
+export interface NativeProvidedEntry {
+  contractId: string;
+  scope: BridgeScope;
+  memberHashes?: MemberHashes;
+}
+
 export interface ConnectResult {
   epoch: number;
   snapshot: StateSnapshotEntry[];
-  nativeProvided: Array<{ contractId: string; scope: BridgeScope }>;
+  nativeProvided: NativeProvidedEntry[];
 }
+
+/** A native `provide`/`unprovide` readiness delta may carry the host's member hashes. */
+export type ReadinessEnvelope = CallEnvelope & { memberHashes?: MemberHashes };
 
 // ---- JsDispatcher ---------------------------------------------------------
 

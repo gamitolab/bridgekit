@@ -7,6 +7,11 @@ import com.bridgekit.runtime.BridgeKitNative
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import java.util.ServiceLoader
 
 /**
@@ -23,6 +28,21 @@ import java.util.ServiceLoader
  *   // Consume a JS-provided contract:
  *   val lia = bridgeKit.consume(LiaFeatureContract)
  *   val count = lia.getUnreadCount()
+ *
+ * Testing host code: depend on [BridgeKitApi] (what [BridgeKit.default] implements) and give
+ * your tests a fake implementation of it.
+ *
+ * One JS runtime per process. BridgeKit serves a single connected JS runtime at a time: when
+ * a JS runtime connects (a new bundle, a reload, or a second React Native runtime), it
+ * replaces the previous one. Everything that belonged to the previous runtime is dropped at
+ * that moment and never calls into it again:
+ * - native→JS streams it opened are cancelled without a terminal;
+ * - its state observers are removed;
+ * - its JS-provided contracts become unprovided until the new runtime provides them;
+ * - native→JS calls in flight to it fail with BRIDGE_NOT_READY, and JS→native streams it was
+ *   feeding end with BRIDGE_NOT_READY;
+ * - anything it still sends with its old epoch is rejected with BRIDGE_NOT_READY.
+ * Running two JS runtimes against one process at the same time is not supported.
  */
 class BridgeKit internal constructor(
     internal val router: Router = Router(StateStore(), ParkBuffer()),
@@ -30,7 +50,11 @@ class BridgeKit internal constructor(
 ) : BridgeKitApi {
 
     companion object {
-        /** Shared default instance. Use for production; inject custom instances for tests. */
+        /**
+         * The shared instance. The constructor is internal: there is one engine per process.
+         * To test host code, depend on [BridgeKitApi] instead of [BridgeKit] and pass a fake
+         * that implements it.
+         */
         val default: BridgeKit by lazy {
             BridgeKit().also { it._installAsDelegate() }
         }
@@ -56,8 +80,16 @@ class BridgeKit internal constructor(
     /**
      * Register a native provider for [definition] in [scope].
      *
-     * The [factory] is invoked lazily (at first call) unless [eager] is true.
+     * The [factory] runs exactly once, inside this call, on the caller's thread, before
+     * anything is registered: if it throws, an existing provider for the same contract and
+     * scope stays live. [dispatch] never moves the factory. (The deprecated `eager`
+     * overload on [BridgeKitApi] forwards here.)
      * Returns a [Binding] handle; call [Binding.close] to de-register.
+     *
+     * [dispatch] picks where JS calls into the provider run: [BridgeDispatch.Engine] (default,
+     * the BridgeKit engine) or [BridgeDispatch.Main] (async, fire and stream-factory members
+     * on the Android main thread). `querySync` members are never hopped and state flows are
+     * unaffected; see [BridgeDispatch].
      *
      * If a binding already exists for (contract, scope), it is closed with
      * [CloseReason.Replacing] and replaced by the new one.
@@ -65,18 +97,17 @@ class BridgeKit internal constructor(
     override fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
-        eager: Boolean,
+        dispatch: BridgeDispatch,
         factory: () -> P,
     ): Binding {
-        val impl = if (eager) factory() else lazy(factory)
+        // The factory runs first: if it throws, nothing is registered and an existing
+        // provider for this contract and scope stays live.
+        val baseAdapter = definition.inbound(factory())
         val bindingScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val adapter = if (eager) {
-            @Suppress("UNCHECKED_CAST")
-            definition.inbound(impl as P)
-        } else {
-            // Lazy adapter: impl is resolved on first invocation
-            @Suppress("UNCHECKED_CAST")
-            LazyInboundAdapter(definition as BridgeContractDefinition<Any, Any>, impl as Lazy<Any>)
+        val adapter = when (dispatch) {
+            // No wrapper: today's behaviour, unchanged by construction.
+            BridgeDispatch.Engine -> baseAdapter
+            BridgeDispatch.Main -> MainDispatchAdapter(baseAdapter)
         }
 
         val entry = BindingEntry(definition, scope, adapter, bindingScope)
@@ -150,6 +181,9 @@ class BridgeKit internal constructor(
         scope: Scope,
     ): Boolean = router.isProvided(definition.id, scope)
 
+    override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable =
+        router.addJsConnectionListener(listener)
+
     /** Await until a contract is provided, with explicit timeout. */
     suspend fun <P : Any, C : Any> awaitProvided(
         definition: BridgeContractDefinition<P, C>,
@@ -191,23 +225,39 @@ class BridgeKit internal constructor(
 }
 
 // ============================================================================
-// LazyInboundAdapter — wraps a lazy factory with an InboundContractAdapter
+// MainDispatchAdapter — BridgeDispatch.Main
 // ============================================================================
 
-private class LazyInboundAdapter(
-    private val definition: BridgeContractDefinition<Any, Any>,
-    private val lazyImpl: Lazy<Any>,
+/**
+ * Runs a provider's async and fire members and its stream factories on the main thread.
+ *
+ * `Dispatchers.Main.immediate` is resolved per call, never at construction, so an
+ * [BridgeDispatch.Engine] provider (and the JVM unit tests) never touch the main dispatcher.
+ * The hop suspends: the engine thread is never blocked waiting on the main thread.
+ *
+ * Not hopped: [invokeSync] (JS is blocked on it; waiting on a busy main thread could
+ * deadlock or ANR), the stream's collection (only the factory call moves) and state.
+ */
+private class MainDispatchAdapter(
+    private val delegate: com.bridgekit.runtime.InboundContractAdapter,
 ) : com.bridgekit.runtime.InboundContractAdapter {
 
-    private val adapter: com.bridgekit.runtime.InboundContractAdapter by lazy {
-        definition.inbound(lazyImpl.value)
+    override val stateInitials: Map<String, Any?> get() = delegate.stateInitials
+
+    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? =
+        withContext(Dispatchers.Main.immediate) { delegate.invoke(member, payload) }
+
+    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? =
+        delegate.invokeSync(member, payload)
+
+    // Cold wrapper: the factory runs on main when StreamHub starts the upstream, and a
+    // factory throw surfaces inside StreamHub's collect, giving the same terminal as Engine.
+    override fun openStream(member: String, payload: Map<String, Any?>?): Flow<Any?> = flow {
+        val upstream = withContext(Dispatchers.Main.immediate) { delegate.openStream(member, payload) }
+        emitAll(upstream)
     }
 
-    override val stateInitials: Map<String, Any?> get() = adapter.stateInitials
-    override suspend fun invoke(member: String, payload: Map<String, Any?>?): Any? = adapter.invoke(member, payload)
-    override fun invokeSync(member: String, payload: Map<String, Any?>?): Any? = adapter.invokeSync(member, payload)
-    override fun openStream(member: String, payload: Map<String, Any?>?): kotlinx.coroutines.flow.Flow<Any?> = adapter.openStream(member, payload)
-    override fun stateFlows(): Map<String, kotlinx.coroutines.flow.StateFlow<Any?>> = adapter.stateFlows()
+    override fun stateFlows(): Map<String, StateFlow<Any?>> = delegate.stateFlows()
 }
 
 // ============================================================================
@@ -227,7 +277,7 @@ internal class GuardedBridgeKit(
     override fun <P : Any, C : Any> provide(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
-        eager: Boolean,
+        dispatch: BridgeDispatch,
         factory: () -> P,
     ): Binding {
         if (scope is Scope.Global) {
@@ -240,7 +290,7 @@ internal class GuardedBridgeKit(
             }
             registeredIds[definition.id] = moduleName
         }
-        return delegate.provide(definition, scope, eager, factory)
+        return delegate.provide(definition, scope, dispatch, factory)
     }
 
     override suspend fun <P : Any, C : Any> consume(
@@ -252,4 +302,7 @@ internal class GuardedBridgeKit(
         definition: BridgeContractDefinition<P, C>,
         scope: Scope,
     ): Boolean = delegate.isProvided(definition, scope)
+
+    override fun addJsConnectionListener(listener: (epoch: Long) -> Unit): java.io.Closeable =
+        delegate.addJsConnectionListener(listener)
 }

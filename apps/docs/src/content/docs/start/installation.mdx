@@ -1,118 +1,82 @@
 ---
 title: Installation
-description: Wire BridgeKit into a real app — the Android AAR and host initialization, and the iOS pod, Xcode target settings and AppDelegate initialization.
+description: Wire BridgeKit into a real app — the npm packages, Android initialization and discovery, the iOS pods, and the iOS brownfield (host-provides-runtime) setup with its Expo config plugin.
 sidebar:
   order: 5
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
 
-The [quick start](/start/quickstart/) showed the round trip in isolation. This page is the
-setup that gets BridgeKit into a real app on each platform: where the native runtime comes
-from, how it is initialized, and the packaging constraints that matter.
+Install the packages, run `pod install`, register your native providers before React Native
+starts, and you are done. A brownfield iOS host that packages React Native as a framework needs
+one extra build mode, described at the end.
 
-BridgeKit's transport is built on [Nitro](https://nitro.margelo.com/) modules. On both
-platforms the runtime arrives through your app's existing React Native native-module wiring —
-autolinking — rather than a dependency you add by hand. You initialize the runtime once at
-process start, then `provide`/`consume` contracts as shown in
-[Using BridgeKit](/usage/kotlin/).
+```sh
+# while in alpha, install the @alpha tag
+pnpm add @gamitolab/bridgekit@alpha react-native-nitro-modules
+
+# codegen CLI (dev dependency)
+pnpm add -D @gamitolab/bridgekit-cli@alpha
+```
+
+**Peer dependencies:** `react`, `react-native` (>= 0.86), `react-native-nitro-modules` (^0.37).
+The host app pins React Native and Nitro; BridgeKit does not.
+
+BridgeKit's transport is a [Nitro](https://nitro.margelo.com/) module. On both platforms the
+native runtime arrives through React Native autolinking; you then `provide`/`consume` contracts
+as shown in [Kotlin](/usage/kotlin/) and [Swift](/usage/swift/).
 
 ## Android
 
-The Android runtime is the most mature target — full bidirectional round trips (async, fire,
-streams, state) run on a real device or emulator. Setup is three moving parts: the
-dependency, the one-time initialization, and provider auto-discovery.
-
 <Steps>
 
-1. **Add the BridgeKit dependency.** BridgeKit is a React Native native module backed by
-   `react-native-nitro-modules`; it ships as an AAR consumed through your app's existing
-   React Native / Gradle setup. The Nitro headers are delivered as a Prefab AAR
-   (`buildFeatures.prefab = true`), and a single `libBridgeKit.so` is built per ABI
-   (`armeabi-v7a`, `x86`, `x86_64`, `arm64-v8a`).
+1. **Let autolinking add the library.** The Android library depends on
+   `:react-native-nitro-modules`, consumes Nitro's headers through Prefab
+   (`buildFeatures.prefab = true`), and builds its native library for the ABIs your app's
+   `reactNativeArchitectures` selects. No manual Gradle wiring is needed.
 
-   <Aside type="note">
-   Exact Gradle coordinates depend on how BridgeKit is distributed into your app (the
-   monorepo wires it via autolinking, not a public Maven coordinate). Follow your project's
-   established BridgeKit dependency wiring; the steps below are what matters regardless of how
-   the AAR arrives.
-   </Aside>
-
-2. **Initialize the runtime before React Native.** Call `BridgeKit.default.initialize(host)`
-   **before** `ReactManager.initialize()`. The initialization seeds the Nitro native
-   delegate (the `Router`) that every inbound call lands on.
+2. **Register providers before React Native starts.** In `Application.onCreate`, before React
+   Native initializes, provide your native contracts on `BridgeKit.default`. Its first access
+   installs the native router that every JS call lands on.
 
    ```kotlin
-   val bridgeKit = BridgeKit.default
-   bridgeKit.initialize(host)
-   // … then ReactManager.initialize(...)
+   BridgeKit.default.provide(MyHostContract) { MyHostImpl() }
    ```
 
-3. **Register providers in the provide window.** Provider discovery must run **before**
-   `ReactManager.initialize()` as well — that is the window in which contracts are provided so
-   the JS side can resolve them on first connect. You can register explicitly:
+3. **Optional: run ServiceLoader discovery.** If feature AARs ship `BridgeKitModule`s, call
+   `initialize` once in the same place:
 
    ```kotlin
-   bridgeKit.provide(MyHostContract, Scope.Global, eager = true) { MyHostImpl() }
+   BridgeKit.default.initialize(BridgeKitHost(applicationContext) { type -> appGraph.find(type) })
    ```
 
-   …or let `ServiceLoader`-based auto-discovery register feature providers for you. See
-   [Discovery & auto-registration](/usage/discovery/) for the `ServiceLoader` contract and
-   the R8 keep rules it needs.
+   See [Auto-discovery](/usage/discovery/) for the `ServiceLoader` contract and the R8 rules
+   the AAR ships.
 
 </Steps>
 
-<Aside type="caution" title="Ordering is load-bearing">
-Both runtime initialization and provider discovery must precede
-`ReactManager.initialize()`. Providers registered after the React context comes up miss the
-initial connect snapshot. Consuming a JS-provided contract from the **main thread** throws —
-do it from a coroutine on `Dispatchers.Default` (see [Threading](/runtime/threading/)).
+<Aside type="note" title="Why before React Native">
+Providers registered before the JS dispatcher connects are part of the state snapshot JS
+receives on connect, so the first render already reads native state. A provider registered
+later is announced to JS when it registers. Native calls into JS are `suspend` functions and
+may be made from the main thread (for example inside `lifecycleScope.launch`).
 </Aside>
-
-Once initialized, implementing and registering a provider is covered in
-**[Kotlin: provide & consume](/usage/kotlin/)**.
 
 ## iOS
 
-iOS is at **parity** with Android — the same four markers run on-device, validated end to
-end. Setup is four moving parts: the pod, the build settings the Nitro/C++ seam needs, the
-generated Swift files, and the one-time initialization.
-
 <Steps>
 
-1. **Add nothing to the Podfile.** BridgeKit ships one podspec at the package root
-   (`BridgeKit.podspec`), which React Native autolinking resolves out of `node_modules`. The
-   example app's `Podfile` is the stock React Native template with no BridgeKit line in it,
-   and `pod install` still picks the pod up:
+1. **Add nothing to the Podfile.** The package root has one podspec, `BridgeKitNitro.podspec`
+   (the Nitro/JSI transport), which autolinking resolves from `node_modules`. When it is
+   installed, it adds the public `BridgeKit` pod (`ios/BridgeKit.podspec`, pure Swift) to the
+   same target. Run `pod install` as usual. The minimum deployment target is iOS 15.1.
 
-   ```text
-   # apps/example/ios/Podfile.lock
-   - BridgeKit (from `../node_modules/@gamitolab/bridgekit`)
-   ```
+2. **Add the generated Swift files to the target.** `bridgekit generate --platform swift`
+   writes one `<PascalName>Contract.swift` per contract. Add them to the target's Compile
+   Sources. They declare their types without an access modifier, so they compile as part of
+   your target; your own Swift imports `BridgeKit` and nothing else.
 
-   Run `pod install` as you normally would.
-
-2. **Set three build settings on the app target.** BridgeKit is a Nitro-backed Swift module
-   with C++ interop, and the consuming target currently has to opt into that seam itself:
-
-   ```text
-   SWIFT_OBJC_INTEROP_MODE = objcxx
-   HEADER_SEARCH_PATHS     = $(inherited) $(PODS_ROOT)/Headers/Private/NitroModules
-   OTHER_LDFLAGS           = $(inherited) -ObjC -lc++
-   ```
-
-   These are exactly what the example app carries, in both Debug and Release
-   (`apps/example/ios/BridgeKitExample.xcodeproj`).
-
-3. **Add the generated Swift files to the target.** `bridgekit generate --platform swift`
-   writes one `<PascalName>Contract.swift` per contract. Xcode does not glob a directory, so
-   the files must be added to the target's Compile Sources or they are silently not built.
-   They declare their types without an access modifier, which means they compile as part of
-   your target — there is no generated module to import. Your own Swift imports `BridgeKit`
-   and nothing else.
-
-4. **Initialize the runtime from the AppDelegate**, before React Native starts — the mirror of
-   Android's `MainApplication.onCreate`:
+3. **Register providers before React Native starts**, in the AppDelegate:
 
    ```swift
    func application(
@@ -138,26 +102,113 @@ generated Swift files, and the one-time initialization.
 
 </Steps>
 
-<Aside type="note" title="Minimum version">
-Minimum deployment target is **iOS 15.1** — the engine uses the closure-based
-`AsyncStream { continuation in … }` form rather than the iOS-16 `AsyncStream.makeStream()`.
+<Aside type="note" title="Build settings">
+`BridgeKitNitro` sets its own C++ interop settings (`SWIFT_OBJC_INTEROP_MODE = objcxx`,
+`CLANG_CXX_LIBRARY = libc++`, C++20) on its pod target. The bare example app
+(`apps/example/ios`) also sets `SWIFT_OBJC_INTEROP_MODE = objcxx`,
+`HEADER_SEARCH_PATHS = $(inherited) $(PODS_ROOT)/Headers/Private/NitroModules` and
+`OTHER_LDFLAGS = $(inherited) -ObjC -lc++` on its app target. If your app target fails to
+build against the pods, start from those values.
 </Aside>
 
-<Aside type="caution" title="Swift Package Manager is not a supported install path">
-BridgeKit does build a `BridgeKit.xcframework`, and CI verifies that a plain-Swift SPM
-`.binaryTarget` consumer compiles against it. That only proves the Swift surface is
-C++-clean; it does **not** make SPM an install path for a React Native app. The xcframework
-carries no Nitro runtime, and `react-native-nitro-modules` ships no `Package.swift` at all —
-so an SPM consumer only works if the host application already provides the Nitro runtime by
-some other means. For a bare React Native or Expo app, use the CocoaPods/autolinking path
-above.
+You do not import `NitroModules` in app code.
 
-The `Package.swift` at the root of `packages/core` is likewise not a distribution manifest —
-it is a test-only target that excludes every Nitro-dependent file so the pure-Swift engine can
-be unit-tested without a simulator.
-</Aside>
+## iOS brownfield: the host provides the runtime
 
-You do not need to import `NitroModules` in app code.
+Use this mode when a native iOS host links the public `BridgeKit` module itself (as a Swift
+package or xcframework) and React Native is packaged as a framework. In this mode CocoaPods does
+not put a second copy of `BridgeKit` into the React Native framework, `BridgeKitNitro` leaves
+out its weak seam stubs, and the framework links with `-Wl,-undefined,dynamic_lookup` so the
+`BKTransport*` seam functions bind from the host at load time.
+
+The host needs **no** symbol list, keep-alive file, `-Wl,-u` flags, exported-symbols file or
+strip settings: the library keeps the seam functions itself.
+
+Turn the mode on in one of two ways.
+
+**Expo config plugin.** List `@gamitolab/bridgekit` **before** the plugin that creates the
+framework target (Expo runs later plugins' mods first):
+
+```json
+{
+  "expo": {
+    "plugins": [
+      ["@gamitolab/bridgekit", { "ios": { "hostProvidesRuntime": true, "targetName": "BrownfieldLib" } }],
+      "@callstack/react-native-brownfield"
+    ]
+  }
+}
+```
+
+- `ios.hostProvidesRuntime` (boolean) turns the mode on. The plugin writes
+  `"bridgekit.hostProvidesRuntime": "true"` to `Podfile.properties.json` and adds
+  `-Wl,-undefined,dynamic_lookup` to the framework target's `OTHER_LDFLAGS`, keeping
+  `$(inherited)`.
+- `ios.targetName` (string, default `BrownfieldLib`) names the framework target. It is only
+  valid together with `hostProvidesRuntime: true`.
+- The plugin throws on an unknown option, a missing target, or a target that does not inherit
+  `OTHER_LDFLAGS`. Without options it only removes a stale `"true"` from an earlier prebuild.
+
+**Bare Podfile.** Set the environment variable at the top of the Podfile:
+
+```ruby
+ENV['BRIDGEKIT_HOST_PROVIDES_RUNTIME'] = '1'
+```
+
+When `BRIDGEKIT_HOST_PROVIDES_RUNTIME` is set (non-empty), it wins over
+`Podfile.properties.json`: `1` turns the mode on and any other value turns it off.
+
+Then, in the host:
+
+1. Generate host contracts: `bridgekit generate --platform swift --out-dir ios/HostApp/Generated`.
+2. Package React Native as a framework.
+3. Add the remote Swift package `https://github.com/gamitolab/bridgekit.git`, exact tag
+   `0.3.0-alpha.6`, product `BridgeKit`:
+
+   ```swift
+   .package(url: "https://github.com/gamitolab/bridgekit.git", exact: "0.3.0-alpha.6")
+   .product(name: "BridgeKit", package: "bridgekit")
+   ```
+
+4. Register providers before starting React Native:
+
+   ```swift
+   import BridgeKit
+
+   func application(...) -> Bool {
+     BridgekitDemoInitializer.configure() // your provide()s, generated contracts
+     ReactNativeBrownfield.shared.startReactNative(...)
+     return true
+   }
+   ```
+
+The host has no Podfile and does not need `NSClassFromString`.
+
+### Checks for this setup
+
+Run from `packages/core`:
+
+- `scripts/ios-seam-retention-check.sh` — links a host that references only
+  `BKTransportInstall` with `-dead_strip`, strips it, and checks that every seam function is
+  still exported. macOS only, runs in seconds, no Xcode project.
+- `scripts/ios-nitro-tests.sh` — runs the Nitro-layer `AnyMapCodecTests` on an iOS simulator
+  with NitroModules linked. It rewrites `apps/example/ios`'s `Podfile.lock` and project file;
+  discard that diff and run a plain `pod install` afterwards.
+
+## Importing only the contract entry
+
+An app may import only `@gamitolab/bridgekit/contract` (contracts and their hooks) and never
+the package root. On React Native (Metro) and in Node CommonJS this keeps working: the first
+call that needs the runtime loads it. In **pure Node ES modules** the contract entry cannot load
+it lazily; such a call fails with `BRIDGE_NOT_READY` naming the fix — add
+`import '@gamitolab/bridgekit';` once at startup. The package's `sideEffects` field lists the
+runtime modules that register themselves on load, so a bundler that tree-shakes keeps them.
+
+## The iOS facade
+
+`packages/core/ios-facade` (a C++-clean `BridgeKit.framework` skeleton) still ships in the
+package, but nothing consumes it and CI no longer checks it. Its check runs on demand; see
+`RELEASING.md`. Hosts use the `BridgeKit` Swift package or the pods described above.
 
 ## Where to next
 

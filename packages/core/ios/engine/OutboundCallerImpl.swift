@@ -10,7 +10,9 @@ internal final class OutboundCallerImpl: OutboundCaller {
 
     private let contractId: String
     private let scope: Scope
-    private unowned(unsafe) let router: Router
+    /// Strong: a consumer proxy may outlive a non-default runtime (B-08). No cycle,
+    /// the Router does not reference its callers.
+    private let router: Router
     private let readinessTimeoutMs: UInt64
     private let callTimeoutMs: UInt64
 
@@ -40,18 +42,83 @@ internal final class OutboundCallerImpl: OutboundCaller {
     // MARK: - invoke (async)
 
     public func invoke(member: String, payload: [String: Any?]?) async throws -> Any? {
+        let started = DispatchTime.now().uptimeNanoseconds
+        do {
+            let value = try await invokeUntraced(member: member, payload: payload)
+            recordCall(member: member, code: "OK", started: started)
+            return value
+        } catch {
+            recordCall(member: member, code: (error as? BridgeKitError)?.code ?? "PROVIDER_ERROR", started: started)
+            throw error
+        }
+    }
+
+    private func recordCall(member: String, code: String, started: UInt64) {
+        router.counters.recordOutboundCall(failed: code != "OK")
+        BridgeKitDiagnostics.recordCall(failed: code != "OK")
+        BridgeKitDiagnostics.trace(
+            op: "outboundInvoke", contractId: contractId, member: member, scope: scope.serialized(),
+            code: code, durMs: Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000),
+            epoch: router.currentEpoch()
+        )
+    }
+
+    private func invokeUntraced(member: String, payload: [String: Any?]?) async throws -> Any? {
         let callbacks = try await awaitDispatcher()
         let env = buildEnvelope(op: "invoke", member: member, payload: payload)
+        let epoch = env["epoch"] as? Int64 ?? 0
+        let reloaded = BridgeKitError(
+            code: "BRIDGE_NOT_READY",
+            message: "JS runtime reloaded while the call to '\(member)' on '\(contractId)' was in flight",
+            contractId: contractId,
+            member: member,
+            scope: scope
+        )
+        let tracking = InFlightTracking()
+        defer { if let id = tracking.id { router.untrackInFlight(id) } }
 
-        let raw: [String: Any?] = try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
+        let raw: [String: Any?]
+        do {
+            raw = try await sendInvoke(env: env, callbacks: callbacks, epoch: epoch, reloaded: reloaded, tracking: tracking)
+        } catch let e as BridgeKitError where e.code == "TIMEOUT" {
+            throw BridgeKitError(
+                code: "TIMEOUT",
+                message: "JS call to '\(member)' on '\(contractId)' timed out after \(callTimeoutMs)ms",
+                contractId: contractId,
+                member: member,
+                scope: scope
+            )
+        }
+
+        if raw["ok"] as? Bool == true { return raw["value"] }
+        throw BridgeKitError.fromEnvelope(raw, contractId: contractId)
+    }
+
+    private func sendInvoke(
+        env: [String: Any?],
+        callbacks: JsDispatcherCallbacks,
+        epoch: Int64,
+        reloaded: BridgeKitError,
+        tracking: InFlightTracking
+    ) async throws -> [String: Any?] {
+        let member = env["member"] as? String ?? ""
+        return try await withBridgeTimeout(nanoseconds: callTimeoutMs * 1_000_000) {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[String: Any?], Error>) in
                 let once = OnceContinuation<[String: Any?]>(cont)
+                // A JS reload fails the call now instead of at its timeout (B-19).
+                guard let id = self.router.trackInFlight(epoch: epoch, fail: { once.resume(throwing: reloaded) }) else {
+                    once.resume(throwing: reloaded)
+                    return
+                }
+                tracking.id = id
                 callbacks.onInvoke(env) { ok, err in
                     if let err = err {
                         once.resume(throwing: BridgeKitError(
                             code: "PROVIDER_ERROR",
-                            message: err.localizedDescription,
-                            contractId: self.contractId
+                            message: bridgeKitErrorText(err),
+                            contractId: self.contractId,
+                            member: member,
+                            scope: self.scope
                         ))
                     } else if let ok = ok {
                         once.resume(returning: ok)
@@ -59,15 +126,14 @@ internal final class OutboundCallerImpl: OutboundCaller {
                         once.resume(throwing: BridgeKitError(
                             code: "PROVIDER_ERROR",
                             message: "null result from JS",
-                            contractId: self.contractId
+                            contractId: self.contractId,
+                            member: member,
+                            scope: self.scope
                         ))
                     }
                 }
             }
         }
-
-        if raw["ok"] as? Bool == true { return raw["value"] }
-        throw BridgeKitError.fromEnvelope(raw, contractId: contractId)
     }
 
     // MARK: - invokeSync
@@ -84,7 +150,14 @@ internal final class OutboundCallerImpl: OutboundCaller {
     // MARK: - fire (fire-and-forget)
 
     public func fire(member: String, payload: [String: Any?]?) {
-        Task { try? await invoke(member: member, payload: payload) }
+        Task {
+            do {
+                _ = try await invoke(member: member, payload: payload)
+            } catch {
+                // Nobody awaits a fire: count it so the failure is visible.
+                self.router.recordFireFailure()
+            }
+        }
     }
 
     // MARK: - stream
@@ -94,7 +167,9 @@ internal final class OutboundCallerImpl: OutboundCaller {
     /// Router.jsStreamChannels holds the write-side continuation so emitFromJs/endFromJs
     /// can push values into it.
     public func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
-        return AsyncThrowingStream<Any?, Error> { continuation in
+        // Bounded like Android's consumer channel: a slow native consumer drops the
+        // oldest values (counted in BridgeKitDiagnostics), never an unbounded backlog.
+        return AsyncThrowingStream<Any?, Error>(bufferingPolicy: .bufferingNewest(Router.STREAM_BUFFER_CAPACITY)) { continuation in
             Task {
                 let callbacks: JsDispatcherCallbacks
                 do {
@@ -105,47 +180,35 @@ internal final class OutboundCallerImpl: OutboundCaller {
                 }
 
                 let streamId = "js_\(self.contractId)_\(member)_\(OutboundCallerImpl.nextStreamId())"
+                let contractId = self.contractId
 
-                // AsyncStream.makeStream() is iOS 16+; use the closure-based init for iOS 15.1 compat.
-                var valCont: AsyncStream<[String: Any?]>.Continuation!
-                let valStream = AsyncStream<[String: Any?]> { cont in valCont = cont }
-
-                var endCont: AsyncStream<[String: Any?]>.Continuation!
-                let endStream = AsyncStream<[String: Any?]> { cont in endCont = cont }
-
-                self.router.lock.lock()
-                self.router.jsStreamChannels[streamId] = (valStream, valCont!)
-                self.router.jsStreamEndContinuations[streamId] = endCont!
-                self.router.lock.unlock()
-
-                let valuePump = Task {
-                    for await valueMap in valStream {
-                        continuation.yield(valueMap["v"])
-                    }
-                }
-
-                let endPump = Task {
-                    for await end in endStream {
-                        valuePump.cancel()
+                // emitFromJs / endFromJs write straight into `continuation`, in the
+                // order JS sends them: every value arrives before the terminal.
+                let sink = JsStreamSink(
+                    onValue: { value in
+                        if case .dropped = continuation.yield(value) {
+                            self.router.recordDrop()
+                        }
+                    },
+                    onEnd: { end in
                         if end["ok"] as? Bool == true {
                             continuation.finish()
                         } else {
-                            continuation.finish(throwing: BridgeKitError.fromEnvelope(end, contractId: self.contractId))
+                            continuation.finish(throwing: BridgeKitError.fromEnvelope(end, contractId: contractId))
                         }
-                        return
                     }
-                }
+                )
+                self.router.lock.lock()
+                self.router.jsStreams[streamId] = sink
+                self.router.lock.unlock()
 
                 var openEnv = self.buildEnvelope(op: "streamOpen", member: member, payload: payload)
                 openEnv["streamId"] = streamId
                 callbacks.onStreamOpen(openEnv)
 
                 continuation.onTermination = { _ in
-                    valuePump.cancel()
-                    endPump.cancel()
                     self.router.lock.lock()
-                    self.router.jsStreamChannels.removeValue(forKey: streamId)
-                    self.router.jsStreamEndContinuations.removeValue(forKey: streamId)
+                    self.router.jsStreams.removeValue(forKey: streamId)
                     self.router.lock.unlock()
                     let closeEnv: [String: Any?] = ["streamId": streamId, "reason": "native-close"]
                     callbacks.onStreamClose(closeEnv)
@@ -194,6 +257,18 @@ internal final class OutboundCallerImpl: OutboundCaller {
         ]
         if let p = payload { env["payload"] = p }
         return env
+    }
+}
+
+// MARK: - In-flight tracking
+
+/// Holds the Router's in-flight id of one call so it is untracked however the call ends.
+private final class InFlightTracking {
+    private let lock = NSLock()
+    private var _id: UInt64?
+    var id: UInt64? {
+        get { lock.lock(); defer { lock.unlock() }; return _id }
+        set { lock.lock(); _id = newValue; lock.unlock() }
     }
 }
 
@@ -272,21 +347,51 @@ public struct BridgeKitError: Error, CustomStringConvertible {
     public let message: String
     public let contractId: String?
     public let member: String?
+    public let scope: Scope?
 
-    public init(code: String, message: String, contractId: String? = nil, member: String? = nil) {
+    public init(code: String, message: String, contractId: String? = nil, member: String? = nil, scope: Scope? = nil) {
         self.code = code
         self.message = message
         self.contractId = contractId
         self.member = member
+        self.scope = scope
     }
 
-    public var description: String { "BridgeKitError(\(code)): \(message)" }
+    /// Same text as Android's BridgeKitException message:
+    /// "<code>: <message> [contract=<id>, member=<m>, scope=<s>]".
+    public var description: String {
+        var text = "\(code): \(message)"
+        if let contractId { text += " [contract=\(contractId)" }
+        if let member { text += ", member=\(member)" }
+        if let scope { text += ", scope=\(scope.serialized())" }
+        if contractId != nil { text += "]" }
+        return text
+    }
 
+    /// An error envelope as an error. A missing code is PROVIDER_ERROR, as on Android.
     static func fromEnvelope(_ env: [String: Any?], contractId: String? = nil) -> BridgeKitError {
         BridgeKitError(
-            code: env["code"] as? String ?? "UNKNOWN",
-            message: env["message"] as? String ?? "Unknown error",
-            contractId: contractId ?? env["contractId"] as? String
+            code: env["code"] as? String ?? "PROVIDER_ERROR",
+            message: env["message"] as? String ?? "Unknown bridgekit error",
+            contractId: env["contractId"] as? String ?? contractId,
+            member: env["member"] as? String,
+            scope: (env["scope"] as? [String: Any?]).map(Scope.from(envelopeMap:))
         )
     }
+}
+
+/// The text of an error for an envelope message: its errorDescription if it is a
+/// LocalizedError, otherwise its description. Never Foundation's generic
+/// "The operation couldn't be completed" (what localizedDescription returns for a
+/// plain Swift error). Matches Android using the exception's message.
+internal func bridgeKitErrorText(_ error: Error) -> String {
+    if let localized = error as? LocalizedError, let text = localized.errorDescription {
+        return text
+    }
+    // A genuine Foundation/Objective-C error carries its text in localizedDescription.
+    if type(of: error) is NSError.Type {
+        return (error as NSError).localizedDescription
+    }
+    // A Swift error: its description (CustomStringConvertible) or its value.
+    return String(describing: error)
 }

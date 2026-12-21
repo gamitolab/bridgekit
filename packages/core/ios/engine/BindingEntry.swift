@@ -4,6 +4,10 @@
 // Holds the adapter + isLive flag + per-binding stream job registry.
 // registerStreamJob rechecks isLive after insert to handle the race between
 // openStream's binding check and job registration.
+//
+// Stream jobs are not ended by close(reason:) itself: the Router takes them with
+// takeStreamJobs() under the engine lock and terminates them outside it, because
+// terminating delivers a terminal envelope to JS.
 
 import Foundation
 
@@ -57,8 +61,13 @@ public protocol InboundContractAdapter: AnyObject {
     /// Return an AsyncThrowingStream for the given stream member.
     func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
 
-    /// All provider state streams keyed by state member name.
-    func stateStreams() -> [String: AsyncStream<Any?>]
+    /// Provider `BridgeState` members keyed by state member name. Each source is
+    /// attached when the binding is registered and publishes synchronously.
+    func stateSources() -> [String: BridgeStateSource]
+}
+
+public extension InboundContractAdapter {
+    func stateSources() -> [String: BridgeStateSource] { [:] }
 }
 
 // MARK: - BindingEntry
@@ -70,27 +79,53 @@ internal final class BindingEntry {
     let scope: Scope
     let adapter: InboundContractAdapter
     let contractId: String
+    /// Where the provider's async/fire members and stream factories are invoked.
+    let dispatch: BridgeDispatch
+    /// Unique per binding for the process lifetime (never reused, unlike an object
+    /// address). Stream hub entries are keyed by it so they are never shared
+    /// across bindings (B-12).
+    let uid: UInt64
 
-    // Guarded by the engine NSRecursiveLock (all reads/writes happen inside Router paths).
+    private static let uidLock = NSLock()
+    private static var nextUid: UInt64 = 0
+    private static func makeUid() -> UInt64 {
+        uidLock.lock(); defer { uidLock.unlock() }
+        nextUid += 1
+        return nextUid
+    }
+
+    // Guarded by the engine NSRecursiveLock: every read and write happens inside a
+    // Router path holding it (the public handle goes through Router.closeBinding
+    // and Router.isLive).
     private var _isLive: Bool = true
     var isLive: Bool { _isLive }
     private(set) var closeReason: CloseReason? = nil
 
-    // Stream job registry — guarded by engine lock.
-    private var streamJobs: [String: Task<Void, Never>] = [:]
+    /// One native→JS stream served by this binding. `terminate` delivers the
+    /// binding-closed terminal (at most once per stream) and cancels the consumer.
+    internal struct StreamJob {
+        let terminate: () -> Void
+    }
 
-    // State stream observation tasks (collect provider → stateStore).
-    private var stateObservationTasks: [Task<Void, Never>] = []
+    // Stream job registry — guarded by engine lock.
+    private var streamJobs: [String: StreamJob] = [:]
+
+    // BridgeState sinks attached for this binding. Cancelling a token never takes
+    // the state's lock, so it is safe under the engine lock.
+    private var stateSinkTokens: [BridgeStateSinkToken] = []
 
     internal init(
         definition: AnyBridgeContractDefinition,
         scope: Scope,
-        adapter: InboundContractAdapter
+        adapter: InboundContractAdapter,
+        dispatch: BridgeDispatch = .engine
     ) {
         self.definition = definition
         self.scope = scope
         self.adapter = adapter
         self.contractId = definition.id
+        self.dispatch = dispatch
+        self.uid = Self.makeUid()
     }
 
     // MARK: - Lifecycle
@@ -99,38 +134,52 @@ internal final class BindingEntry {
         guard _isLive else { return }
         closeReason = reason
         _isLive = false
-        cancelAllStreamJobs()
         cancelStateObservations()
     }
 
     // MARK: - Stream job registry
 
-    /// Register a stream job. Cancels immediately if the binding was already closed.
-    internal func registerStreamJob(_ streamId: String, job: Task<Void, Never>) {
+    /// Register a stream job. Returns false if the binding is already closed; the
+    /// job is then not kept and the caller must terminate it (outside the lock).
+    internal func registerStreamJob(_ streamId: String, job: StreamJob) -> Bool {
         streamJobs[streamId] = job
         if !_isLive {
             streamJobs.removeValue(forKey: streamId)
-            job.cancel()
+            return false
         }
+        return true
     }
 
-    internal func cancelStreamJob(_ streamId: String) {
-        streamJobs.removeValue(forKey: streamId)?.cancel()
+    /// Forget a stream that ended (B-20). Called under the engine lock.
+    internal func removeStreamJob(_ streamId: String) {
+        streamJobs.removeValue(forKey: streamId)
     }
 
-    internal func cancelAllStreamJobs() {
-        for (_, job) in streamJobs { job.cancel() }
+    /// Number of registered streams (diagnostics and tests).
+    internal var streamJobCount: Int { streamJobs.count }
+
+    /// Remove and return every registered stream job, for the caller to terminate.
+    internal func takeStreamJobs() -> [StreamJob] {
+        let jobs = Array(streamJobs.values)
         streamJobs.removeAll()
+        return jobs
     }
 
-    // MARK: - State observation tasks
-
-    internal func addStateObservation(_ task: Task<Void, Never>) {
-        stateObservationTasks.append(task)
-    }
+    // MARK: - State sinks
 
     internal func cancelStateObservations() {
-        for task in stateObservationTasks { task.cancel() }
-        stateObservationTasks.removeAll()
+        for token in stateSinkTokens { token.cancel() }
+        stateSinkTokens.removeAll()
+    }
+
+    /// Keep a sink token. Returns false (and cancels it) if the binding already
+    /// closed. Called under the engine lock.
+    internal func addStateSinkToken(_ token: BridgeStateSinkToken) -> Bool {
+        guard _isLive else {
+            token.cancel()
+            return false
+        }
+        stateSinkTokens.append(token)
+        return true
     }
 }

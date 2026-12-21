@@ -9,11 +9,12 @@ sidebar:
 React Native (JavaScript) and native code. A single TypeScript **contract** is the source
 of truth for every crossing of the JS ↔ native boundary. From that one file you get:
 
-- A **typed proxy** on the JS side (`useBridge(Contract)`).
-- A **typed interface** to implement on the Kotlin side (generated).
-- **Reactive streams** with backpressure, sharing and cancellation.
-- **Observable, synchronously-readable state**.
-- A **code generator** that keeps both sides in lockstep via a contract hash.
+- A **typed consumer** on the JS side: the contract is itself a hook (`Contract()`).
+- A generated **Kotlin interface** and **Swift protocol** to implement natively.
+- **Streams** with sharing and cancellation.
+- **Observable, synchronously readable state**.
+- A **code generator** (`bridgekit generate`) whose `--check` mode fails when the committed
+  native bindings no longer match the contracts.
 
 The contract is simultaneously TypeScript types, runtime metadata, and codegen input — so
 the types you write are the types you get on both sides, and the wire encoding is derived
@@ -39,9 +40,9 @@ BridgeKit collapses all of that to a single workflow:
 define one TypeScript contract  →  run the code generator  →  implement the generated interface
 ```
 
-The actual JNI crossing is handled by **one fixed, generic transport** compiled inside
-BridgeKit (three Nitro hybrid objects). Your feature code never touches a Nitro type, and
-Nitrogen runs exactly once — to build that transport — never for feature contracts.
+The native crossing is handled by **one fixed, generic transport** compiled inside BridgeKit
+(three Nitro hybrid objects). Your feature code never touches a Nitro type, and Nitrogen is used
+only to build that transport, never for feature contracts.
 
 ## What makes it different
 
@@ -53,22 +54,23 @@ not two systems bolted together; it's one wire protocol used symmetrically.
 
 #### Streams instead of events
 
-A stream is a typed, cancellable, **lossless-by-default** flow of values. It replaces both
-the `EventEmitter` pattern (push) and polling (pull). Two QR scans fired back-to-back during
-a render commit will not be silently conflated.
+A stream is a typed, cancellable flow of values. It replaces both the `EventEmitter` pattern
+(push) and polling (pull). Values are buffered, not conflated; the buffer limits per runtime
+are described in [JS → Native](/directionality/js-to-native/#streams-native--js).
 
 #### State you can read synchronously
 
-State is provider-owned and observable, but its initial value is **required** in the
-contract. That seeds both the Kotlin store and the JS mirror before any provider binds, so
-`get()` is total — it never returns `undefined`, and your render code never has to gate on
+State is provider-owned and observable, and its initial value is **required** in the
+contract. That seeds both the native store and the JS mirror before any provider binds, so
+`get()` always returns a value of the declared type, and render code does not have to gate on
 readiness.
 
 #### Survives the real lifecycle
 
-The JS runtime dies and is recreated as part of normal production lifecycle (ReactHost
-destroy/restart), not just dev reload. BridgeKit models this explicitly as an **epoch** swap:
-streams, observers and in-flight calls are tied to an epoch and cleanly rewired on reconnect.
+The JS runtime can be destroyed and recreated during the app's life (a ReactHost restart, not
+just a dev reload). BridgeKit models this as an **epoch** swap: prior-epoch streams and calls
+are ended, JS-provided contracts are marked unprovided until the new bundle registers them, and
+native code can react through `addJsConnectionListener`.
 
 ## Where to go next
 

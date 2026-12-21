@@ -21,7 +21,8 @@ export const AppHost = defineContract('app.host', {
 });
 ```
 
-The returned value is a frozen `BridgeContract` token. It carries a normalized
+The returned value is a frozen contract: a callable React hook that is also a
+`BridgeContract` token. It carries a normalized
 **descriptor**, a **hash** (FNV-1a 32-bit over the normalized descriptor), and a phantom
 `_shape` type used only at compile time.
 
@@ -59,25 +60,25 @@ descriptors** — pick by taste and by what your codegen path supports.
   </TabItem>
   <TabItem label="Marker API">
 
-  Type-first. Each member is a generic marker whose type parameters carry the params and
-  result. Markers are phantom — the only runtime payload is `{ kind }` (plus `initial` for
-  `State`). This is the style the live demo uses.
+  Each member is a marker function that takes the same `t` schemas as values:
+  params first (always a `t.object`), then the result. `defineContract` returns a
+  callable contract hook. This is the style the example apps use.
 
   ```ts
-  import { Async, defineContract, State, Stream, Void } from '@gamitolab/bridgekit/contract';
+  import { Async, defineContract, State, Stream, t, Void } from '@gamitolab/bridgekit/contract';
 
   export const useDemoHost = defineContract('bridgekit.demo-host', {
     methods: {
-      ping: Async<{ message: string }, { reply: string; epoch: number }>(),
-      increment: Async<number>(),
-      say: Void<{ text: string }>(),
+      ping: Async(t.object({ message: t.string() }), t.object({ reply: t.string(), epoch: t.number() })),
+      increment: Async(t.number()),
+      say: Void(t.object({ text: t.string() })),
     },
     streams: {
-      ticker: Stream<number>(),
-      echoes: Stream<string>(),
+      ticker: Stream(t.number()),
+      echoes: Stream(t.string()),
     },
     state: {
-      counter: State<number>(0),
+      counter: State(t.number(), 0),
     },
   });
   ```
@@ -89,18 +90,21 @@ The marker ⇄ DSL mapping is one-to-one:
 
 | Marker | Schema DSL | Kind |
 |---|---|---|
-| `Sync<P, R>()` | `t.querySync(params, result)` | `querySync` |
-| `Async<P, R>()` | `t.query(params, result)` | `query` |
-| `Void<P>()` | `t.fire(params)` | `fire` |
-| `Stream<V, P>()` | `t.stream(value, opts)` | `stream` |
-| `State<V>(initial)` | `t.state(value, initial)` | `state` |
+| `Sync(result)` / `Sync(params, result)` | `t.querySync(result)` / `t.querySync(params, result)` | `querySync` |
+| `Async(result, opts?)` / `Async(params, result, opts?)` | `t.query(result)` / `t.query(params, result, opts?)` | `query` |
+| `Void()` / `Void(params)` | `t.fire()` / `t.fire(params)` | `fire` |
+| `Stream(value, opts?)` / `Stream(value, params, opts?)` | `t.stream(value, { params?, ...opts })` | `stream` |
+| `State(value, initial)` | `t.state(value, initial)` | `state` |
+
+Markers only accept schema values: `Async<boolean>()` does not compile.
 
 <Aside type="note">
-The marker style and the schema style differ in **how codegen reads them**: marker contracts
-are parsed statically with `ts-morph` (type args are erased at runtime, so they can't be
-imported for their types); schema contracts are imported and their runtime descriptor is
-read directly. Both end up as the same descriptor. See [The BridgeKit CLI](/codegen/cli/).
+The CLI reads both styles the same way: it imports the contract file and reads
+the runtime descriptor. See [The BridgeKit CLI](/codegen/cli/).
 </Aside>
+
+A method or stream may not be named `state`, `isProvided` or `supports`, because the
+consumer object carries those names; `defineContract` throws on any of them.
 
 ## Direction is a matter of who implements
 
@@ -108,6 +112,8 @@ A contract does not encode direction in its definition — direction is decided 
 side provides**. The same shape works both ways:
 
 ```ts
+import { defineContract, t } from '@gamitolab/bridgekit/contract';
+
 // provided by NATIVE, consumed by RN
 export const AppHost = defineContract('app.host', { /* ... */ });
 
@@ -121,22 +127,24 @@ export const ExampleFeature = defineContract('example.feature', {
 ## The purity rule (enforced)
 
 `@gamitolab/bridgekit/contract` is a **pure, side-effect-free** entrypoint: `defineContract`,
-the `t` namespace, the markers, and type utilities — nothing else. A contract file may
-import **only** this subpath and other contract files.
+the `t` namespace, the markers, and type utilities. A contract file may import **only** this
+subpath and *fragments*: relative `.ts` files in the project that follow the same rule.
 
-```ts
-// ✅ allowed
+```text
+// allowed
 import { defineContract, t } from '@gamitolab/bridgekit/contract';
-import { PickedFile } from './shared-schemas.contract';
+import { Address } from './schemas/address';       // a fragment: imports only the contract entry
 
-// ❌ rejected by the CLI with file:line
-import { analytics } from '../analytics';
+// rejected by the CLI with file:line
+import { analytics } from '../analytics';           // imports app code
+import { z } from 'zod';                            // another package
 ```
 
-The CLI walks the import graph before evaluating and **fails with `file:line`** on any
-violation. Why it matters: it lets the generator, Jest, and web builds import contracts
-safely — the transport-connecting side effect lives in the native runtime entry
-(`index.native.ts`), not in the contract module.
+The CLI scans each contract file's imports, and each fragment's, before running any of them,
+and **fails with `file:line`** on another package, a `node:` builtin, a `.js` specifier, a path
+outside the project or inside `node_modules`, a dynamic `import()` or a `require()`. Name
+fragments without the `.contract.ts` suffix so the CLI does not treat them as contracts. See
+[The BridgeKit CLI](/codegen/cli/).
 
 ## Type utilities
 
@@ -144,9 +152,12 @@ Object schemas can be hoisted, named, and reused across contracts. Inference hel
 the derived TypeScript types:
 
 ```ts
+import { t, type Infer, type MethodParams, type MethodResult, type StateValue } from '@gamitolab/bridgekit/contract';
+import { AppHost } from './app-host.contract';
+
 const PickedFile = t.object({ uri: t.string(), mime: t.string() });
 
-type Picked = t.Infer<typeof PickedFile>;
+type Picked = Infer<typeof PickedFile>;
 type Params = MethodParams<typeof AppHost, 'saveFile'>;
 type Result = MethodResult<typeof AppHost, 'saveFile'>;
 type Net    = StateValue<typeof AppHost, 'connectivity'>;

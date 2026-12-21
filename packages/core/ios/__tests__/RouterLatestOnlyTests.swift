@@ -26,7 +26,6 @@ final class RouterLatestOnlyTests: XCTestCase {
         var stateInitials: [String: Any?] { [:] }
         func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { nil }
         func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { nil }
-        func stateStreams() -> [String: AsyncStream<Any?>] { [:] }
 
         func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
             AsyncThrowingStream { continuation in

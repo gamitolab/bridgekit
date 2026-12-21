@@ -10,7 +10,9 @@
 // ---- Contract layer (pure, zero side effects) ------------------------------
 export * from './contract';
 // ---- React layer -----------------------------------------------------------
+export type { BridgeKitProviderProps } from './react/hooks';
 export {
+  BridgeKitProvider,
   BridgeScopeProvider,
   useBridge,
   useBridgeReady,
@@ -21,6 +23,7 @@ export type { BridgeCallOpts } from './runtime/bridgekit';
 // ---- Runtime ---------------------------------------------------------------
 export { BridgeKitJs, getAmbientScope, setAmbientScope } from './runtime/bridgekit';
 export { getDefaultBridgeKit } from './runtime/defaultInstance';
+export type { FireDroppedEvent, FireDroppedListener } from './runtime/diagnostics';
 export { diagnostics, setBridgeKitDevTracing } from './runtime/diagnostics';
 export { LoopbackTransport } from './runtime/loopbackTransport';
 export type { Binding } from './runtime/registry';

@@ -9,6 +9,9 @@
     },
     "android": {
       "package": "com.bridgekit.expobrownfield"
-    }
+    },
+    "plugins": [
+      "@gamitolab/bridgekit"
+    ]
   }
 }

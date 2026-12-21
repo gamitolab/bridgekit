@@ -1,0 +1,106 @@
+name: iOS Nitro
+
+# Compiles the iOS Nitro transport (packages/core/ios/nitro, the BridgeKitNitro
+# pod) against real NitroModules and React Native, and runs its XCTests
+# (ios/__tests__/AnyMapCodecTests.swift) on a simulator. This is the only job
+# that compiles ios/nitro: the `swift` job in ci-baseline.yml typechecks the pure
+# Swift engine without pods, and ios-facade.yml archives the Nitro-free engine.
+#
+# It runs `pod install` in apps/example/ios plus an `xcodebuild test`, which
+# takes several minutes on macOS, so on pull requests it runs only when an input
+# of that build changes (same style as ios-facade.yml). A PR that touches none of
+# these paths cannot change what this job compiles. Releases of core call it
+# unconditionally through workflow_call, so nothing ships with an uncompiled
+# transport even if a path below is missing from the list.
+on:
+  pull_request:
+    paths:
+      - 'packages/core/ios/**'
+      - 'packages/core/BridgeKitNitro.podspec'
+      - 'packages/core/nitrogen/generated/ios/**'
+      - 'packages/core/nitro.json'
+      - 'packages/core/scripts/bridgekit_runtime_mode.rb'
+      - 'packages/core/scripts/cocoapods_inject_public_runtime.rb'
+      - 'packages/core/scripts/ios-nitro-tests.sh'
+      - 'apps/example/ios/Podfile'
+      - 'apps/example/ios/Podfile.lock'
+      - 'apps/example/package.json'
+      # React Native / NitroModules version bumps change what the pod compiles against.
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/ios-nitro.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/core/ios/**'
+      - 'packages/core/BridgeKitNitro.podspec'
+      - 'packages/core/nitrogen/generated/ios/**'
+      - 'packages/core/nitro.json'
+      - 'packages/core/scripts/bridgekit_runtime_mode.rb'
+      - 'packages/core/scripts/cocoapods_inject_public_runtime.rb'
+      - 'packages/core/scripts/ios-nitro-tests.sh'
+      - 'apps/example/ios/Podfile'
+      - 'apps/example/ios/Podfile.lock'
+      - 'apps/example/package.json'
+      # React Native / NitroModules version bumps change what the pod compiles against.
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/ios-nitro.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (release.yml passes the release commit)'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+
+concurrency:
+  group: ios-nitro-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 22.15.0
+
+jobs:
+  ios-nitro:
+    name: Build BridgeKitNitro + run Nitro-layer XCTests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Report toolchain
+        run: |
+          xcodebuild -version
+          swiftc --version
+          pod --version
+          xcrun simctl list devices available | grep -E 'iPhone' | head -5
+
+      # pod install (BRIDGEKIT_NITRO_TESTS=1, static frameworks) + xcodebuild
+      # test of the BridgeKitNitro-Unit-NitroTests scheme. Building the test
+      # host compiles every file in ios/nitro.
+      - name: Build BridgeKitNitro and run its XCTests
+        run: bash packages/core/scripts/ios-nitro-tests.sh "$RUNNER_TEMP/ios-nitro-dd"
+
+      - name: Upload xcresult on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-nitro-xcresult
+          path: ${{ runner.temp }}/ios-nitro-dd/Logs/Test
+          if-no-files-found: ignore
+          retention-days: 7

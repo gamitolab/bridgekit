@@ -3,13 +3,14 @@
 // Second copy throws in dev / warns in prod.
 // ---------------------------------------------------------------------------
 
+import { registerDefaultInstance } from '../contract/runtimeAccess';
 import { BridgeKitJs } from './bridgekit';
 import { isBridgeKitDev } from './env';
 import { LoopbackTransport } from './loopbackTransport';
 
 const REGISTRY_SYMBOL = Symbol.for('com.bridgekit.registry');
 // Must match the version in packages/core/package.json.
-const PACKAGE_VERSION = '0.3.0-alpha.5';
+const PACKAGE_VERSION = '0.3.0-alpha.6';
 
 interface GlobalRegistry {
   instance: BridgeKitJs;
@@ -52,3 +53,7 @@ export function getDefaultBridgeKit(): BridgeKitJs {
   _default = instance;
   return _default;
 }
+
+// Contract.getState() without a bridgekit argument resolves this instance through
+// runtimeAccess: loading the runtime entry is what makes it available.
+registerDefaultInstance(getDefaultBridgeKit);

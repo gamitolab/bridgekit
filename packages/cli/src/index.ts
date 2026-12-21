@@ -3,17 +3,36 @@
 // src/index.ts — `bridgekit` entry point
 // ---------------------------------------------------------------------------
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { glob } from 'node:fs/promises';
 import path from 'node:path';
 import { checkDrift, listPrunableGeneratedOrphans } from './check.js';
 import { CliError } from './cliError.js';
+import { runCompat } from './compat.js';
+import type { EmitResult } from './emit/assemble.js';
 import { resolveContractNames } from './emit/assemble.js';
-import { contractIdToPackage, emitKotlinContract } from './emit/kotlin.js';
-import { emitSwiftContract } from './emit/swift.js';
+import {
+  contractIdToPackage,
+  emitKotlinContract,
+  findKotlinTypeCollisions,
+  type KotlinEmitResult,
+} from './emit/kotlin.js';
+import {
+  emitSwiftContract,
+  findSwiftNameCollisions,
+  formatSwiftNameCollisions,
+} from './emit/swift.js';
 import type { RawContractToken } from './load.js';
 import { loadContractsFromFile } from './load.js';
-import { buildLock, type LockFile, readLock, writeLock } from './lock.js';
+import { bridgekitCliVersion, buildLock, type LockFile, readLock, writeLock } from './lock.js';
 import { dim, ok, warn } from './theme.js';
 
 // ---- help ------------------------------------------------------------------
@@ -27,15 +46,23 @@ function printHelp(): void {
       '',
       'Subcommands',
       '  generate    Emit Kotlin/Swift files from contract definitions',
+      '  compat      Compare two bridgekit.lock files and classify each change',
       '',
       'Options (generate)',
       '  --contracts <glob>    Glob for contract files (default: **/*.contract.ts)',
       '  --out-dir <path>      Output directory (default: bridgekit/generated)',
       '  --package <pkg>       Kotlin package override (default: derived from contract id)',
-      '  --check               Diff against out-dir instead of writing; exit 1 on drift',
+      '  --check               Diff against out-dir (and the --into mirror) instead of writing; exit 1 on drift',
       '  --into <path>         Mirror output to this path after generating',
       '  --platform <k|s>      Target platform: kotlin (default) or swift',
       '  --module <Name>       Swift import module (default: BridgeKit)',
+      '  --swift-access <lvl>  Swift access level: internal (default), public or package',
+      '  --header <text|@file> Text placed right after the generated marker line of every file',
+      '  --footer <text|@file> Text placed after the last line of every file',
+      '',
+      'Usage (compat)',
+      '  bridgekit compat <old.lock> <new.lock> [--json]',
+      '  Exit 0: no breaking change. Exit 1: something is breaking. Exit 2: unreadable lock.',
       '',
       'Examples',
       '  bridgekit generate',
@@ -43,6 +70,7 @@ function printHelp(): void {
       '  bridgekit generate --check',
       '  bridgekit generate --platform swift --out-dir ios/bridgekit',
       '  bridgekit generate --into ../Android.Application/features/lia/bridgekit',
+      '  bridgekit compat host-1.4.0/bridgekit.lock android/bridgekit/bridgekit.lock',
       '',
     ].join('\n'),
   );
@@ -58,9 +86,25 @@ interface BridgekitOptions {
   into?: string;
   platform: 'kotlin' | 'swift';
   moduleName: string;
+  swiftAccess?: SwiftAccessOption;
+  header?: string;
+  footer?: string;
 }
 
-function parseArgs(args: string[]): BridgekitOptions {
+type SwiftAccessOption = 'internal' | 'public' | 'package';
+const SWIFT_ACCESS_LEVELS: readonly SwiftAccessOption[] = ['internal', 'public', 'package'];
+
+/** `--header`/`--footer` value: literal text, or `@path` read relative to cwd (final newline dropped). */
+function readTextOption(value: string, option: string, cwd: string): string {
+  if (!value.startsWith('@')) return value;
+  const filePath = path.resolve(cwd, value.slice(1));
+  if (!existsSync(filePath)) {
+    throw new CliError(`${option} file not found: ${filePath}`);
+  }
+  return readFileSync(filePath, 'utf8').replace(/\r?\n$/, '');
+}
+
+function parseArgs(args: string[], cwd: string): BridgekitOptions {
   const opts: BridgekitOptions = {
     contracts: '**/*.contract.ts',
     outDir: 'bridgekit/generated',
@@ -104,11 +148,33 @@ function parseArgs(args: string[]): BridgekitOptions {
         opts.moduleName = readOptionValue(args, i, '--module');
         i++;
         break;
+      case '--swift-access': {
+        const level = readOptionValue(args, i, '--swift-access');
+        i++;
+        if (!(SWIFT_ACCESS_LEVELS as readonly string[]).includes(level)) {
+          throw new CliError(
+            `--swift-access must be 'internal', 'public' or 'package', got: ${level}`,
+          );
+        }
+        opts.swiftAccess = level as SwiftAccessOption;
+        break;
+      }
+      case '--header':
+        opts.header = readTextOption(readOptionValue(args, i, '--header'), '--header', cwd);
+        i++;
+        break;
+      case '--footer':
+        opts.footer = readTextOption(readOptionValue(args, i, '--footer'), '--footer', cwd);
+        i++;
+        break;
       default:
         throw new CliError(`Unknown option: ${arg}`);
     }
   }
 
+  if (opts.swiftAccess !== undefined && opts.platform !== 'swift') {
+    throw new CliError('--swift-access applies only to --platform swift');
+  }
   return opts;
 }
 
@@ -176,6 +242,68 @@ function pruneGeneratedOrphans(
   return removed;
 }
 
+/**
+ * Emit Kotlin for every contract and fail before anything is written (or checked)
+ * when two generated types share a name in one package or shadow a Kotlin type the
+ * generated code uses (B-30). Existing names are never changed.
+ */
+function emitKotlinWithCollisionCheck(
+  tokens: RawContractToken[],
+  contractNames: Map<string, string>,
+  opts: BridgekitOptions,
+): KotlinEmitResult[] {
+  const results = tokens.map((token) =>
+    emitKotlinContract(
+      token,
+      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
+      contractNames.get(token.descriptor.id),
+      { header: opts.header, footer: opts.footer },
+    ),
+  );
+  const report = findKotlinTypeCollisions(results);
+  for (const warning of report.warnings) {
+    process.stderr.write(warn(`Warning: ${warning}\n`));
+  }
+  if (report.errors.length > 0) {
+    throw new CliError(
+      `Generated Kotlin type names collide:\n${report.errors.map((e) => `  ${e}`).join('\n')}`,
+    );
+  }
+  return results;
+}
+
+/**
+ * Swift counterpart of emitKotlinWithCollisionCheck: every contract written to one
+ * Swift output is checked together, with the same class names the emitter gets,
+ * and generation fails before anything is written or checked.
+ */
+function emitSwiftWithCollisionCheck(
+  tokens: RawContractToken[],
+  contractNames: Map<string, string>,
+  opts: BridgekitOptions,
+): EmitResult[] {
+  const collisions = findSwiftNameCollisions(
+    tokens.map((token) => ({ token, className: contractNames.get(token.descriptor.id) })),
+  );
+  if (collisions.length > 0) {
+    throw new CliError(formatSwiftNameCollisions(collisions));
+  }
+  return tokens.map((token) =>
+    emitSwiftContract(
+      token,
+      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
+      contractNames.get(token.descriptor.id),
+      opts.moduleName,
+      {
+        accessLevel: opts.swiftAccess,
+        header: opts.header,
+        footer: opts.footer,
+        generatorVersion: bridgekitCliVersion(),
+      },
+    ),
+  );
+}
+
 async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number> {
   // Validate --into if provided
   if (opts.into !== undefined) {
@@ -200,7 +328,7 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
   const tokens: RawContractToken[] = [];
 
   for (const file of contractFiles) {
-    const fileTokens = await loadContractsFromFile(file);
+    const fileTokens = await loadContractsFromFile(file, { projectRoot: cwd });
     tokens.push(...fileTokens);
   }
 
@@ -217,22 +345,10 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
 
   // Emit contracts (Kotlin or Swift)
   const contractNames = resolveContractNames(tokens.map((token) => token.descriptor.id));
-  const emitResults = tokens.map((token) => {
-    const className = contractNames.get(token.descriptor.id);
-    if (opts.platform === 'swift') {
-      return emitSwiftContract(
-        token,
-        contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
-        className,
-        opts.moduleName,
-      );
-    }
-    return emitKotlinContract(
-      token,
-      contractIdToPackage(token.descriptor.id, opts.kotlinPackage),
-      className,
-    );
-  });
+  const emitResults =
+    opts.platform === 'swift'
+      ? emitSwiftWithCollisionCheck(tokens, contractNames, opts)
+      : emitKotlinWithCollisionCheck(tokens, contractNames, opts);
 
   // Build lock
   const lock = buildLock(tokens, opts.platform);
@@ -240,9 +356,16 @@ async function runGenerate(opts: BridgekitOptions, cwd: string): Promise<number>
   const previousLock = readLock(outDir);
   const previousGeneratedFiles = generatedFileNamesFromLock(previousLock, opts.platform);
 
-  // --check mode: diff and exit
+  // --check mode: diff and exit. With --into, the mirror is verified too: it is
+  // what the host app actually compiles, so a stale mirror is drift.
   if (opts.check) {
     const diffs = checkDrift(emitResults, lock, outDir);
+    if (opts.into !== undefined) {
+      const intoPath = path.resolve(cwd, opts.into);
+      for (const d of checkDrift(emitResults, lock, intoPath)) {
+        diffs.push({ file: `${intoPath}: ${d.file}`, reason: d.reason });
+      }
+    }
     if (diffs.length === 0) {
       process.stdout.write(ok('No drift detected. Contract bindings are up to date.\n'));
       return 0;
@@ -312,8 +435,16 @@ export async function runBridgekitCommand(args: string[]): Promise<number> {
       printHelp();
       return 0;
     }
-    const opts = parseArgs(rest);
+    const opts = parseArgs(rest, process.cwd());
     return runGenerate(opts, process.cwd());
+  }
+
+  if (subcommand === 'compat') {
+    if (rest.includes('--help') || rest.includes('-h')) {
+      printHelp();
+      return 0;
+    }
+    return runCompat(rest);
   }
 
   throw new CliError(`Unknown bridgekit subcommand: ${subcommand}`);

@@ -57,7 +57,7 @@ export function useDemoState() {
 
   // Single snapshot call — destructure methods, streams AND state handles together
   // to avoid two separate buildSnapshot() calls that could produce mismatched mirrors.
-  const { ping, increment, say, ticker, echoes, state: hostState } = useDemoHost();
+  const { ping, increment, say, echoNulls, lastNote, flags, ticker, echoes, state: hostState } = useDemoHost();
   // counterHandle: StateHandle<number> from the same snapshot as increment/ping/ticker.
   const counterHandle = hostState.counter;
   const { getMotto, greet, state: localhostState } = useLocalhost();
@@ -69,6 +69,13 @@ export function useDemoState() {
   const [pingMessage, setPingMessage] = useState('hello from RN');
   const [pingResult, setPingResult] = useState('—');
   const [pinging, setPinging] = useState(false);
+
+  // Nested-null round trip (JS → native params and native → JS result)
+  const [nullsResult, setNullsResult] = useState('—');
+  // Top-level nullable Sync result (native returns nil)
+  const [syncNullResult, setSyncNullResult] = useState('—');
+  // Boolean-bearing Sync result
+  const [flagsResult, setFlagsResult] = useState('—');
 
   // Counter
   const [counterValue, setCounterValue] = useState<number>(counterHandle.get());
@@ -97,6 +104,32 @@ export function useDemoState() {
   const moodIdxRef = useRef(0);
 
   // ---- Effects: subscriptions & one-time loads ----------------------------
+
+  // Nested-null round trip on mount: a null inside an object and inside an
+  // array go to native, and native sends them back with one more null.
+  useEffect(() => {
+    echoNulls({ inner: { label: 'nested-null', note: null }, items: [1, null, 3] })
+      .then((r) => {
+        const note = r.echoed.inner.note === null ? 'null' : JSON.stringify(r.echoed.inner.note);
+        setNullsResult(
+          `note=${note} items=${JSON.stringify(r.echoed.items)} nullsReceived=${r.nullsReceived}`,
+        );
+      })
+      .catch((err) => setNullsResult(`Error: ${String(err)}`));
+    try {
+      const note = lastNote();
+      setSyncNullResult(note === null ? 'null' : `unexpected ${JSON.stringify(note)}`);
+    } catch (err) {
+      setSyncNullResult(`Error: ${String(err)}`);
+    }
+    try {
+      const f = flags();
+      setFlagsResult(`on=${String(f.on)} off=${String(f.off)}`);
+    } catch (err) {
+      setFlagsResult(`Error: ${String(err)}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Counter subscription
   useEffect(() => {
@@ -238,6 +271,10 @@ export function useDemoState() {
     pingMessage,
     setPingMessage,
     handlePing,
+    // Nested nulls
+    nullsResult,
+    syncNullResult,
+    flagsResult,
     // Counter
     counterValue,
     handleIncrement,

@@ -24,11 +24,42 @@ import {
 // Re-export schemaNeedsCodec — portable, same for Kotlin and Swift.
 export { schemaNeedsCodec };
 
+// JS encodes an explicit null. It reaches a generated decoder as a present key
+// holding nil (`raw[k] == nil` is false for a `[String: Any?]`), as NSNull (values
+// that crossed the NSDictionary seam), as a nil boxed in `Any`, or as an absent key.
+// Every one of those must decode as nil for a nullable/optional slot (B-02).
+const NULL_HELPER_KEY = '#isBridgeNull';
+// Public API, metatype checks only: `Mirror` is built just for a value whose
+// dynamic type is ExpressibleByNilLiteral, which among bridge values means a boxed
+// Optional (`value is NSNull` and an unconditional Mirror were about 10x slower).
+const NULL_HELPER_FN = `static func isBridgeNull(_ value: Any?) -> Bool {
+    guard let value = value else { return true }
+    if let objectType = type(of: value) as? AnyClass { return objectType is NSNull.Type }
+    guard type(of: value) is ExpressibleByNilLiteral.Type else { return false }
+    guard let wrapped = Mirror(reflecting: value).children.first else { return true }
+    return isBridgeNull(wrapped.value)
+}`;
+
+// t.binary() travels as standard Base64. Every platform emits it padded and
+// accepts it padded or unpadded; Foundation's Data(base64Encoded:) rejects a
+// missing pad, so restore it first. Input that already carries '=' is passed
+// as is (the pad count must then be right), a length of 4n+1 is never valid,
+// and characters outside the alphabet still fail.
+const BASE64_HELPER_KEY = '#decodeBridgeBase64';
+const BASE64_HELPER_FN = `static func decodeBridgeBase64(_ string: String) -> Data? {
+    if string.contains("=") { return Data(base64Encoded: string) }
+    let remainder = string.utf8.count % 4
+    if remainder == 1 { return nil }
+    let padding = remainder == 0 ? "" : String(repeating: "=", count: 4 - remainder)
+    return Data(base64Encoded: string + padding)
+}`;
+
 export class SwiftCodecWalker {
   private readonly emitter: SwiftTypeEmitter;
   private readonly className: string;
   private readonly register: (fn: string) => void;
   private readonly registered: Set<string>;
+  private pathVarCount = 0;
 
   constructor(
     emitter: SwiftTypeEmitter,
@@ -40,6 +71,30 @@ export class SwiftCodecWalker {
     this.className = className;
     this.register = register;
     this.registered = registered;
+  }
+
+  /** Null test for a nullable/optional slot; emits the helper once per contract. */
+  private isNull(raw: string): string {
+    if (!this.registered.has(NULL_HELPER_KEY)) {
+      this.registered.add(NULL_HELPER_KEY);
+      this.register(NULL_HELPER_FN);
+    }
+    return `${this.className}Codecs.isBridgeNull(${raw})`;
+  }
+
+  /** `Data?` from a Base64 string expression, padded or unpadded. */
+  private base64Data(stringExpr: string): string {
+    if (!this.registered.has(BASE64_HELPER_KEY)) {
+      this.registered.add(BASE64_HELPER_KEY);
+      this.register(BASE64_HELPER_FN);
+    }
+    return `${this.className}Codecs.decodeBridgeBase64(${stringExpr})`;
+  }
+
+  /** A fresh name for an element path, so nested closures never shadow one. */
+  private nextPathVar(): string {
+    this.pathVarCount += 1;
+    return `path${this.pathVarCount}`;
   }
 
   private typeName(node: SchemaNode, ctxName: string): string {
@@ -95,7 +150,7 @@ export class SwiftCodecWalker {
       case 'int64':
         return `try Int64((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Int64", actualValue: ${expr})) ?? bridgeKitThrow(path: "result", expectedType: "Int64", actualValue: ${expr})`;
       case 'binary':
-        return `try (Data(base64Encoded: try ((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`;
+        return `try (${this.base64Data(`try ((${expr} as? String) ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`)} ?? bridgeKitThrow(path: "result", expectedType: "Data", actualValue: ${expr}))`;
       default:
         return this.decodeExpr(expr, node, ctxName, 'result');
     }
@@ -191,7 +246,7 @@ export class SwiftCodecWalker {
       case 'optional':
       case 'nullable': {
         const inner = (node as OptionalNode | NullableNode).inner;
-        return `${raw} == nil ? nil : ${this.decodeExprAtPath(raw, inner, ctxName, pathExpr)}`;
+        return `${this.isNull(raw)} ? nil : ${this.decodeExprAtPath(raw, inner, ctxName, pathExpr)}`;
       }
 
       case 'literals': {
@@ -199,28 +254,25 @@ export class SwiftCodecWalker {
         return `try (${typeName}(rawValue: (${raw} as? String) ?? ${decodeFailure(typeName)}) ?? ${decodeFailure(typeName)})`;
       }
 
+      // Array and record closures state their signature and bind the element
+      // path first. Left to inference, a nested collection became one expression
+      // that swiftc gave up on ("unable to type-check in reasonable time").
       case 'array': {
         const item = (node as ArrayNode).item;
         const itemCtx = `${ctxName}Item`;
-        const itemExpr = this.decodeExprAtPath(
-          'item',
-          item,
-          itemCtx,
-          `(${pathExpr}) + "[\\(index)]"`,
-        );
-        return `try ((${raw} as? [Any?]) ?? ${decodeFailure('Array')}).enumerated().map { index, item in ${itemExpr} }`;
+        const itemType = this.emitter.emit(item, itemCtx).typeName;
+        const pathVar = this.nextPathVar();
+        const itemExpr = this.decodeExprAtPath('item', item, itemCtx, pathVar);
+        return `try ((${raw} as? [Any?]) ?? ${decodeFailure('Array')}).enumerated().map { (pair: (offset: Int, element: Any?)) throws -> ${itemType} in let item: Any? = pair.element; let ${pathVar}: String = (${pathExpr}) + "[\\(pair.offset)]"; return ${itemExpr} }`;
       }
 
       case 'record': {
         const value = (node as RecordNode).value;
         const valueCtx = `${ctxName}Value`;
-        const valExpr = this.decodeExprAtPath(
-          'entry.value',
-          value,
-          valueCtx,
-          `(${pathExpr}) + "." + entry.key`,
-        );
-        const mapExpr = `try ((${raw} as? [String: Any?]) ?? ${decodeFailure('Dictionary')}).map { entry in (entry.key, ${valExpr}) }`;
+        const valueType = this.emitter.emit(value, valueCtx).typeName;
+        const pathVar = this.nextPathVar();
+        const valExpr = this.decodeExprAtPath('entry.value', value, valueCtx, pathVar);
+        const mapExpr = `try ((${raw} as? [String: Any?]) ?? ${decodeFailure('Dictionary')}).map { (entry: (key: String, value: Any?)) throws -> (String, ${valueType}) in let ${pathVar}: String = (${pathExpr}) + "." + entry.key; return (entry.key, ${valExpr}) }`;
         return `Dictionary(uniqueKeysWithValues: ${mapExpr})`;
       }
 
@@ -231,7 +283,7 @@ export class SwiftCodecWalker {
         return `try Date(timeIntervalSince1970: Double((${raw} as? Int64) ?? Int64(try ((${raw} as? Double) ?? ${decodeFailure('Date')}))) / 1000.0)`;
 
       case 'binary':
-        return `try (Data(base64Encoded: try ((${raw} as? String) ?? ${decodeFailure('Data')})) ?? ${decodeFailure('Data')})`;
+        return `try (${this.base64Data(`try ((${raw} as? String) ?? ${decodeFailure('Data')})`)} ?? ${decodeFailure('Data')})`;
 
       case 'enum': {
         const typeName = this.typeName(node, ctxName);
@@ -316,7 +368,7 @@ export class SwiftCodecWalker {
       const fieldPath = `path.isEmpty ? ${swiftStringLiteral(fieldName)} : path + ${swiftStringLiteral(`.${fieldName}`)}`;
       const escapedParamName = escapeSwiftIdentifier(fieldName);
       const decodeCall = isNullable
-        ? `raw[${swiftStringLiteral(fieldName)}] == nil ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
+        ? `${this.isNull(rawExpr)} ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
         : this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath);
       fieldDecodes.push(`        ${escapedParamName}: ${decodeCall}`);
     }
@@ -377,7 +429,7 @@ export class SwiftCodecWalker {
           const rawExpr = `raw[${swiftStringLiteral(f)}] as Any?`;
           const fieldPath = `path.isEmpty ? ${swiftStringLiteral(f)} : path + ${swiftStringLiteral(`.${f}`)}`;
           const decodeCall = isNullable
-            ? `raw[${swiftStringLiteral(f)}] == nil ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
+            ? `${this.isNull(rawExpr)} ? nil : (${this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath)})`
             : this.decodeExprAtPath(rawExpr, inner, fieldCtx, fieldPath);
           return `${escapeSwiftIdentifier(f)}: ${decodeCall}`;
         });

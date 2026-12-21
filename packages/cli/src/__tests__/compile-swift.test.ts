@@ -1,330 +1,33 @@
-import { spawnSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-
-const describeOnMac = process.platform === 'darwin' ? describe : describe.skip;
-
-const cliRoot = process.cwd();
-const repoRoot = path.resolve(cliRoot, '../..');
-const cliEntry = path.join(cliRoot, 'dist/index.js');
-const swiftFrameworkDir = path.join(
-  repoRoot,
-  'packages/core/ios-facade/ios-arm64_x86_64-simulator',
-);
-const fixturesDir = path.join(cliRoot, 'src/__tests__/fixtures');
-
-function ensureBuiltCli(): void {
-  if (!existsSync(cliEntry)) {
-    throw new Error(
-      `CLI dist entry is missing. Run pnpm --filter @gamitolab/bridgekit-cli build before compiler harness tests: ${cliEntry}`,
-    );
-  }
-}
-
-function makeWorkspace(name: string): string {
-  const parent = path.join(cliRoot, 'build/compile-swift');
-  mkdirSync(parent, { recursive: true });
-  return mkdtempSync(path.join(parent, `${name}-`));
-}
-
-function generateSwift(contractFiles: Record<string, string>, name: string): string {
-  ensureBuiltCli();
-  const workspace = makeWorkspace(name);
-  const contractsDir = path.join(workspace, 'contracts');
-  const outDir = path.join(workspace, 'generated');
-  mkdirSync(contractsDir, { recursive: true });
-
-  for (const [fileName, source] of Object.entries(contractFiles)) {
-    writeFileSync(path.join(contractsDir, fileName), source, 'utf8');
-  }
-
-  const result = spawnSync(
-    process.execPath,
-    [
-      cliEntry,
-      'generate',
-      '--contracts',
-      'contracts/*.contract.ts',
-      '--out-dir',
-      outDir,
-      '--platform',
-      'swift',
-    ],
-    { cwd: workspace, encoding: 'utf8' },
-  );
-
-  if (result.status !== 0) {
-    throw new Error(
-      `Swift fixture generation failed (${result.status}):\n${result.stdout}\n${result.stderr}`,
-    );
-  }
-
-  return outDir;
-}
-
-function generatedSwiftFiles(outDir: string): string[] {
-  return readdirSync(outDir)
-    .filter((fileName) => fileName.endsWith('.swift'))
-    .map((fileName) => path.join(outDir, fileName));
-}
-
-function simulatorSdkPath(): string {
-  const result = spawnSync('/usr/bin/xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], {
-    encoding: 'utf8',
-  });
-
-  if (result.status !== 0) {
-    throw new Error(
-      `xcrun iphonesimulator SDK lookup failed (${result.status}):\n${result.stderr}`,
-    );
-  }
-
-  return result.stdout.trim();
-}
-
-// Swift 5 / default-language typecheck. Structurally blind to #RegionIsolation
-// (SIL/codegen only). Keep these sites as typecheck: they prove syntax and
-// API-shape errors. Swift 6 region isolation is gated by
-// swiftcCompileSwift6MainActor via expectSwift5AndSwift6MainActor.
-// Other call sites (CLI-01/03/04, known-bad) do not need -c -wmo unless they
-// grow State/stream pumps; known-good and N0c already go through the Swift 6 compile gate.
-function swiftcTypecheck(filePath: string) {
-  return spawnSync(
-    '/usr/bin/swiftc',
-    [
-      '-typecheck',
-      filePath,
-      '-sdk',
-      simulatorSdkPath(),
-      '-target',
-      'arm64-apple-ios15.0-simulator',
-      '-F',
-      swiftFrameworkDir,
-      '-framework',
-      'BridgeKit',
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-}
-
-function swiftcCompileSwift6MainActor(filePath: string) {
-  // Region-isolation diagnostics (#RegionIsolation) are SIL/codegen-only.
-  // `-typecheck` is a false negative for the Swift 6 MainActor gate.
-  const objectPath = filePath.replace(/\.swift$/, '.o');
-  return spawnSync(
-    '/usr/bin/swiftc',
-    [
-      '-c',
-      '-wmo',
-      '-swift-version',
-      '6',
-      '-strict-concurrency=complete',
-      '-default-isolation=MainActor',
-      filePath,
-      '-sdk',
-      simulatorSdkPath(),
-      '-target',
-      'arm64-apple-ios15.0-simulator',
-      '-o',
-      objectPath,
-    ],
-    { cwd: repoRoot, encoding: 'utf8' },
-  );
-}
-
-function writeGeneratedWithRuntimeStubs(generatedPath: string, destPath: string): void {
-  const generated = readFileSync(generatedPath, 'utf8').replace(/^import BridgeKit\n/m, '');
-  writeFileSync(destPath, `${swiftBridgeKitStubs()}\n${generated}`, 'utf8');
-}
-
-function expectSwift5AndSwift6MainActor(generatedPath: string): void {
-  const swift5 = swiftcTypecheck(generatedPath);
-  expect(swift5.status).toBe(0);
-
-  const workspace = makeWorkspace('swift6-mainactor');
-  const combined = path.join(workspace, 'GeneratedWithStubs.swift');
-  writeGeneratedWithRuntimeStubs(generatedPath, combined);
-  const swift6 = swiftcCompileSwift6MainActor(combined);
-  if (swift6.status !== 0) {
-    throw new Error(
-      `Swift 6 + MainActor compile failed (${swift6.status}):\n${swift6.stdout}\n${swift6.stderr}`,
-    );
-  }
-  expect(swift6.status).toBe(0);
-}
-
-function swiftcExecutable(sourcePath: string, outputPath: string) {
-  return spawnSync('/usr/bin/swiftc', ['-parse-as-library', sourcePath, '-o', outputPath], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-}
-
-// Inlined verbatim into the harness stubs below. A hand-written copy of this
-// surface silently drifted once: the emitter moved to
-// bridgeKitThrow(path:expectedType:actualValue:) and bridgeKitReportDecodeError
-// while the stub still declared only the field: overload, so the harness
-// typechecked generated code against an API the runtime no longer matched.
-// Reading the shipped source makes that class of drift impossible.
-const decodeErrorSourcePath = path.join(
-  repoRoot,
-  'packages/core/ios/runtime/BridgeKitDecodeError.swift',
-);
-
-function swift6NonisolatedRuntimeHelpers(src: string): string {
-  return src
-    .replaceAll(
-      'public struct BridgeKitDecodeError',
-      'nonisolated public struct BridgeKitDecodeError',
-    )
-    .replaceAll('@inline(__always)\npublic func ', '@inline(__always)\nnonisolated public func ')
-    .replaceAll('\npublic func ', '\nnonisolated public func ');
-}
-
-function swiftBridgeKitStubs(): string {
-  const decodeErrorSource = readFileSync(decodeErrorSourcePath, 'utf8');
-  return `
-import Foundation
-
-#if swift(>=6.0)
-${swift6NonisolatedRuntimeHelpers(decodeErrorSource)}
-#else
-${decodeErrorSource}
-#endif
-
-#if swift(>=6.0)
-nonisolated public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#else
-public enum BridgeValue<T> {
-    case available(T)
-    case initial(T)
-    case replacing(T?)
-    case unprovided(T?)
-
-    public func remap<U>(_ transform: (T) -> U?) -> BridgeValue<U> {
-        switch self {
-        case .available(let value): return transform(value).map(BridgeValue<U>.available) ?? .unprovided(nil)
-        case .initial(let value): return transform(value).map(BridgeValue<U>.initial) ?? .unprovided(nil)
-        case .replacing(let last): return .replacing(last.flatMap(transform))
-        case .unprovided(let last): return .unprovided(last.flatMap(transform))
-        }
-    }
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#else
-public protocol OutboundCaller: AnyObject {
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func fire(member: String, payload: [String: Any?]?)
-    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func state(member: String) -> AsyncStream<BridgeValue<Any?>>
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateStreams() -> [String: AsyncStream<Any?>]
-}
-#else
-public protocol InboundContractAdapter: AnyObject {
-    var stateInitials: [String: Any?] { get }
-    func invoke(member: String, payload: [String: Any?]?) async throws -> Any?
-    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any?
-    func openStream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error>
-    func stateStreams() -> [String: AsyncStream<Any?>]
-}
-#endif
-
-#if swift(>=6.0)
-nonisolated open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    nonisolated public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    nonisolated open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    nonisolated open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#else
-open class BridgeContractDefinition<P, C> {
-    public let id: String
-    public let contractHash: String
-    public let memberHashes: [String: String]
-    public init(id: String, contractHash: String, memberHashes: [String: String]) {
-        self.id = id
-        self.contractHash = contractHash
-        self.memberHashes = memberHashes
-    }
-    open func inbound(_ impl: P) -> InboundContractAdapter { fatalError("override required") }
-    open func outbound(_ caller: OutboundCaller) -> C { fatalError("override required") }
-}
-#endif
-`;
-}
+import {
+  buildHostLikeStubModule,
+  describeOnMac,
+  expectGeneratedProgramRuns,
+  expectHostLikeTypecheck,
+  expectSwift5AndSwift6MainActor,
+  fixturesDir,
+  generatedSwiftFiles,
+  generateSwift,
+  hostLikeTypecheck,
+  swiftcTypecheck,
+} from './swift-harness.js';
 
 function swiftStateRoundTripMain(): string {
   return `
-func oneValue<T>(_ value: T) -> AsyncStream<T> {
-    AsyncStream { cont in
-        cont.yield(value)
-        cont.finish()
-    }
-}
-
 final class StateProvider: CompileStateCompound {
-    let profileValue: Profile
-    init(_ value: Profile) { self.profileValue = value }
-    var large: AsyncStream<Int64> { oneValue(9_007_199_254_740_993) }
-    var initialDate: AsyncStream<Date> { oneValue(Date(timeIntervalSince1970: 1_709_528_767.890)) }
-    var payload: AsyncStream<Data> { oneValue(Data([0, 1, 2, 254, 255])) }
-    var negativeZero: AsyncStream<Double> { oneValue(-0.0) }
-    var positiveZero: AsyncStream<Double> { oneValue(0.0) }
-    var emptyObject: AsyncStream<EmptyObject> { oneValue(EmptyObject()) }
-    var emptyRecord: AsyncStream<[String: String]> { oneValue([:]) }
-    var emptyArray: AsyncStream<[String]> { oneValue([]) }
-    var collections: AsyncStream<Collections> {
-        oneValue(Collections(object: CollectionsObject(), record: [:], array: []))
-    }
-    var profile: AsyncStream<Profile> { oneValue(profileValue) }
+    let large = BridgeState<Int64>(9_007_199_254_740_993)
+    let initialDate = BridgeState(Date(timeIntervalSince1970: 1_709_528_767.890))
+    let payload = BridgeState(Data([0, 1, 2, 254, 255]))
+    let negativeZero = BridgeState<Double>(-0.0)
+    let positiveZero = BridgeState<Double>(0.0)
+    let emptyObject = BridgeState(EmptyObject())
+    let emptyRecord = BridgeState<[String: String]>([:])
+    let emptyArray = BridgeState<[String]>([])
+    let collections = BridgeState(Collections(object: CollectionsObject(), record: [:], array: []))
+    let profile: BridgeState<Profile>
+    init(_ value: Profile) { self.profile = BridgeState(value) }
 }
 
 final class StateCaller: OutboundCaller {
@@ -442,13 +145,12 @@ struct StateRoundTripMain {
             fail("nested collection stateInitials value did not decode")
         }
         require(collections.record.isEmpty && collections.array.isEmpty, "nested collection stateInitials mismatch")
-        guard let stream = adapter.stateStreams()["profile"] else { fail("missing profile state stream") }
+        guard let source = adapter.stateSources()["profile"] else { fail("missing profile state source") }
 
+        // attach() delivers the value the provider holds right now, synchronously.
         var wire: Any? = nil
-        for await item in stream {
-            wire = item
-            break
-        }
+        let token = source.attach { wire = $0 }
+        defer { token.cancel() }
 
         guard let wireMap = wire as? [String: Any?] else {
             fail("state provider must encode compound values to a wire dictionary, got \\(String(describing: wire))")
@@ -473,30 +175,462 @@ struct StateRoundTripMain {
 `;
 }
 
+// B-02: JS encodes an explicit null, which reaches generated Swift decoders as a
+// present key holding nil, as NSNull (seam NSDictionary), or as an absent key.
+// All three must decode as nil at every nesting level the codec walker handles.
+function swiftNestedNullMain(): string {
+  return `
+final class EchoProvider: CompileNestedNull {
+    var received: EchoParams? = nil
+    func echo(_ params: EchoParams) async throws -> EchoResult {
+        received = params
+        let variant: EchoResultVariant
+        switch params.variant {
+        case .filled(let v): variant = .filled(EchoResultVariantFilled(label: v.label))
+        }
+        return EchoResult(
+            top: params.top,
+            opt: params.opt,
+            inner: EchoResultInner(name: params.inner.name),
+            list: params.list,
+            dict: params.dict,
+            pair: EchoResultPair(v0: params.pair.v0, v1: params.pair.v1),
+            variant: variant
+        )
+    }
+}
+
+final class EchoCaller: OutboundCaller {
+    let wire: Any?
+    init(_ wire: Any?) { self.wire = wire }
+    func invoke(member: String, payload: [String: Any?]?) async throws -> Any? { wire }
+    func invokeSync(member: String, payload: [String: Any?]?) throws -> Any? { wire }
+    func fire(member: String, payload: [String: Any?]?) {}
+    func stream(member: String, payload: [String: Any?]?) -> AsyncThrowingStream<Any?, Error> {
+        AsyncThrowingStream { cont in cont.finish() }
+    }
+    func state(member: String) -> AsyncStream<BridgeValue<Any?>> {
+        AsyncStream { cont in cont.finish() }
+    }
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() { fail(message) }
+}
+
+func requireAllNil(
+    top: String?, opt: String?, name: String?, list: [String?], dict: [String: Double?],
+    v0: String?, v1: Double, label: String?, _ context: String
+) {
+    require(top == nil, "\\(context): top must decode as nil")
+    require(opt == nil, "\\(context): opt must decode as nil")
+    require(name == nil, "\\(context): inner.name must decode as nil")
+    require(list == ["a", nil], "\\(context): list must be [a, nil], got \\(list)")
+    require(dict.count == 2 && dict.keys.contains("x") && dict["x"]! == nil, "\\(context): dict.x must be a present nil, got \\(dict)")
+    require(dict["y"]! == 1.0, "\\(context): dict.y must be 1, got \\(dict)")
+    require(v0 == nil && v1 == 2.0, "\\(context): pair must be (nil, 2), got (\\(String(describing: v0)), \\(v1))")
+    require(label == nil, "\\(context): variant.label must decode as nil")
+}
+
+func requireEncodedNestedNil(_ wire: Any?, _ context: String) {
+    guard let map = wire as? [String: Any?] else { fail("\\(context): result is not a dictionary") }
+    guard let list = map["list"] as? [Any?], list.count == 2, list[1] == nil else {
+        fail("\\(context): encoded list must keep a nil slot, got \\(String(describing: map["list"]))")
+    }
+    guard let dict = map["dict"] as? [String: Any?], dict.keys.contains("x"), dict["x"]! == nil else {
+        fail("\\(context): encoded dict must keep a present nil, got \\(String(describing: map["dict"]))")
+    }
+    guard let pair = map["pair"] as? [Any?], pair.count == 2, pair[0] == nil else {
+        fail("\\(context): encoded tuple must keep a nil slot, got \\(String(describing: map["pair"]))")
+    }
+    guard let variant = map["variant"] as? [String: Any?], variant.keys.contains("label"), variant["label"]! == nil else {
+        fail("\\(context): encoded union must keep a present nil field, got \\(String(describing: map["variant"]))")
+    }
+}
+
+func explicitNil() -> [String: Any?] { [
+    "top": nil,
+    "opt": nil,
+    "inner": ["name": nil] as [String: Any?],
+    "list": ["a", nil] as [Any?],
+    "dict": ["x": nil, "y": 1.0] as [String: Any?],
+    "pair": [nil, 2.0] as [Any?],
+    "variant": ["kind": "filled", "label": nil] as [String: Any?],
+] }
+
+func nsNull() -> [String: Any?] { [
+    "top": NSNull(),
+    "opt": NSNull(),
+    "inner": ["name": NSNull()] as [String: Any?],
+    "list": ["a", NSNull()] as [Any?],
+    "dict": ["x": NSNull(), "y": 1.0] as [String: Any?],
+    "pair": [NSNull(), 2.0] as [Any?],
+    "variant": ["kind": "filled", "label": NSNull()] as [String: Any?],
+] }
+
+func absentKeys() -> [String: Any?] { [
+    "inner": [:] as [String: Any?],
+    "list": ["a", nil] as [Any?],
+    "dict": ["x": nil, "y": 1.0] as [String: Any?],
+    "pair": [nil, 2.0] as [Any?],
+    "variant": ["kind": "filled"] as [String: Any?],
+] }
+
+func foundationPayload() -> [String: Any?] {
+    let json = #"{"top":null,"opt":null,"inner":{"name":null},"list":["a",null],"dict":{"x":null,"y":1},"pair":[null,2],"variant":{"kind":"filled","label":null}}"#
+    guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+        fail("fixture JSON did not parse")
+    }
+    return object.mapValues { Optional($0) }
+}
+
+@main
+struct NestedNullMain {
+    static func main() async {
+        let cases: [(String, [String: Any?])] = [
+            ("explicit nil", explicitNil()),
+            ("NSNull", nsNull()),
+            ("absent keys", absentKeys()),
+            ("Foundation JSON", foundationPayload()),
+        ]
+        for (context, payload) in cases {
+            let provider = EchoProvider()
+            let adapter = CompileNestedNullContract().inbound(provider)
+            let wire: Any?
+            do {
+                wire = try await adapter.invoke(member: "echo", payload: payload)
+            } catch {
+                fail("\\(context): inbound decode threw \\(error)")
+            }
+            guard let p = provider.received else { fail("\\(context): provider was not called") }
+            guard case .filled(let pv) = p.variant else { fail("\\(context): wrong variant") }
+            requireAllNil(
+                top: p.top, opt: p.opt, name: p.inner.name, list: p.list, dict: p.dict,
+                v0: p.pair.v0, v1: p.pair.v1, label: pv.label, context
+            )
+            requireEncodedNestedNil(wire, context)
+
+            let client = CompileNestedNullContract().outbound(EchoCaller(payload))
+            let params = EchoParams(
+                inner: EchoParamsInner(), list: [], dict: [:],
+                pair: EchoParamsPair(v0: nil, v1: 0), variant: .filled(EchoParamsVariantFilled())
+            )
+            let r: EchoResult
+            do {
+                r = try await client.echo(params)
+            } catch {
+                fail("\\(context): outbound result decode threw \\(error)")
+            }
+            guard case .filled(let rv) = r.variant else { fail("\\(context): wrong result variant") }
+            requireAllNil(
+                top: r.top, opt: r.opt, name: r.inner.name, list: r.list, dict: r.dict,
+                v0: r.pair.v0, v1: r.pair.v1, label: rv.label, "\\(context) (result)"
+            )
+        }
+    }
+}
+`;
+}
+
+// BridgeState provider: the value held at provide() is what the engine sees
+// first, every later assignment reaches the engine sink synchronously and in
+// order, and a cancelled sink receives nothing more.
+function swiftBridgeStateRunMain(): string {
+  return `
+final class SessionProvider: CompileStateRun {
+    let session = BridgeState(Session(user: "initial", count: 0))
+    let ready = BridgeState(false)
+    var pingOnMain: [Bool] = []
+    func ping() { pingOnMain.append(Thread.isMainThread) }
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() { fail(message) }
+}
+
+final class Wires {
+    var all: [Any?] = []
+}
+
+/// Engine stand-in: calls the adapter from a nonisolated context with the
+/// dispatch the engine would set for the binding.
+final class Pinger: @unchecked Sendable {
+    let adapter: any InboundContractAdapter
+    init(_ adapter: any InboundContractAdapter) { self.adapter = adapter }
+    nonisolated func ping(_ dispatch: BridgeDispatch) async throws {
+        _ = try await BridgeDispatchContext.$current.withValue(dispatch) {
+            try await adapter.invoke(member: "ping", payload: nil)
+        }
+    }
+}
+
+func user(_ wire: Any?) -> String? { (wire as? [String: Any?])?["user"] as? String }
+
+@main
+struct StateRunMain {
+    static func main() async {
+        let provider = SessionProvider()
+        provider.session.value = Session(user: "before-provide", count: 1)
+
+        let adapter = CompileStateRunContract().inbound(provider)
+        guard let session = adapter.stateSources()["session"] else { fail("missing session source") }
+        guard let ready = adapter.stateSources()["ready"] else { fail("missing ready source") }
+
+        let wires = Wires()
+        let token = session.attach { wires.all.append($0) }
+        require(wires.all.count == 1, "attach must deliver the current value synchronously")
+        require(user(wires.all[0]) == "before-provide", "an assignment before provide() was lost")
+
+        provider.session.update { $0.count += 1; $0.user = "updated" }
+        provider.session.value = Session(user: "last", count: 9)
+        require(wires.all.count == 3, "assignments must reach the sink inside the setter")
+        require(user(wires.all[1]) == "updated" && user(wires.all[2]) == "last", "out of order")
+        require((wires.all[2] as? [String: Any?])?["count"] as? Double == 9
+            || (wires.all[2] as? [String: Any?])?["count"] as? Int == 9, "count not encoded")
+
+        let flags = Wires()
+        let readyToken = ready.attach { flags.all.append($0) }
+        provider.ready.value = false
+        provider.ready.value = true
+        require(flags.all.map { $0 as? Bool } == [false, true], "Equatable values conflate equal assignments")
+        readyToken.cancel()
+
+        token.cancel()
+        provider.session.value = Session(user: "after-cancel", count: 0)
+        require(wires.all.count == 3, "a cancelled sink must not receive values")
+
+        // Generated fire calls go through bridgeKitDispatch: inline for .engine,
+        // on the main thread when the engine marks the call as .main.
+        do {
+            let pinger = Pinger(adapter)
+            try await pinger.ping(.engine)
+            try await pinger.ping(.main)
+        } catch {
+            fail("ping threw \\(error)")
+        }
+        require(provider.pingOnMain == [false, true], "fire dispatch: got \\(provider.pingOnMain)")
+
+        var iterator = provider.session.values.makeAsyncIterator()
+        let current = await iterator.next()
+        require(current?.user == "after-cancel", "values must start with the current value")
+    }
+}
+`;
+}
+
+// Generated value types are Equatable when every member is, so a BridgeState
+// holding one conflates an equal re-assignment, as a Kotlin data class held in a
+// MutableStateFlow does. Types holding t.json() (Any?) stay non-Equatable and
+// publish every assignment: no hand-written == is emitted for them.
+function swiftEquatableStateMain(): string {
+  return `
+final class EqProvider: CompileStateEquatable {
+    let profile = BridgeState(EqProvider.make("a"))
+    static func make(_ id: String) -> Profile {
+        Profile(
+            id: id, tags: ["t"], score: nil, when: Date(timeIntervalSince1970: 1),
+            mode: .on, level: .high, big: 5,
+            status: .active(ProfileStatusActive(since: Date(timeIntervalSince1970: 2))),
+            pair: ProfilePair(v0: "p", v1: 1), choice: .opt0("c"),
+            meta: ["k": [1, 2]], blob: Data([1])
+        )
+    }
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+final class Count { var n = 0 }
+
+@main
+struct EquatableMain {
+    static func main() {
+        if !(Profile.self is any Equatable.Type) { fail("Profile must be Equatable") }
+        if !(ProfileStatus.self is any Equatable.Type) { fail("union enum must be Equatable") }
+        if !(ProfilePair.self is any Equatable.Type) { fail("tuple struct must be Equatable") }
+        if !(ProfileChoice.self is any Equatable.Type) { fail("oneOf enum must be Equatable") }
+
+        let provider = EqProvider()
+        let adapter = CompileStateEquatableContract().inbound(provider)
+        guard let profile = adapter.stateSources()["profile"] else { fail("missing source") }
+
+        let published = Count()
+        let token = profile.attach { _ in published.n += 1 }
+        defer { token.cancel() }
+        provider.profile.value = EqProvider.make("a")   // equal: dropped
+        if published.n != 1 { fail("equal re-assignment was published (\\(published.n))") }
+        provider.profile.value = EqProvider.make("b")   // different: published
+        if published.n != 2 { fail("different assignment was not published (\\(published.n))") }
+        provider.profile.update { $0.status = .active(ProfileStatusActive(since: Date(timeIntervalSince1970: 3))) }
+        if published.n != 3 { fail("nested change was not published (\\(published.n))") }
+    }
+}
+`;
+}
+
+// t.json() maps to Any?: no correct == exists, so the type stays non-Equatable
+// and a BridgeState holding it publishes every assignment.
+function swiftJsonStateMain(): string {
+  return `
+final class LooseProvider: CompileStateLoose {
+    let loose = BridgeState(Loose(id: "x", extra: nil))
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write((message + "\\n").data(using: .utf8)!)
+    Foundation.exit(1)
+}
+
+final class Count { var n = 0 }
+
+@main
+struct LooseMain {
+    static func main() {
+        if Loose.self is any Equatable.Type { fail("a type holding json (Any?) must not be Equatable") }
+        let provider = LooseProvider()
+        let adapter = CompileStateLooseContract().inbound(provider)
+        guard let loose = adapter.stateSources()["loose"] else { fail("missing source") }
+        let published = Count()
+        let token = loose.attach { _ in published.n += 1 }
+        defer { token.cancel() }
+        provider.loose.value = Loose(id: "x", extra: nil)
+        if published.n != 2 { fail("non-Equatable state must publish every assignment (\\(published.n))") }
+    }
+}
+`;
+}
+
+// ---- Contract fixtures shared by the default gate and the opt-in facade suite ----
+
+const KNOWN_GOOD_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';\nexport const KnownGood = defineContract('compile.known-good', { methods: { greet: t.query(t.object({ name: t.string() }), t.string()) } });\n`;
+
+const N0C_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const N0c = defineContract('compile.n0c', {
+  methods: {
+    ping: t.query(t.object({ nonce: t.string() }), t.object({ nonce: t.string() })),
+    dismiss: t.fire(t.object({ id: t.string() })),
+  },
+  state: {
+    ready: t.state(t.boolean(), false),
+  },
+});
+`;
+
+const STATE_EQUATABLE_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateEquatable = defineContract('compile.state-equatable', {
+  state: {
+    profile: t.state(
+      t.object({
+        id: t.string(),
+        tags: t.array(t.string()),
+        score: t.optional(t.number()),
+        when: t.date(),
+        mode: t.literals('on', 'off'),
+        level: t.enum({ low: 0, high: 1 }),
+        big: t.int64(),
+        status: t.union('kind', {
+          active: t.object({ since: t.date() }),
+          idle: t.object({}),
+        }),
+        pair: t.tuple([t.string(), t.number()]),
+        choice: t.oneOf([t.string(), t.number()] as const),
+        meta: t.record(t.array(t.number())),
+        blob: t.binary(),
+      }),
+      {
+        id: 'declared', tags: [], when: new Date(0), mode: 'on', level: 0, big: 0n,
+        status: { kind: 'idle' }, pair: ['', 0], choice: '', meta: {}, blob: new Uint8Array([]),
+      },
+    ),
+  },
+});
+`;
+
+const STATE_LOOSE_CONTRACT = `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateLoose = defineContract('compile.state-loose', {
+  state: {
+    loose: t.state(t.object({ id: t.string(), extra: t.json() }), { id: 'declared', extra: null }),
+  },
+});
+`;
+
+function readFixture(name: string): string {
+  return readFileSync(path.join(fixturesDir, name), 'utf8');
+}
+
+/**
+ * Every contract the committed-facade typecheck used to gate. The default gate
+ * (host-like typecheck against a stub BridgeKit module) compiles each of them;
+ * the facade suite below re-runs them against packages/core/ios-facade on demand.
+ */
+function facadeFixtures(): Array<{ name: string; contracts: Record<string, string> }> {
+  return [
+    { name: 'known-good', contracts: { 'known-good.contract.ts': KNOWN_GOOD_CONTRACT } },
+    {
+      name: 'schema-kinds',
+      contracts: { 'schema-kinds.contract.ts': readFixture('schema-kinds.fixture.ts') },
+    },
+    {
+      name: 'collision',
+      contracts: { 'collision.contract.ts': readFixture('collision.fixture.ts') },
+    },
+    { name: 'n0c', contracts: { 'n0c.contract.ts': N0C_CONTRACT } },
+    {
+      name: 'state-equatable',
+      contracts: {
+        'state-equatable.contract.ts': STATE_EQUATABLE_CONTRACT,
+        'state-loose.contract.ts': STATE_LOOSE_CONTRACT,
+      },
+    },
+    { name: 'keywords', contracts: { 'keywords.contract.ts': readFixture('keywords.fixture.ts') } },
+    {
+      name: 'nested-null',
+      contracts: { 'nested-null.contract.ts': readFixture('nested-null.fixture.ts') },
+    },
+  ];
+}
+
+const KNOWN_BAD_SOURCE = 'import BridgeKit\nfunc knownBad() { let value: String = 42 }\n';
+
+// The committed iOS facade is not consumed by anyone, so it is not a gate:
+// set BRIDGEKIT_FACADE_TYPECHECK=1 to typecheck against it on demand.
+const facadeOptIn = process.env.BRIDGEKIT_FACADE_TYPECHECK === '1';
+const describeFacade = process.platform === 'darwin' && facadeOptIn ? describe : describe.skip;
+
 describeOnMac('Swift real compiler harness', () => {
-  it('proves a deliberately malformed baseline fails swiftc for a compiler reason', () => {
+  it('proves a deliberately malformed baseline fails the host-like typecheck for a compiler reason', () => {
     const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
     const badFile = path.join(workspace, 'KnownBad.swift');
-    writeFileSync(
-      badFile,
-      'import BridgeKit\nfunc knownBad() { let value: String = 42 }\n',
-      'utf8',
-    );
+    writeFileSync(badFile, KNOWN_BAD_SOURCE, 'utf8');
 
     try {
-      const result = swiftcTypecheck(badFile);
-
-      expect(result.status).not.toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+      const modulesDir = buildHostLikeStubModule();
+      for (const swiftVersion of ['5', '6'] as const) {
+        const result = hostLikeTypecheck(modulesDir, badFile, swiftVersion);
+        expect(result.status).not.toBe(0);
+        expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+      }
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
   });
 
-  it('typechecks a known-good fixture with the committed BridgeKit simulator framework', () => {
+  it('typechecks a known-good fixture like a host in Swift 5 and Swift 6 + MainActor', () => {
     const outDir = generateSwift(
       {
-        'known-good.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';\nexport const KnownGood = defineContract('compile.known-good', { methods: { greet: t.query(t.object({ name: t.string() }), t.string()) } });\n`,
+        'known-good.contract.ts': KNOWN_GOOD_CONTRACT,
       },
       'known-good',
     );
@@ -513,11 +647,8 @@ describeOnMac('Swift real compiler harness', () => {
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const result = swiftcTypecheck(swiftFile as string);
-    const output = `${result.stdout}\n${result.stderr}`;
-
-    expect(result.status).toBe(0);
-    expect(output.trim()).toBe('');
+    const outputs = expectHostLikeTypecheck(swiftFile as string);
+    expect(outputs['5']).toBe('');
   });
 
   it('executes CLI-02 Swift state provider encode and caller decode round-trip', () => {
@@ -526,30 +657,9 @@ describeOnMac('Swift real compiler harness', () => {
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const workspace = makeWorkspace('state-round-trip-runtime');
-    const programPath = path.join(workspace, 'StateRoundTrip.swift');
-    const binPath = path.join(workspace, 'StateRoundTrip');
-    const generatedSource = readFileSync(swiftFile as string, 'utf8').replace(
-      /^import BridgeKit\n/m,
-      '',
-    );
-    writeFileSync(
-      programPath,
-      [swiftBridgeKitStubs(), generatedSource, swiftStateRoundTripMain()].join('\n'),
-      'utf8',
-    );
-
-    const compile = swiftcExecutable(programPath, binPath);
-    expect(compile.status).toBe(0);
-
-    const run = spawnSync(binPath, [], { cwd: workspace, encoding: 'utf8' });
-    if (run.status !== 0) {
-      throw new Error(
-        `Swift state round-trip runtime gate failed (${run.status}):\n${run.stdout}\n${run.stderr}`,
-      );
-    }
-    expect(run.status).toBe(0);
-    expect(`${run.stdout}\n${run.stderr}`.trim()).toBe('');
+    expectGeneratedProgramRuns('StateRoundTrip', [swiftFile as string], swiftStateRoundTripMain(), [
+      '5',
+    ]);
   });
 
   it('typechecks CLI-03 Swift params collision with suffixed caller types', () => {
@@ -568,27 +678,15 @@ describeOnMac('Swift real compiler harness', () => {
     expect(source).toContain(`decode${suffixedParams}(payload ?? [:])`);
     expect(source).toContain(`encode${suffixedParams}(params)`);
 
-    const results = swiftFiles.map((swiftFile) => swiftcTypecheck(swiftFile));
-    for (const result of results) {
-      expect(result.status).toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`.trim()).toBe('');
+    for (const swiftFile of swiftFiles) {
+      expect(expectHostLikeTypecheck(swiftFile)['5']).toBe('');
     }
   });
 
   it('typechecks an N0c ping/dismiss/state contract in Swift 5 and Swift 6 + MainActor', () => {
     const outDir = generateSwift(
       {
-        'n0c.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
-export const N0c = defineContract('compile.n0c', {
-  methods: {
-    ping: t.query(t.object({ nonce: t.string() }), t.object({ nonce: t.string() })),
-    dismiss: t.fire(t.object({ id: t.string() })),
-  },
-  state: {
-    ready: t.state(t.boolean(), false),
-  },
-});
-`,
+        'n0c.contract.ts': N0C_CONTRACT,
       },
       'n0c',
     );
@@ -604,14 +702,113 @@ export const N0c = defineContract('compile.n0c', {
     expectSwift5AndSwift6MainActor(swiftFile as string);
   });
 
+  it('executes a BridgeState provider in Swift 5 and Swift 6 and passes the Swift 6 + MainActor gate', () => {
+    const outDir = generateSwift(
+      {
+        'state-run.contract.ts': `import { defineContract, t } from '@gamitolab/bridgekit/contract';
+export const StateRun = defineContract('compile.state-run', {
+  methods: { ping: t.fire() },
+  state: {
+    session: t.state(t.object({ user: t.string(), count: t.number() }), { user: 'declared', count: 0 }),
+    ready: t.state(t.boolean(), false),
+  },
+});
+`,
+      },
+      'state-run',
+    );
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+    const source = readFileSync(swiftFile as string, 'utf8');
+    expect(source).toContain('var session: BridgeState<Session> { get }');
+    expect(source).toContain('var ready: BridgeState<Bool> { get }');
+    expect(source).not.toContain('stateStreams');
+    expect(source).not.toMatch(/BridgeStateSource\([^\n]*Task/);
+
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+    expectGeneratedProgramRuns('StateRun', [swiftFile as string], swiftBridgeStateRunMain());
+  });
+
+  it('conflates equal re-assignments of an Equatable generated struct in Swift 5 and Swift 6', () => {
+    const outDir = generateSwift(
+      {
+        'state-equatable.contract.ts': STATE_EQUATABLE_CONTRACT,
+        'state-loose.contract.ts': STATE_LOOSE_CONTRACT,
+      },
+      'state-equatable',
+    );
+    const files = generatedSwiftFiles(outDir);
+    const swiftFile = files.find((f) => f.endsWith('CompileStateEquatableContract.swift'));
+    const looseFile = files.find((f) => f.endsWith('CompileStateLooseContract.swift'));
+    expect(swiftFile).toBeDefined();
+    expect(looseFile).toBeDefined();
+    const source = readFileSync(swiftFile as string, 'utf8');
+    const looseSource = readFileSync(looseFile as string, 'utf8');
+    expect(source).toContain('struct Profile: Sendable, Equatable {');
+    expect(source).toContain('enum ProfileStatus: Sendable, Equatable {');
+    expect(looseSource).toContain('struct Loose: @unchecked Sendable {');
+    expect(`${source}${looseSource}`).not.toMatch(/static func ==/);
+
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+
+    expectGeneratedProgramRuns('StateEquatable', [swiftFile as string], swiftEquatableStateMain());
+
+    // json types: a struct holding Any? is @unchecked Sendable (B-32).
+    expectSwift5AndSwift6MainActor(looseFile as string);
+    expectGeneratedProgramRuns('StateLoose', [looseFile as string], swiftJsonStateMain(), ['5']);
+  });
+
   it('typechecks CLI-04 Swift keyword and literal escaping fixture', () => {
     const keywordsFixture = readFileSync(path.join(fixturesDir, 'keywords.fixture.ts'), 'utf8');
     const outDir = generateSwift({ 'keywords.contract.ts': keywordsFixture }, 'keywords');
     const [swiftFile] = generatedSwiftFiles(outDir);
     expect(swiftFile).toBeDefined();
 
-    const result = swiftcTypecheck(swiftFile as string);
-
-    expect(result.status).toBe(0);
+    expectHostLikeTypecheck(swiftFile as string);
   });
+
+  it('executes B-02 Swift decode of nested null as present nil, NSNull and absent key', () => {
+    const fixture = readFileSync(path.join(fixturesDir, 'nested-null.fixture.ts'), 'utf8');
+    const outDir = generateSwift({ 'nested-null.contract.ts': fixture }, 'nested-null');
+    const [swiftFile] = generatedSwiftFiles(outDir);
+    expect(swiftFile).toBeDefined();
+
+    // The new decode helper must stay valid under the Swift 6 MainActor gate.
+    expectSwift5AndSwift6MainActor(swiftFile as string);
+
+    // Build and run in both language modes: consumers compile the generated
+    // isBridgeNull helper with whatever Swift mode their app uses.
+    expectGeneratedProgramRuns('NestedNull', [swiftFile as string], swiftNestedNullMain());
+  });
+});
+
+describeFacade('committed ios-facade typecheck (opt-in: BRIDGEKIT_FACADE_TYPECHECK=1)', () => {
+  it('facade: a deliberately malformed baseline fails swiftc for a compiler reason', () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), 'bridgekit-known-bad-swift-'));
+    const badFile = path.join(workspace, 'KnownBad.swift');
+    writeFileSync(badFile, KNOWN_BAD_SOURCE, 'utf8');
+    try {
+      const result = swiftcTypecheck(badFile);
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}\n${result.stderr}`).toContain('cannot convert value of type');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  for (const fixture of facadeFixtures()) {
+    it(`facade: typechecks generated ${fixture.name} Swift against packages/core/ios-facade`, () => {
+      const outDir = generateSwift(fixture.contracts, `facade-${fixture.name}`);
+      const files = generatedSwiftFiles(outDir);
+      expect(files.length).toBeGreaterThan(0);
+      for (const file of files) {
+        const result = swiftcTypecheck(file);
+        if (result.status !== 0) {
+          throw new Error(
+            `facade typecheck of ${file} failed:\n${result.stdout}\n${result.stderr}`,
+          );
+        }
+      }
+    });
+  }
 });

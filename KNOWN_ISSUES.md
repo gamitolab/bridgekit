@@ -13,7 +13,7 @@ version, so the changelog and this file agree on what a given release contains.
 ### BF-IOS-01 — packaged `package:ios` still needs a host-side Swift package
 
 The public `BridgeKit` module is C++-free. A Node-free host adds the remote
-package `https://github.com/gamitolab/bridgekit.git` at exact tag `0.3.0-alpha.5`
+package `https://github.com/gamitolab/bridgekit.git` at exact tag `0.3.0-alpha.6`
 and depends on product `BridgeKit` from package `bridgekit`. No local path.
 The in-repo example still uses a path package (`apps/example-callstack-brownfield/ios/HostApp`). `@callstack/react-native-brownfield`
 does not yet copy an arbitrary xcframework into `spm-artifacts/` the way it
@@ -27,22 +27,6 @@ Draft upstream issue (not filed):
 > **host** must `import` (not fuse into BrownfieldLib) has no hook to join that
 > list. Please accept extra xcframeworks / Swift package products so a
 > C++-free API can ship beside the RN framework without a local path package.
-
-### RT-IOS-01 — iOS has no diagnostics module
-
-Android exposes `BridgeKitDiagnostics` (structured logcat traces, drop and
-fire-failure counters, `dumpCounters()`). iOS has no equivalent.
-
-- **Observed:** on iOS, a seam encoding failure on `onStreamOpen`,
-  `onStreamClose` or `onStateWrite` — the three callbacks that carry no
-  terminal — is reported with `print` through
-  `SeamEncoding.reportFailure` (`packages/core/ios/engine/SeamEncoding.swift`)
-  instead of a counter. `dump()` on iOS has no counters section.
-- **Not affected:** invoke, stream values and stream terminals. Those carry the
-  failure to JS as a typed `SEAM_ENCODE_FAILED` error; the parity tests cover it.
-- **Closes it:** an iOS diagnostics module with the Android surface, and
-  redirecting `SeamEncoding.reportFailure` to it. That function is the single
-  call site to change.
 
 ### RT-IOS-02 — the iOS engine does not compile clean under the Swift 6 language mode
 
@@ -79,17 +63,34 @@ one. Mirrored *state* does get a grace window (`StateStore.replacingGraceMs`,
 - **Closes it:** parking the in-flight call in `ParkBuffer` on `Replacing`, on
   both platforms, with a test that exercises the race.
 
-### DSL-01 — `t.binary()` is not validated across the native boundary
+### BF-IOS-03 — the iOS facade is not verified by CI
 
-`t.binary()` exists in the TypeScript DSL with a Base64 codec and round-trips on
-the JS side. No native binary-specific codec exists and no on-device test
-carries a binary payload end to end.
+`packages/core/ios-facade` still ships in the npm package, but nothing in CI
+rebuilds or checks it, and the committed interface predates part of the public
+API of this release.
 
-- **Observed:** treat `t.binary()` as a JS-level, experimental capability.
-  Payloads cross as Base64 strings; nothing rejects them, nothing proves them.
-- **Closes it:** a native round-trip test on both platforms, and a decision on
-  whether the wire format should carry blobs (see *Hard transport limits* in
-  `apps/docs/src/content/docs/reference/limitations.md`).
+- **Observed:** a consumer that compiles against the facade may not find newer
+  symbols. No known consumer uses it today.
+- **Closes it:** regenerate it with `packages/core/scripts/build-ios-xcframework.sh`
+  and run the `iOS Facade` workflow by hand (`RELEASING.md`), or remove it.
+
+### DSL-02 — native types cannot tell absent from null for `optional(nullable(T))`
+
+Generated Swift and Kotlin collapse `optional(nullable(T))` to one optional
+type, so a native provider cannot send "present and null" for such a field; JS
+receives it as absent.
+
+- **Not affected:** `nullable(T)` and `optional(T)` on their own, at every
+  position, and top-level results.
+- **Closes it:** doubly-optional generated types, which would make host code
+  harder to write. Not planned.
+
+### RT-CORE-04 — one JS runtime per process
+
+A second JS runtime connecting drops the streams, observers and JS-provided
+contracts of the first, and nothing from the first can be invoked afterwards.
+
+- **Closes it:** per-runtime dispatcher slots. Not planned.
 
 ### TOOLING-01 — `pnpm audit` still reports advisories that need a major bump
 
@@ -118,6 +119,111 @@ tool this repository does not own, or has no fix:
   release (see `RELEASING.md`).
 
 ## Resolved, not yet published
+
+### WIRE-03 — a null result at the top level threw on iOS
+
+A `nullable` Sync or Async result returned as nil by an iOS provider lost its
+`value` at the Nitro seam, and JS threw `INCOMPATIBLE_CONTRACT`. Reported from
+production on 0.3.0-alpha.5.
+
+- **Fix:** JS reads a missing value as null where the schema admits null
+  (results, stream values, state), which also covers hosts already published;
+  the iOS Nitro layer sends an explicit null for `value` and `v`.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### RT-IOS-01 — iOS had no diagnostics module
+
+- **Fix:** `BridgeKitDiagnostics` on iOS with the Android surface; seam and
+  decode failures are counted instead of printed.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### DSL-01 — `t.binary()` was not validated across the native boundary
+
+- **Fix:** round-trip tests on both engines and one Base64 rule in JS, Swift
+  and Kotlin: padded output, padded or unpadded input, everything else
+  rejected.
+- **Ships in:** `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli`
+  0.3.0-alpha.6.
+
+### RT-CORE-05 — stream and readiness lifecycle gaps on both engines
+
+A stream reopened after a binding was replaced reached the old provider;
+JS-provided streams could lose values before their end; a native wait for a JS
+contract failed when JS connected; `unprovide` ignored scope; a late close
+marked the replacement unprovided; in-flight native→JS calls waited their full
+timeout on reload.
+
+- **Fix:** each one reproduced with a test and fixed on iOS and Android.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### BF-IOS-02 — hosts had to keep the `BKTransport*` symbols alive by hand
+
+In host-provides-runtime mode the host references only `BKTransportInstall`, so
+`ld -dead_strip` and the archive-time `strip` removed the other functions and
+the app crashed on its first bridge call in store builds only.
+
+- **Fix:** each seam function is a dead-strip root with default visibility and
+  carries `REFERENCED_DYNAMICALLY`, the flag `strip` honours.
+- **Watch:** ld reports that flag as deprecated; it is still honoured on
+  Xcode 27.2. `scripts/ios-seam-retention-check.sh` fails if that changes.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### RT-JS-01 — unsubscribed state reads returned the initial value
+
+- **Fix:** `get()` and `status()` read through to native when the mirror has
+  no subscriber.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### WIRE-01 — 64-bit integers reached JS as BigInt and were discarded
+
+Native engines hold `epoch` and `seq` as 64-bit integers, which Nitro delivers
+to JS as BigInt; JS accepted only `number`. The JS epoch stayed `0`, so the
+stale-epoch guard never fired and native readiness deltas were dropped. A
+Kotlin `Long` in a `t.number` slot or inside `t.json()` failed JS validation.
+
+- **Fix:** JS converts a BigInt `epoch`/`seq` at the Nitro boundary; Android
+  normalises `Long`, `Short` and `Byte` to `Double` before the bridge and
+  rejects values beyond `Number.MAX_SAFE_INTEGER`.
+- **Consumer note:** with the JS fix, the native stale-epoch guard becomes
+  active on hosts that are already published. Not yet exercised on a device.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### WIRE-02 — iOS could not carry a nested `null`
+
+A nil nested in an array, record, tuple or union field made the whole `AnyMap`
+conversion throw, and generated Swift decoders rejected an explicit `null`
+sent by JS.
+
+- **Fix:** the Nitro layer converts nulls and containers itself, and generated
+  decoders treat absent, nil and `NSNull` alike. Hosts regenerate bindings.
+- **Execution:** `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests.swift`
+  with NitroModules linked, and the `iOS Nitro` workflow runs it in CI.
+- **Ships in:** `@gamitolab/bridgekit` and `@gamitolab/bridgekit-cli` 0.3.0-alpha.6.
+
+### RT-IOS-04 — reopening a stream ended the new stream
+
+The upstream task looked its hub entry up by key, so the cancelled upstream of
+a closed stream completed the entry of the stream that replaced it.
+
+- **Fix:** entries are tracked by identity, closed exactly once and never
+  revived; 12 lifecycle tests cover reopen, multi-consumer close and terminals.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### RT-CORE-03 — closing a binding left JS streams hanging
+
+- **Fix:** closing or replacing a binding ends its open streams with one
+  `CONTRACT_NOT_PROVIDED` terminal on both platforms.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
+
+### RT-AND-05 / RT-AND-06 — readiness slots and provider error mapping
+
+A timed-out readiness wait kept its park slot, so 64 timeouts on one key made
+every later call fail at once. A provider `IllegalArgumentException` was
+reported as `METHOD_NOT_FOUND`, and an `Error` left the call without a reply.
+
+- **Fix:** the slot is released when the wait ends; provider failures map to
+  `PROVIDER_ERROR` exactly once.
+- **Ships in:** `@gamitolab/bridgekit` 0.3.0-alpha.6.
 
 ### CI — `iOS Facade` red since the Nitro split, blocking every core release
 

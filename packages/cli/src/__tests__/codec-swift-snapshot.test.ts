@@ -166,7 +166,11 @@ describe('Swift codec snapshots', () => {
 
     expect(swift).toContain('bridgeKitThrow(path: "result", expectedType: "Array"');
     expect(swift).toContain('bridgeKitThrow(path: "result", expectedType: "Dictionary"');
-    expect(swift).toContain('+ "[\\(index)]"');
+    expect(swift).toContain('+ "[\\(pair.offset)]"');
+    // Collection closures state their signature: inferred, a nested collection
+    // became one expression swiftc gave up type-checking on slower machines.
+    expect(swift).toMatch(/\.map \{ \(pair: \(offset: Int, element: Any\?\)\) throws -> /);
+    expect(swift).toMatch(/\.map \{ \(entry: \(key: String, value: Any\?\)\) throws -> \(String, /);
     expect(swift).toContain('+ "." + entry.key');
     expect(swift).toContain('actualValue: item');
     expect(swift).toContain('actualValue: entry.value');
@@ -175,8 +179,10 @@ describe('Swift codec snapshots', () => {
   it('reports stream decode failures instead of swallowing them', () => {
     const swift = emitRoundOneSkewContract();
 
-    expect(swift).toContain(
-      'catch { bridgeKitReportDecodeError(error, context: "stream.updates"); cont.finish() }',
+    // Swift 5 client: the error is reported, then the stream finishes (it also
+    // finishes after a normal upstream end, not only on error).
+    expect(swift).toMatch(
+      /catch \{\n\s+bridgeKitReportDecodeError\(error, context: "stream\.updates"\)\n\s+\}\n\s+cont\.finish\(\)/,
     );
     expect(swift).not.toContain('catch {}');
   });

@@ -19,14 +19,23 @@ enum BridgekitDemoInitializer {
     bridgeKitDemoLog("[\(bridgeKitDemoTag)] DemoHost provided at global scope")
 
     Task {
-      try? await Task.sleep(nanoseconds: 15_000_000_000)
-      do {
-        let feature = bridgeKit.consume(BridgekitDemoFeatureContract(), scope: .global)
-        let result = try await feature.getGreeting(GetGreetingParams(name: "BridgeKit"))
-        bridgeKitDemoLog("[\(bridgeKitDemoTag)] JS greeting=\(result)")
-      } catch {
-        bridgeKitDemoLog("[\(bridgeKitDemoTag)] native-to-JS feature consume failed: \(error)")
+      // JS provides bridgekit.demo-feature at bundle load (registerHostProviders),
+      // which can come well after launch: retry until it answers, like the
+      // other native-to-JS calls below.
+      let feature = bridgeKit.consume(BridgekitDemoFeatureContract(), scope: .global)
+      let deadline = Date().addingTimeInterval(90)
+      var lastError: Error?
+      while Date() < deadline {
+        do {
+          let result = try await feature.getGreeting(GetGreetingParams(name: "BridgeKit"))
+          bridgeKitDemoLog("[\(bridgeKitDemoTag)] JS greeting=\(result)")
+          return
+        } catch {
+          lastError = error
+          try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
       }
+      bridgeKitDemoLog("[\(bridgeKitDemoTag)] native-to-JS feature consume failed: \(String(describing: lastError))")
     }
 
     Task {
@@ -118,10 +127,8 @@ enum BridgekitDemoInitializer {
 }
 
 private final class DemoHostImpl: BridgekitDemoHost {
-  private var counterValue: Double = 0
-  private let counterLock = NSLock()
-  private var counterContinuations: [UUID: AsyncStream<Double>.Continuation] = [:]
-  private let counterContinuationLock = NSLock()
+  // Thread-safe state holder: assigning publishes to JS synchronously, in order.
+  let counter = BridgeState<Double>(0)
 
   private var echoContinuations: [UUID: AsyncStream<String>.Continuation] = [:]
   private let echoLock = NSLock()
@@ -133,13 +140,39 @@ private final class DemoHostImpl: BridgekitDemoHost {
     )
   }
 
-  func increment() async throws -> Double {
-    counterLock.lock()
-    counterValue += 1
-    let next = counterValue
-    counterLock.unlock()
+  /// Nested-null round trip: echoes the payload with one more null in `items`
+  /// and reports how many nulls arrived (one in `inner.note`, the rest in `items`).
+  func echoNulls(_ params: EchoNullsParams) async throws -> EchoNullsResult {
+    let received = (params.inner.note == nil ? 1 : 0) + params.items.filter { $0 == nil }.count
+    bridgeKitDemoLog(
+      "[\(bridgeKitDemoTag)] echoNulls received note=\(String(describing: params.inner.note)) items=\(params.items) nulls=\(received)"
+    )
+    return EchoNullsResult(
+      echoed: EchoNullsResultEchoed(
+        inner: EchoNullsResultEchoedInner(label: params.inner.label, note: params.inner.note),
+        items: params.items + [nil]
+      ),
+      nullsReceived: Double(received)
+    )
+  }
 
-    pushCounter(next)
+  /// Top-level nullable Sync result: always nil, so JS must receive `null`.
+  func lastNote() throws -> String? {
+    bridgeKitDemoLog("[\(bridgeKitDemoTag)] lastNote -> nil")
+    return nil
+  }
+
+  /// Sync result carrying booleans.
+  func flags() throws -> FlagsResult {
+    FlagsResult(on: true, off: false)
+  }
+
+  func increment() async throws -> Double {
+    var next: Double = 0
+    counter.update {
+      $0 += 1
+      next = $0
+    }
     return next
   }
 
@@ -176,38 +209,6 @@ private final class DemoHostImpl: BridgekitDemoHost {
         self.echoContinuations.removeValue(forKey: id)
         self.echoLock.unlock()
       }
-    }
-  }
-
-  var counter: AsyncStream<Double> {
-    AsyncStream { continuation in
-      let id = UUID()
-
-      counterLock.lock()
-      let current = counterValue
-      counterLock.unlock()
-      continuation.yield(current)
-
-      counterContinuationLock.lock()
-      counterContinuations[id] = continuation
-      counterContinuationLock.unlock()
-
-      continuation.onTermination = { [weak self] _ in
-        guard let self else { return }
-        self.counterContinuationLock.lock()
-        self.counterContinuations.removeValue(forKey: id)
-        self.counterContinuationLock.unlock()
-      }
-    }
-  }
-
-  private func pushCounter(_ value: Double) {
-    counterContinuationLock.lock()
-    let continuations = Array(counterContinuations.values)
-    counterContinuationLock.unlock()
-
-    for continuation in continuations {
-      continuation.yield(value)
     }
   }
 

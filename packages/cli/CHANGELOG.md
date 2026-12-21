@@ -12,11 +12,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+## [0.3.0-alpha.6] - 2026-12-21
+
+### Added
+
+### Changed
+
+- **Breaking (iOS hosts):** the Swift emitter generates `BridgeState<T>` for
+  provider state and adapters that attach to it synchronously. Hosts must
+  regenerate and replace their `AsyncStream` state members.
+
+- Generated Swift value types are `Equatable` when every member is, so a
+  `BridgeState` holding one drops an equal re-assignment, as a Kotlin
+  `StateFlow` does. Types that carry `t.json()` values stay non-Equatable.
+- `bridgekit compat <old.lock> <new.lock>` classifies every contract and
+  member change as compatible or breaking, with `--json`. Run it before
+  shipping a bundle to hosts that were built with the old lock.
+- `--swift-access <internal|public|package>`, `--header` and `--footer`.
+- Contract files may import pure fragments through relative imports.
+- The lock records its format version, the generator version and platform.
+- **Breaking:** `Stream(value, params)` generates the params on both
+  platforms; before, they were dropped. Providers of such streams gain a
+  parameter.
+- Generated Kotlin decode failures throw `BridgeKitDecodeException` with the
+  value path. Generated Kotlin no longer uses `android.util.Base64`.
+- Generation fails when two generated types collide or shadow a platform
+  type, instead of emitting code that does not compile.
+- The header marker carries the CLI version.
+
+### Fixed
+
+- Generated Swift decodes nested collections (for example
+  `t.record(t.array(t.number()))`) through closures with a stated signature.
+  Before, the decoder was one inferred expression and swiftc could fail with
+  "unable to type-check this expression in reasonable time" on older
+  toolchains or slower machines. Regenerate Swift bindings.
+- Generated Swift always imports Foundation. A contract with a nullable member
+  used `NSNull` without it and failed to compile in a host target that had no
+  other Foundation import.
+- Generated Swift codecs decode an explicit `null` as nil for nullable and
+  optional slots at every depth (object fields, array items, record values,
+  tuple slots, union fields). A present key holding nil, `NSNull`, a nil
+  boxed in `Any` and an absent key all decode as nil. Before, an explicit
+  `null` sent by JS made the decoder throw. Hosts must regenerate their Swift
+  bindings.
 - The Swift 6 compile gate now uses `swiftc -c -wmo` (region isolation is
   SIL-only; `-typecheck` was a false negative). Generated Swift 6 adapters
   pump State/streams with `AsyncStream.makeStream()` plus an
   `@unchecked Sendable` adapter; host protocols are not `Sendable`. Swift 5
   output is unchanged.
+- `t.json()` inside an object, array or state compiles in Swift 6.
+- A contract with no members generates Swift that compiles.
+- `--check` verifies the `--into` mirror, and the lock comparison covers
+  members and platform.
+- Unknown members throw the engine's dedicated error from generated Swift.
 
 ## [0.3.0-alpha.5] - 2026-10-30
 

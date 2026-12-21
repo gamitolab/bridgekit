@@ -9,6 +9,18 @@ platform :ios, min_ios_version_supported
 prepare_react_native_project!
 
 target 'BridgeKitExample' do
+  # Opt-in XCTest for the BridgeKitNitro layer (AnyMapCodec):
+  # packages/core/scripts/ios-nitro-tests.sh sets BRIDGEKIT_NITRO_TESTS=1.
+  # Declared before use_native_modules!, which then skips its own BridgeKitNitro entry.
+  if ENV['BRIDGEKIT_NITRO_TESTS'] == '1'
+    # Static frameworks, as in the brownfield examples: the static-library module
+    # map would pull BridgeKitNitro-Swift.h into Swift importers (see the podspec).
+    use_frameworks! :linkage => :static
+    pod 'BridgeKitNitro',
+      :path => '../node_modules/@gamitolab/bridgekit',
+      :testspecs => ['NitroTests']
+  end
+
   config = use_native_modules!
 
   use_react_native!(

@@ -1,5 +1,14 @@
-import { decode, encode, sanitizeAny, validate } from '../codec';
+import { CodecDecodeError, decode, decodeErrorPath, encode, sanitizeAny, validate } from '../codec';
 import { t } from '../schema';
+
+function captureThrow(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected a throw');
+}
 
 // ---------------------------------------------------------------------------
 // encode
@@ -149,36 +158,90 @@ describe('codec_web_optional_array_and_tuple_preserve_positions', () => {
     expect(decode(schema, wire)).toEqual(['left', undefined, 'right']);
   });
 
-  it('pins optional(nullable(T)) collection null/undefined collapse as native parity', () => {
+  it('pins optional(nullable(T)) collection null/undefined collapse to null as native parity', () => {
+    // Kotlin List<T?> / Swift [T?] hold one null: the slot cannot say "absent", so an
+    // explicit null and a gap both travel and decode as null (the item admits null).
     const schema = t.array(t.optional(t.nullable(t.number())));
     const wire = encode(schema, [null, undefined, 1]) as unknown[];
 
-    expect(wire).toEqual([null, null, 1]);
-    expect(decode(schema, wire)).toEqual([undefined, undefined, 1]);
+    expect(wire).toStrictEqual([null, null, 1]);
+    expect(decode(schema, wire)).toStrictEqual([null, null, 1]);
   });
 });
 
-describe('codec_web_oneof_literal_enum_strictness_pin', () => {
-  it('keeps bare literal decode skew-tolerant while oneOf literal decode is strict', () => {
+describe('codec_web_closed_set_decode_is_strict', () => {
+  // A newer host may send a literal, enum value or union variant an older bundle does
+  // not know. Generated Swift and Kotlin decoders reject it; decode does the same, with
+  // the path of the failing slot, so no inbound path hands it to typed app code.
+  it('rejects an unknown literal with the slot path, bare and inside oneOf', () => {
     const literalSchema = t.literals('known');
 
-    expect(decode(literalSchema, 'skewed')).toBe('skewed');
-    // Deliberate asymmetry: oneOf validates the selected @v after decode so
-    // skewed literal envelopes fail fast, matching native strict literals.
+    expect(decode(literalSchema, 'known')).toBe('known');
+    expect(() => decode(literalSchema, 'skewed')).toThrow(CodecDecodeError);
+    expect(() => decode(literalSchema, 'skewed')).toThrow(
+      /Expected one of literal values \[known\], got "skewed"/,
+    );
+    expect(decodeErrorPath(captureThrow(() => decode(literalSchema, 'skewed')))).toBe('');
     const literalOneOf = t.oneOf([literalSchema] as const);
     const literalTag = (encode(literalOneOf, 'known') as Record<string, unknown>)['@t'];
-    expect(() => decode(literalOneOf, { '@t': literalTag, '@v': 'skewed' })).toThrow(/oneOf/i);
+    expect(() => decode(literalOneOf, { '@t': literalTag, '@v': 'skewed' })).toThrow(
+      CodecDecodeError,
+    );
   });
 
-  it('keeps bare enum decode skew-tolerant while oneOf enum decode is strict', () => {
+  it('rejects an unknown enum value with the slot path, bare and inside oneOf', () => {
     const enumSchema = t.enum({ Ready: 1 });
 
-    expect(decode(enumSchema, 2)).toBe(2);
-    // Deliberate asymmetry: oneOf validates the selected @v after decode so
-    // skewed enum envelopes fail fast, matching native strict enums.
+    expect(decode(enumSchema, 1)).toBe(1);
+    expect(() => decode(enumSchema, 2)).toThrow(/Expected one of enum values \[1\], got 2/);
+    expect(decodeErrorPath(captureThrow(() => decode(enumSchema, 2)))).toBe('');
     const enumOneOf = t.oneOf([enumSchema] as const);
     const enumTag = (encode(enumOneOf, 1) as Record<string, unknown>)['@t'];
-    expect(() => decode(enumOneOf, { '@t': enumTag, '@v': 2 })).toThrow(/oneOf/i);
+    expect(() => decode(enumOneOf, { '@t': enumTag, '@v': 2 })).toThrow(CodecDecodeError);
+  });
+
+  it.each([
+    ['object field', t.object({ kind: t.literals('a', 'b') }), { kind: 'c' }, 'kind'],
+    [
+      'array item field',
+      t.object({ items: t.array(t.object({ kind: t.literals('a') })) }),
+      { items: [{ kind: 'a' }, { kind: 'z' }] },
+      'items[1].kind',
+    ],
+    ['record value', t.record(t.enum({ On: 1 })), { x: 1, y: 7 }, 'y'],
+    ['tuple slot', t.tuple([t.string(), t.enum({ On: 1 })] as const), ['s', 9], '[1]'],
+    ['optional', t.object({ k: t.optional(t.literals('a')) }), { k: 'b' }, 'k'],
+    ['nullable', t.object({ k: t.nullable(t.enum({ On: 1 })) }), { k: 2 }, 'k'],
+    [
+      'union variant field',
+      t.union('type', { a: t.object({ mode: t.literals('x') }) }),
+      { type: 'a', mode: 'y' },
+      'mode',
+    ],
+  ] as const)('reports the nested path of an unknown value in a %s', (_name, schema, wire, path) => {
+    const error = captureThrow(() => decode(schema, wire));
+    expect(error).toBeInstanceOf(CodecDecodeError);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(decodeErrorPath(error)).toBe(path);
+  });
+
+  it('still decodes a missing optional and a null nullable closed-set value', () => {
+    expect(decode(t.object({ k: t.optional(t.literals('a')) }), {})).toEqual({});
+    expect(decode(t.object({ k: t.nullable(t.enum({ On: 1 })) }), { k: null })).toEqual({
+      k: null,
+    });
+  });
+
+  it('rejects an unknown or non-string union discriminant at the discriminant path', () => {
+    const schema = t.object({
+      shape: t.union('type', { a: t.object({ n: t.number() }) }),
+    });
+    expect(decode(schema, { shape: { type: 'a', n: 1 } })).toEqual({ shape: { type: 'a', n: 1 } });
+    const unknown = captureThrow(() => decode(schema, { shape: { type: 'b', n: 1 } }));
+    expect(decodeErrorPath(unknown)).toBe('shape.type');
+    expect((unknown as Error).message).toMatch(/Unknown variant "b"/);
+    const missing = captureThrow(() => decode(schema, { shape: { n: 1 } }));
+    expect(decodeErrorPath(missing)).toBe('shape.type');
   });
 });
 
@@ -287,11 +350,10 @@ describe('decode – tolerant, drops extra keys', () => {
     expect(result).toEqual({ a: 1, b: 2 });
   });
 
-  it('literals decoded as-is (skew tolerance)', () => {
+  it('decodes known literals and rejects an unknown one', () => {
     const schema = t.literals('a', 'b');
-    // Unknown value decoded as-is per spec
-    expect(decode(schema, 'c')).toBe('c');
     expect(decode(schema, 'a')).toBe('a');
+    expect(() => decode(schema, 'c')).toThrow(CodecDecodeError);
   });
 });
 
@@ -446,24 +508,14 @@ describe('codec_web_decode_tolerant_passthrough_sanitizes_reserved_own_keys', ()
     expect(result.keep).toBe(true);
   });
 
-  it('sanitizes literals skew object passthrough', () => {
-    const result = decode(t.literals('allowed'), payloadWithReservedKeys()) as Record<
-      string,
-      unknown
-    >;
-
-    expectReservedKeysStripped(result);
-    expect(result.keep).toBe(true);
+  it('rejects an object where a literal is expected instead of passing it through', () => {
+    expect(() => decode(t.literals('allowed'), payloadWithReservedKeys())).toThrow(
+      CodecDecodeError,
+    );
   });
 
-  it('sanitizes enum skew object passthrough', () => {
-    const result = decode(t.enum({ Known: 1 }), payloadWithReservedKeys()) as Record<
-      string,
-      unknown
-    >;
-
-    expectReservedKeysStripped(result);
-    expect(result.keep).toBe(true);
+  it('rejects an object where an enum value is expected instead of passing it through', () => {
+    expect(() => decode(t.enum({ Known: 1 }), payloadWithReservedKeys())).toThrow(CodecDecodeError);
   });
 
   it('sanitizes array schema object mismatch passthrough', () => {
@@ -501,14 +553,12 @@ describe('codec_web_decode_tolerant_passthrough_sanitizes_reserved_own_keys', ()
   it.each([
     ['non-string discriminant', { kind: 1, ...payloadWithReservedKeys() }],
     ['unknown variant', { kind: 'missing', ...payloadWithReservedKeys() }],
-  ] as const)('sanitizes union %s passthrough', (_name, payload) => {
-    const result = decode(
-      t.union('kind', { ok: t.object({ keep: t.boolean() }) }),
-      payload,
-    ) as Record<string, unknown>;
-
-    expectReservedKeysStripped(result);
-    expect(result.keep).toBe(true);
+  ] as const)('rejects a union %s instead of passing it through', (_name, payload) => {
+    const error = captureThrow(() =>
+      decode(t.union('kind', { ok: t.object({ keep: t.boolean() }) }), payload),
+    );
+    expect(error).toBeInstanceOf(CodecDecodeError);
+    expect(decodeErrorPath(error)).toBe('kind');
   });
 
   it('throws for oneOf non-envelope arrays instead of passthrough', () => {
@@ -1334,5 +1384,56 @@ describe('W2 T10 — t.oneOf() round-trip (primitive union, @t/@v envelope)', ()
     const wire = encode(reversedSchema, 5) as { '@t': string; '@v': unknown; '@k'?: unknown };
     expect(wire['@k']).toBeUndefined();
     expect(wire['@t']).toMatch(/^number:[0-9a-f]{8}$/);
+  });
+});
+
+describe('B-26 — optional(nullable(T)) object keys keep an explicit null', () => {
+  const schema = t.object({ id: t.string(), note: t.optional(t.nullable(t.string())) });
+
+  it('round-trips an explicit null as null (key present)', () => {
+    const value = { id: 'a', note: null };
+    expect(validate(schema, value)).toEqual({ ok: true });
+    const wire = encode(schema, value) as Record<string, unknown>;
+    expect(wire).toStrictEqual({ id: 'a', note: null });
+    const decoded = decode(schema, wire) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a', note: null });
+    expect('note' in decoded).toBe(true);
+  });
+
+  it('keeps an absent key absent', () => {
+    const value = { id: 'a' };
+    expect(validate(schema, value)).toEqual({ ok: true });
+    const wire = encode(schema, value) as Record<string, unknown>;
+    expect('note' in wire).toBe(false);
+    const decoded = decode(schema, wire) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a' });
+    expect('note' in decoded).toBe(false);
+  });
+
+  it('treats an explicit undefined as absent', () => {
+    const wire = encode(schema, { id: 'a', note: undefined }) as Record<string, unknown>;
+    expect('note' in wire).toBe(false);
+    expect('note' in (decode(schema, wire) as Record<string, unknown>)).toBe(false);
+  });
+
+  it('round-trips a present value', () => {
+    const wire = encode(schema, { id: 'a', note: 'x' });
+    expect(decode(schema, wire)).toStrictEqual({ id: 'a', note: 'x' });
+  });
+
+  it('keeps an explicit null inside a union variant', () => {
+    const union = t.union('type', {
+      memo: t.object({ note: t.optional(t.nullable(t.string())) }),
+    });
+    const wire = encode(union, { type: 'memo', note: null });
+    expect(wire).toStrictEqual({ type: 'memo', note: null });
+    expect(decode(union, wire)).toStrictEqual({ type: 'memo', note: null });
+  });
+
+  it('still drops a wire null for optional(T) whose inner does not allow null', () => {
+    const plain = t.object({ id: t.string(), count: t.optional(t.number()) });
+    const decoded = decode(plain, { id: 'a', count: null }) as Record<string, unknown>;
+    expect(decoded).toStrictEqual({ id: 'a' });
+    expect('count' in decoded).toBe(false);
   });
 });

@@ -1,25 +1,25 @@
 ---
 title: 'Swift: provide & consume'
-description: The native Swift API — provide a contract, consume a typed proxy, BridgeValue state streams, scopes, and readiness checks.
+description: The iOS API — provide a contract, BridgeState provider state (and the migration from AsyncStream), consume a typed client, BridgeValue state, scopes, main-thread dispatch and the JS connection listener.
 sidebar:
   order: 4
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-The Swift API mirrors the Kotlin one. Every entry point goes through `BridgeKitRuntime.default`
-— the shared singleton that installs itself as the `BridgeKitNative` delegate at app init.
+Implement the generated provider protocol, hold each state in a `BridgeState`, and register it
+with `BridgeKitRuntime.default.provide`. Consume a JS-provided contract with
+`BridgeKitRuntime.default.consume`.
 
 ## Imports
 
 ```swift
-import BridgeKit        // runtime: BridgeKitRuntime, Binding, BridgeValue, Scope, BridgeKitError
+import BridgeKit        // BridgeKitRuntime, Binding, BridgeState, BridgeValue, Scope, BridgeKitError
 ```
 
-That is the whole import surface. The generated contract objects, provider protocols and
-structs are emitted with no access modifier, so they compile directly into your own target —
-there is no second module to import. App code never imports `NitroModules`. See
-[Installation](/start/installation/) for the target settings this requires.
+The generated contract objects, provider protocols and structs are emitted with no access
+modifier, so they compile into your own target; there is no second module to import. App code
+never imports `NitroModules`. See [Installation](/start/installation/).
 
 ## Provide a contract
 
@@ -28,140 +28,210 @@ Implement the generated protocol, then register a factory:
 ```swift
 import BridgeKit
 
-final class MyExampleHostImpl: ExampleHost {
-    func getCountryAndLanguage() throws -> GetCountryAndLanguageResult {
-        GetCountryAndLanguageResult(country: "DE", language: "de")
-    }
-    func getLiteral(_ params: GetLiteralParams) throws -> String {
-        NSLocalizedString(params.key, comment: "")
-    }
+final class ExampleHostImpl: ExampleHost {
+    // Sync
     func getAppVersion() throws -> String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     }
+    // Async
+    func getLiteral(_ params: GetLiteralParams) async throws -> String {
+        NSLocalizedString(params.key, comment: "")
+    }
+    // Void
     func trackEvent(_ params: TrackEventParams) {
         Analytics.shared.track(name: params.eventName)
     }
-    func openUrl(_ params: OpenUrlParams) {
-        UIApplication.shared.open(URL(string: params.url)!)
-    }
+    // State
+    let connectivity = BridgeState(Connectivity(online: true))
 }
 
-// In AppDelegate or App.swift, before the React Native bridge starts:
-let binding = BridgeKitRuntime.default.provide(ExampleHostContract()) { MyExampleHostImpl() }
+// In AppDelegate or App.swift, before React Native starts:
+let binding = BridgeKitRuntime.default.provide(ExampleHostContract()) { ExampleHostImpl() }
 ```
 
-- The factory is invoked **immediately**, at `provide` time. (Kotlin's `provide` takes an
-  `eager` flag defaulting to lazy; the Swift one has no such parameter.)
-- Pass `scope: .global` (default), `.feature("name")`, or `.instance(feature:tag:)` to scope
-  the binding.
-- `binding.close()` de-registers the provider and signals `Unprovided` to any active consumers.
-- There is no `ServiceLoader` on iOS. Providers must be registered explicitly — typically in
-  `AppDelegate.application(_:didFinishLaunchingWithOptions:)` or the `@main` App body —
-  **before** the React Native bridge initializes.
+- The signature is `provide(_:scope: = .global, dispatch: = .engine, factory:)`.
+- The factory runs **immediately**, inside `provide` (as on Kotlin).
+- Scopes are `.global`, `.feature("name")` and `.instance(feature:tag:)`.
+- One live binding per `(contract, scope)`; a second `provide` for the same pair replaces the
+  first.
+- `binding.close()` de-registers the provider. Every stream open on it ends with one
+  `CONTRACT_NOT_PROVIDED` terminal, and JS state mirrors stop reporting `provided`.
+- There is no `ServiceLoader` on iOS; register providers explicitly.
+
+## Provider state: `BridgeState`
+
+Generated provider protocols expose each state as `BridgeState<T>`:
+
+```swift
+var connectivity: BridgeState<Connectivity> { get }
+```
+
+`BridgeState` is thread-safe:
+
+- read or assign `value` from any thread;
+- `update { $0 += 1 }` is an atomic read-modify-write;
+- `values` is an `AsyncStream` of the current value followed by every change.
+
+An assignment reaches the bridge before the setter returns, in assignment order. When the value
+type is `Equatable`, assigning an equal value publishes nothing. Generated value types are
+`Equatable` when every member is; a type that contains `t.json()` is not, so a `BridgeState`
+holding it publishes every assignment. The value a `BridgeState` holds
+when `provide()` runs is the state's initial value on the bridge.
+
+### Migrating from `AsyncStream` state
+
+Earlier generated Swift protocols declared provider state as an `AsyncStream<T>` getter. That
+is a breaking change for iOS hosts: regenerate the Swift bindings, then replace each
+`AsyncStream` state member with a `BridgeState`:
+
+```swift
+// Before: the host kept the value, the continuations and the ordering itself
+final class SessionHost: AppSessionHost {
+  private let lock = NSLock()
+  private var current = Session.signedOut
+  private var continuations: [UUID: AsyncStream<Session>.Continuation] = [:]
+  var session: AsyncStream<Session> { /* register, yield current, onTermination */ }
+  func signIn(_ s: Session) { /* lock, store, yield to every continuation */ }
+}
+
+// After
+final class SessionHost: AppSessionHost {
+  let session = BridgeState(Session.signedOut)
+  func signIn(_ s: Session) { session.value = s }
+}
+```
+
+Only provider state changes. The generated **client** protocol still exposes state as
+`AsyncStream<BridgeValue<T>>`, and nothing changes on the JS side.
 
 ## Consume a contract
 
-`consume` returns a typed client proxy. Call methods directly:
+`consume` returns a typed client immediately; it is neither `async` nor throwing. Each call
+waits for the JS dispatcher (bounded by the readiness timeout) and then crosses:
 
 ```swift
 import BridgeKit
 
-let client: any ExampleHostClient = BridgeKitRuntime.default.consume(ExampleHostContract())
+let client: any BridgekitDemoReverseClient =
+    BridgeKitRuntime.default.consume(BridgekitDemoReverseContract())
 
-// async query:
-let version = try await client.getAppVersion()
+// Async:
+let greeting = try await client.greetFromJs(GreetFromJsParams(name: "iOS"))
 
-// fire (no result, errors swallowed):
-client.trackEvent(TrackEventParams(eventName: "app_started"))
+// Void: never throws
+client.onNativeEvent(OnNativeEventParams(type: "native-tap", payload: nil))
 ```
 
 ### Readiness checks
 
 ```swift
 // Non-blocking check:
-let ready = BridgeKitRuntime.default.isProvided(ExampleHostContract())
+let ready = BridgeKitRuntime.default.isProvided(BridgekitDemoReverseContract())
 
-// Async wait with timeout (throws BridgeKitError.CONTRACT_NOT_PROVIDED on timeout):
-try await BridgeKitRuntime.default.awaitProvided(ExampleHostContract(), timeoutMs: 5_000)
+// Wait with a timeout (default 30_000 ms). Returns false on timeout; does not throw.
+let provided = await BridgeKitRuntime.default.awaitProvided(BridgekitDemoReverseContract(), timeoutMs: 5_000)
 ```
 
 <Aside type="caution">
-`invokeSync` toward a JS-provided contract throws `BridgeKitError.NOT_SUPPORTED`. JS cannot
-be called synchronously from native. If you need a synchronous result, restructure the call
-as a `query` and use `try await`. See [Threading model](/runtime/threading/) for why.
+A `Sync` member of a JS-provided contract cannot be called from native: JS cannot be called
+synchronously. The client throws a `BridgeKitError` whose `code` is `"NOT_SUPPORTED"`. Use
+`Async` for anything native calls into JS. See [Threading model](/runtime/threading/).
 </Aside>
 
-## State is `BridgeValue<T>`
+## Client state is `BridgeValue<T>`
 
-Consumed state arrives as an `AsyncStream<BridgeValue<T>>`. Iterate it on a background `Task`
-and dispatch to the main actor when updating UI:
+Consumed state arrives as `AsyncStream<BridgeValue<T>>`. Iterate it in a `Task` and hop to the
+main actor to update UI:
 
 ```swift
 Task {
-    for await bv in client.connectivity {
+    for await bv in client.jsStatus {
         switch bv {
-        case .available(let v):    updateUI(v)         // provider live, value fresh
-        case .initial(let v):      updateUI(v)         // seeded initial, no provider yet
-        case .replacing(let last): showStale(last)     // epoch swap in progress (250ms grace)
-        case .unprovided(let last): showOffline(last)  // binding closed
+        case .available(let v):     await MainActor.run { updateUI(v) }    // provider live
+        case .initial(let v):       await MainActor.run { updateUI(v) }    // contract initial, no provider yet
+        case .replacing(let last):  await MainActor.run { showStale(last) } // provider being replaced
+        case .unprovided(let last): await MainActor.run { showOffline(last) } // provider gone
         }
     }
 }
 ```
 
-`BridgeValue<T>` has four cases:
-
 | Case | Meaning |
 |---|---|
 | `.available(T)` | Provider live, value is current. |
-| `.initial(T)` | Seeded from descriptor initial; no active provider yet. |
-| `.replacing(T?)` | Epoch swap in progress; last-known value held for up to 250ms. |
-| `.unprovided(T?)` | Binding closed; last-known value held if available. |
+| `.initial(T)` | The contract's initial value; no provider yet. |
+| `.replacing(T?)` | The provider is being replaced; last-known value held for up to 250 ms. |
+| `.unprovided(T?)` | The provider is gone; last-known value if there is one. |
 
-## Scopes
+## Main-thread providers: `dispatch`
+
+By default (`.engine`) BridgeKit runs provider members on its own threads. Pass
+`dispatch: .main` to move them to the main thread:
 
 ```swift
-// Global (default) — lives for the lifetime of the runtime:
-BridgeKitRuntime.default.provide(MyContract()) { MyImpl() }
+_ = BridgeKitRuntime.default.provide(ExampleHostContract(), dispatch: .main) { ExampleHostImpl() }
+```
 
-// Feature — tied to a named feature surface:
-BridgeKitRuntime.default.provide(MyContract(), scope: .feature(name: "YourApp.Feature")) { MyImpl() }
+With `.main`:
 
-// Instance — tied to a specific tagged instance of a feature:
-BridgeKitRuntime.default.provide(
+| Member | Where it runs |
+| --- | --- |
+| fire (`Void`) | main thread |
+| stream factory | main thread |
+| async (`Async`) | started from the main actor; the body stays on main only if the method or provider is `@MainActor` (or the module defaults to `nonisolated(nonsending)`) |
+| `Sync` | never hopped: the calling JS thread |
+| state | unaffected (`BridgeState` publishes on the assigning thread) |
+
+Mark the provider `@MainActor` if its async methods touch UI.
+
+## JS connection listener
+
+`addJsConnectionListener` calls you once per JS dispatcher connection — the first one and every
+reload — with the new epoch:
+
+```swift
+let handle: Binding = BridgeKitRuntime.default.addJsConnectionListener { epoch in
+    // re-push native caches, reset host-side state, ...
+}
+// later:
+handle.close()
+```
+
+It is not retroactive, it runs on a private background queue (never the main thread, never the
+JS thread), and it may run before the new bundle's JS providers have registered.
+
+## Scopes and registration timing
+
+```swift
+// Global (default):
+_ = BridgeKitRuntime.default.provide(MyContract()) { MyImpl() }
+
+// Feature:
+let featureBinding = BridgeKitRuntime.default.provide(MyContract(), scope: .feature("YourApp.Feature")) { MyImpl() }
+
+// Instance of a feature:
+let instanceBinding = BridgeKitRuntime.default.provide(
     MyContract(),
     scope: .instance(feature: "YourApp.Feature", tag: sessionId)
 ) { MyImpl() }
+
+// When the surface goes away (onDisappear, deinit, ...):
+featureBinding.close()
 ```
 
-Close the binding when the scope ends (e.g. on `viewDidDisappear` or `onDisappear`):
+Register global providers in `application(_:didFinishLaunchingWithOptions:)` (or the `@main`
+App initializer) before React Native starts, so their state is in the snapshot JS receives when
+it connects. A provider registered later is announced to JS when it registers. Feature- and
+instance-scoped providers are registered when the surface appears and closed when it goes away.
 
-```swift
-let binding = BridgeKitRuntime.default.provide(MyContract(), scope: .feature(name: "YourApp.Feature")) {
-    MyHostImpl()
-}
-// later:
-binding.close()
-```
+`BridgeKitRuntime.default.dump()` returns a `String` with the epoch, bindings, stream pumps,
+park buffer, state store and `BridgeKitDiagnostics` counters; see
+[Observability](/guides/observability/). There is one JS runtime per process: when JS reloads,
+native→JS calls still in flight fail at once with `BRIDGE_NOT_READY`.
 
-## Provider registration timing
+## Testing host code
 
-iOS has no `ServiceLoader` equivalent. Every provider must be registered **before** the React
-Native bridge calls `connectDispatcher`. The recommended location is
-`AppDelegate.application(_:didFinishLaunchingWithOptions:)` for global-scope providers:
-
-```swift
-func application(
-    _ application: UIApplication,
-    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-) -> Bool {
-    // Register global providers before React Native bridge starts:
-    _ = BridgeKitRuntime.default.provide(ExampleHostContract()) { ExampleHostImpl() }
-    // then initialize the bridge...
-    return true
-}
-```
-
-For feature- and instance-scoped providers, register when the feature surface becomes active
-and close the binding when it disappears. See [Auto-discovery (Android)](/usage/discovery/)
-for the Android ServiceLoader equivalent.
+`BridgeKitApi` is a protocol (`provide(_:scope:dispatch:factory:)`, `consume`, `isProvided`,
+`addJsConnectionListener`). Host code that takes `any BridgeKitApi` instead of
+`BridgeKitRuntime.default` can be tested with a fake that records what it provides. See [Auto-discovery (Android)](/usage/discovery/) for the Android
+`ServiceLoader` equivalent.

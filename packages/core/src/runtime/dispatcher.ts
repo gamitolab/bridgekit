@@ -3,13 +3,19 @@
 // Routes native→JS ops through codec, NEVER rejects.
 // ---------------------------------------------------------------------------
 
-import { decode, encode, sanitizeAny } from '../contract/codec';
+import { decode, decodeErrorPath, encode, sanitizeAny, validate } from '../contract/codec';
 import type { BridgeContract, BridgeStreamSource } from '../contract/contract';
-import type { CallEnvelope, ResultEnvelope } from '../contract/protocol';
+import {
+  type CallEnvelope,
+  isBridgeError,
+  type ResultEnvelope,
+  type ResultErr,
+} from '../contract/protocol';
+import type { AnySchema } from '../contract/schema';
 import { diagnostics } from './diagnostics';
 import { type Binding, type Registry, serializeScope } from './registry';
 import type { NativeReadinessMirror } from './stateMirror';
-import type { BridgeTransport, JsDispatcher } from './transport';
+import type { BridgeTransport, JsDispatcher, ReadinessEnvelope } from './transport';
 
 type StreamProducerEntry = {
   generationToken?: ReplayGenerationToken;
@@ -69,6 +75,65 @@ function cloneReplayValue<T>(value: T): ReplayCloneResult<T> {
   }
 }
 
+/**
+ * Validate a value a JS provider sends toward native (B-25). Returns the
+ * VALIDATION_FAILED envelope to send instead of the bad data, or null when valid.
+ */
+function outboundValidationError(
+  schema: AnySchema,
+  value: unknown,
+  env: CallEnvelope,
+  what: string,
+): ResultErr | null {
+  const result = validate(schema, value);
+  if (result.ok) return null;
+  diagnostics.incrementErrors();
+  return {
+    ok: false,
+    code: 'VALIDATION_FAILED',
+    message: `[bridgekit] VALIDATION_FAILED: ${env.contractId}.${env.member} ${what} ${result.message} at path "${result.path}"`,
+    contractId: env.contractId,
+    member: env.member,
+    scope: env.scope,
+    details: { path: result.path },
+  };
+}
+
+type InboundDecode = { ok: true; value: unknown } | { ok: false; error: ResultErr };
+
+/**
+ * Decode a value native sends into a JS provider (invoke / openStream params, a state
+ * write). A value that fails to decode (an unknown literal, enum value or union variant,
+ * a malformed int64 or binary) answers native with VALIDATION_FAILED and the failing
+ * path instead of reaching the provider.
+ */
+function decodeInbound(
+  schema: AnySchema,
+  payload: unknown,
+  env: CallEnvelope,
+  what: string,
+): InboundDecode {
+  try {
+    return { ok: true, value: decode(schema, payload) };
+  } catch (error) {
+    diagnostics.incrementErrors();
+    const cause = error instanceof Error ? error.message : String(error);
+    const path = decodeErrorPath(error) ?? '';
+    return {
+      ok: false,
+      error: {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `[bridgekit] VALIDATION_FAILED: ${env.contractId}.${env.member} ${what} decode failed at path "${path}": ${cause}`,
+        contractId: env.contractId,
+        member: env.member,
+        scope: env.scope,
+        details: { path, cause },
+      },
+    };
+  }
+}
+
 function streamReplayKey(env: CallEnvelope): string {
   return `${env.contractId}|${env.member}|${serializeScope(env.scope)}|${stableSerialize(env.payload)}`;
 }
@@ -82,7 +147,7 @@ export class Dispatcher implements JsDispatcher {
   private _streamLatestValues = new Map<string, StreamLatestEntry>();
   private _liveReplayGenerations = new Set<ReplayGenerationToken>();
   private _isReadinessHydrating = false;
-  private _readinessHydrationQueue: Array<CallEnvelope & { op: 'provide' | 'unprovide' }> = [];
+  private _readinessHydrationQueue: Array<ReadinessEnvelope & { op: 'provide' | 'unprovide' }> = [];
 
   constructor(
     private readonly _registry: Registry,
@@ -227,7 +292,12 @@ export class Dispatcher implements JsDispatcher {
       let params: unknown = env.payload;
       if (streamDesc?.params) {
         // t.* path: schema-driven decode
-        params = decode(streamDesc.params, env.payload);
+        const decoded = decodeInbound(streamDesc.params, env.payload, env, 'stream params');
+        if (!decoded.ok) {
+          transport.endFromJs(streamId, decoded.error);
+          return;
+        }
+        params = decoded.value;
       }
       // Marker path: no params schema → pass-through (value already JSON-shaped)
 
@@ -275,6 +345,20 @@ export class Dispatcher implements JsDispatcher {
             if (!active) break;
             let encoded: unknown = result.value;
             if (streamDesc?.value) {
+              const invalid = outboundValidationError(
+                streamDesc.value,
+                result.value,
+                env,
+                'stream value',
+              );
+              if (invalid !== null) {
+                // Never send bad data: end the stream with the typed error instead.
+                active = false;
+                transport.endFromJs(streamId, invalid);
+                this._deleteProducer(streamId);
+                iterator.return?.();
+                break;
+              }
               // t.* path: schema-driven encode
               encoded = encode(streamDesc.value, result.value);
             } else {
@@ -353,7 +437,8 @@ export class Dispatcher implements JsDispatcher {
 
   onStateWrite(env: CallEnvelope): ResultEnvelope {
     if (env.op === 'provide' || env.op === 'unprovide') {
-      this._applyReadinessDelta({ ...env, op: env.op });
+      // Native readiness deltas may carry the host's member hashes (ReadinessEnvelope).
+      this._applyReadinessDelta({ ...(env as ReadinessEnvelope), op: env.op });
       return { ok: true };
     }
 
@@ -368,10 +453,28 @@ export class Dispatcher implements JsDispatcher {
     let value: unknown = env.payload;
     if (stateDesc?.value) {
       // t.* path: schema-driven decode
-      value = decode(stateDesc.value, env.payload);
+      const decoded = decodeInbound(stateDesc.value, env.payload, env, 'state');
+      if (!decoded.ok) return decoded.error;
+      value = decoded.value;
     }
     // Marker path: no schema → pass-through (value already JSON-shaped)
-    entry.binding.setState(env.member, value);
+    try {
+      entry.binding.setState(env.member, value);
+    } catch (error) {
+      // The Nitro state-write callback is void: never throw into it. setState rejects a
+      // value that decodes but fails validate() with VALIDATION_FAILED.
+      if (!isBridgeError(error)) throw error;
+      diagnostics.incrementErrors();
+      return {
+        ok: false,
+        code: error.code,
+        message: error.message,
+        contractId: env.contractId,
+        member: env.member,
+        scope: env.scope,
+        ...(error.details !== undefined ? { details: error.details } : {}),
+      };
+    }
     return { ok: true };
   }
 
@@ -460,7 +563,7 @@ export class Dispatcher implements JsDispatcher {
     return this._opts.strictHashCheck === true ? { ok: false, result } : { ok: true };
   }
 
-  private _applyReadinessDelta(env: CallEnvelope & { op: 'provide' | 'unprovide' }): void {
+  private _applyReadinessDelta(env: ReadinessEnvelope & { op: 'provide' | 'unprovide' }): void {
     if (this._isReadinessHydrating) {
       this._readinessHydrationQueue.push(env);
       return;
@@ -475,6 +578,7 @@ export class Dispatcher implements JsDispatcher {
       contractId: env.contractId,
       scope: env.scope,
       seq: env.seq,
+      memberHashes: env.memberHashes,
     });
   }
 
@@ -541,7 +645,9 @@ export class Dispatcher implements JsDispatcher {
     let params: unknown = env.payload;
     if (methodDesc && 'params' in methodDesc && methodDesc.params) {
       // t.* path: schema-driven decode
-      params = decode(methodDesc.params, env.payload);
+      const decoded = decodeInbound(methodDesc.params, env.payload, env, 'params');
+      if (!decoded.ok) return decoded.error;
+      params = decoded.value;
     }
     // Marker path: no params schema → pass-through (value already JSON-shaped)
 
@@ -555,6 +661,11 @@ export class Dispatcher implements JsDispatcher {
       // Encode result
       let encoded: unknown = raw;
       if (methodDesc && 'result' in methodDesc && methodDesc.result) {
+        // A void result keeps ignoring a stray return value (encodes to nothing).
+        if (methodDesc.result.kind !== 'void') {
+          const invalid = outboundValidationError(methodDesc.result, raw, env, 'result');
+          if (invalid !== null) return invalid;
+        }
         // t.* path: schema-driven encode
         encoded = encode(methodDesc.result, raw);
       } else if (raw !== undefined) {

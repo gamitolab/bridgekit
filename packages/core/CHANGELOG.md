@@ -12,6 +12,122 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+## [0.3.0-alpha.6] - 2026-12-21
+
+### Added
+
+- Swift `BridgeState<Value>`: a thread-safe state holder (`value`, `update`,
+  `values`) that publishes to the engine synchronously, in assignment order.
+  It is the Swift counterpart of Kotlin's `MutableStateFlow`.
+- `addJsConnectionListener` on both native runtimes: called once per JS
+  dispatcher connection, the first and every reload, with the new epoch. Not
+  retroactive; closing the returned handle removes the listener.
+- `dispatch` option on native `provide()`: `BridgeDispatch.Main` / `.main`
+  runs the provider's fire methods and stream factories on the main thread.
+  Kotlin also keeps suspend bodies on Main; in Swift an async body stays on
+  main only when the provider is `@MainActor`. `Sync` members are never
+  hopped. The default keeps the previous behaviour.
+- JS contract handle: `state.<key>.status()`, `isProvided()` and
+  `Contract.getState(bridgekit)` to bind a consumer to a given instance, for
+  example one from `createTestBridge()`.
+- `BridgeKitProvider` is public and exported from `@gamitolab/bridgekit/react`
+  and the package root, so an app can render its tree against a chosen bridge
+  (for example one from `createTestBridge()` with fake providers).
+- An Expo config plugin (`@gamitolab/bridgekit` in `plugins`) that sets
+  host-provides-runtime mode and fails loudly when it cannot apply.
+- `scripts/ios-nitro-tests.sh` runs `AnyMapCodecTests` with NitroModules
+  linked, and `scripts/ios-seam-retention-check.sh` proves the seam symbols
+  survive dead-strip and strip.
+- `supports(member)` on the JS contract handle: `true` when the host declares
+  the member with the same signature, `false` when it is missing or changed,
+  `undefined` when the host sent no member information (hosts built before
+  this release). Native hosts announce each provided contract's member hashes.
+- iOS `BridgeKitDiagnostics` with the Android surface: tracing flag, counters
+  and `dump()`.
+- JS diagnostics report a dropped fire-and-forget call in every build and
+  expose `onFireDropped(listener)`.
+- Testing: seeded native providers in `createTestBridge()` can declare their
+  members, and the test transport now follows the native wire shape.
+
+### Changed
+
+- **Breaking (iOS hosts):** generated Swift provider protocols expose State as
+  `BridgeState<T>` instead of `AsyncStream<T>`. Regenerate bindings and hold
+  each state in a `BridgeState`.
+
+- **Breaking (Android, implementers only):** `BridgeKitApi.provide` gained a
+  `dispatch` parameter. Call sites compile unchanged; a class that implements
+  `BridgeKitApi` itself, such as a hand-written fake, must add it.
+- `useBridge()` no longer lists `state` in its type; it was never present at
+  runtime. Read state through `useBridgeState` or the contract handle.
+- The iOS facade (`ios-facade`) is no longer verified by CI. It still ships,
+  and its check runs on demand (`RELEASING.md`).
+- **Breaking (Android):** `provide(..., eager = ...)` is deprecated. The factory
+  always runs inside `provide`; use the overload without `eager`.
+- A call to a member the provider does not have yields `METHOD_NOT_FOUND` on
+  both platforms, for methods and for streams.
+- Native→JS stream delivery on iOS is bounded at 64 values and drops the
+  oldest, as Android does; drops are counted.
+- JS validates params and provider results before sending. A value that does
+  not match the schema rejects an `Async` call with `VALIDATION_FAILED`.
+- `t.optional(...)` infers an optional key (`k?: T`).
+- `t.binary()`: every runtime emits padded Base64 and accepts padded or
+  unpadded input; anything else fails validation.
+- Contract state status: `initial` only before the bridge has connected,
+  `unprovided` afterwards when nobody provides the contract.
+- One JS runtime per process is now stated and enforced: a second connection
+  drops everything that belonged to the first.
+
+### Fixed
+
+- The `BridgeKitNitro` pod compiles in whole-module Release builds when
+  NitroModules is built with library evolution, as in a packaged brownfield
+  framework. The first nested-null conversion broke that build.
+- The Callstack and Expo brownfield examples install, build and package again
+  (missing embedded frameworks, an unopenable host project, an iOS deployment
+  target below what Expo requires).
+- Android documentation states that `provide` runs the factory inside the call
+  when the contract declares state.
+- A JS state handle read with no subscriber returns the live native value and
+  status through one synchronous read. Before, `get()` returned the contract's
+  initial value until something subscribed.
+- `testProviders()` returns a wrapper that provides its bridge; before it
+  rendered a bare fragment.
+- A host linking `BridgeKit` in host-provides-runtime mode no longer needs a
+  symbol list, a keep-alive file, `-Wl,-u` flags or strip settings: the 13
+  `BKTransport*` functions are retained by the library itself.
+- JS accepts `epoch` and `seq` from native as a BigInt (Kotlin `Long`, Swift
+  `Int64`) as well as a number. Before, a BigInt epoch was discarded, the JS
+  epoch stayed at the pre-connection sentinel `0`, the native stale-epoch
+  guard never fired, and native readiness deltas were dropped. Hosts already
+  published keep emitting 64-bit integers, so this JS change is the one that
+  reaches them.
+- Android sends integral numbers to JS as numbers: `Long`, `Short` and `Byte`
+  are normalised to `Double` at any depth (envelope `epoch`/`seq`, results,
+  state values, stream values). A `Long` beyond `Number.MAX_SAFE_INTEGER`
+  fails that call, state update or stream with an error instead of losing
+  precision; carry 64-bit integers as `t.int64`.
+- iOS carries a nested `null` in both directions. The Nitro layer builds the
+  `AnyMap` itself and emits an explicit null at any depth; before, a nil
+  inside an array, record, tuple or union field made the whole map throw.
+- iOS sends a Foundation boolean to JS as a boolean. A `CFBoolean`-backed
+  `NSNumber`, as returned by `JSONSerialization`, `UserDefaults` or property
+  lists, reached JS as `1` or `0` when a host put it in a `t.json()` payload
+  or a result dictionary. Android already delivered a boolean.
+- iOS: closing and reopening a stream with the same params no longer ends the
+  new stream. A hub entry is closed exactly once and never revived, as on
+  Android. The replay value is stored only under the engine lock, and a
+  consumer task finishes once its terminal is delivered.
+- Closing or replacing a native binding ends its open streams with one
+  `CONTRACT_NOT_PROVIDED` terminal on both platforms. Before, JS consumers
+  hung.
+- Android: a readiness wait that times out releases its park slot. Before,
+  64 timeouts on one contract and scope made every later call fail at once
+  until a provide or a JS reload.
+- Android: a provider failure reaches JS as `PROVIDER_ERROR` exactly once.
+  A provider `IllegalArgumentException` is no longer reported as
+  `METHOD_NOT_FOUND`, and an `Error` (for example `TODO()`) no longer leaves
+  the call without a reply.
 - `BridgeKitNative` assigns `NotReadyDelegate.shared` in `init` instead of as
   a stored default, so vendoring core sources into a
   `SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor` target does not fail with
@@ -25,6 +141,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Nitro never reach the host `provide()`.
 - `BridgeKitNitro` disables `SWIFT_VERIFY_EMITTED_MODULE_INTERFACE` so Xcode 27
   does not rebuild the C++ umbrella while verifying the Swift module.
+- A provider result that is null at the top level reaches JS as `null`. On
+  iOS the value was dropped and a `nullable` Sync or Async result threw
+  `INCOMPATIBLE_CONTRACT`. JS now reads a missing value as null where the
+  schema admits it, so hosts already published work with a new bundle, and
+  the iOS Nitro layer sends the explicit null.
+- An explicit `null` round-trips as `null` at every position the schema
+  allows. Native types still collapse `optional(nullable(T))` to one optional,
+  so absent and null are equivalent there.
+- After a binding is replaced, a stream reopened by JS reaches the new
+  provider.
+- JS-provided streams deliver every value before their terminal.
+- A native wait for a JS contract is no longer failed when JS connects.
+- `unprovide` affects only its own scope, and a late close no longer marks
+  the replacement's state as unprovided.
+- In-flight native→JS calls fail at once when the JS runtime reloads.
+- Android: decode failures map to `VALIDATION_FAILED`; fire failures and
+  stream drops are counted.
+- iOS: data races around binding close and a crash when a non-default runtime
+  was released with live tasks.
+- An app that imports only `@gamitolab/bridgekit/contract` keeps loading the
+  runtime on first use in React Native and Node CommonJS; the entry no longer
+  loads it at import time. Pure Node ESM needs the runtime entry imported.
+- A state handle of a native contract that closed ends as `unprovided`, not
+  `stale` for ever.
 
 ## [0.3.0-alpha.5] - 2026-10-30
 

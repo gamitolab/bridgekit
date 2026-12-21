@@ -13,13 +13,22 @@
 
 import type { AnyMap } from 'react-native-nitro-modules';
 import { NitroModules } from 'react-native-nitro-modules';
-
 import type { CallEnvelope, ResultEnvelope } from '../contract/protocol';
 import type { BridgeHost } from '../specs/BridgeHost.nitro';
 import type { BridgeState } from '../specs/BridgeState.nitro';
 import type { BridgeStreams } from '../specs/BridgeStreams.nitro';
 import { diagnostics } from './diagnostics';
-import type { BridgeTransport, ConnectResult, JsDispatcher, StateSnapshotEntry } from './transport';
+import { toEnvelopeNumber } from './envelopeNumbers';
+import {
+  type BridgeTransport,
+  type ConnectResult,
+  type JsDispatcher,
+  type NativeProvidedEntry,
+  parseMemberHashes,
+  type ReadinessEnvelope,
+  type StateSnapshotEntry,
+} from './transport';
+import { wireScope } from './wireScope';
 
 // ---- AnyMap helpers ---------------------------------------------------------
 
@@ -31,7 +40,7 @@ function envelopeToMap(env: CallEnvelope): Record<string, unknown> {
     member: env.member,
     correlationId: env.correlationId,
     epoch: env.epoch,
-    scope: env.scope as unknown,
+    scope: wireScope(env.scope) as unknown,
   };
   if (env.payload !== undefined) {
     map.payload = env.payload;
@@ -82,26 +91,31 @@ function resultToMap(res: ResultEnvelope): Record<string, unknown> {
   };
   if (res.contractId !== undefined) map.contractId = res.contractId;
   if (res.member !== undefined) map.member = res.member;
-  if (res.scope !== undefined) map.scope = res.scope;
+  if (res.scope !== undefined) map.scope = wireScope(res.scope);
   if (res.details !== undefined) map.details = res.details;
   return map;
 }
 
 /** Deserialize a plain object from the native side back to a CallEnvelope. */
-function mapToEnvelope(map: Record<string, unknown>): CallEnvelope {
-  return {
+function mapToEnvelope(map: Record<string, unknown>): ReadinessEnvelope {
+  const env: ReadinessEnvelope = {
     op: map.op as CallEnvelope['op'],
     contractId: map.contractId as string,
     member: map.member as string,
     scope: map.scope as CallEnvelope['scope'],
     payload: map.payload,
     correlationId: (map.correlationId as string | undefined) ?? '',
-    epoch: (map.epoch as number | undefined) ?? 0,
+    // Native counters are 64-bit (Long / Int64) and may arrive as bigint.
+    epoch: toEnvelopeNumber(map.epoch) ?? 0,
     contractHash: map.contractHash as string | undefined,
     latestOnly: map.latestOnly as boolean | undefined,
     sticky: map.sticky as boolean | undefined,
-    seq: map.seq as number | undefined,
+    seq: toEnvelopeNumber(map.seq),
   };
+  // Native readiness deltas (op 'provide') may carry the host's member hashes (G-05).
+  const memberHashes = parseMemberHashes(map.memberHashes);
+  if (memberHashes !== undefined) env.memberHashes = memberHashes;
+  return env;
 }
 
 // ---- NitroBridgeTransport ---------------------------------------------------
@@ -183,11 +197,11 @@ export class NitroBridgeTransport implements BridgeTransport {
       },
     ) as unknown as Record<string, unknown>;
 
-    // Parse { epoch: number, snapshot: AnyMap[], nativeProvided: AnyMap[] }.
+    // Parse { epoch: number | bigint, snapshot: AnyMap[], nativeProvided: AnyMap[] }.
+    // Native holds epoch as a 64-bit integer, which Nitro may surface as bigint.
     // Native uses epoch 0 as the pre-connection sentinel; preserve that sentinel
     // when old or malformed native payloads omit epoch instead of masking to 1.
-    const rawEpoch = result.epoch;
-    const epoch = typeof rawEpoch === 'number' && Number.isFinite(rawEpoch) ? rawEpoch : 0;
+    const epoch = toEnvelopeNumber(result.epoch) ?? 0;
     this._epoch = epoch;
 
     const rawSnapshot = (result.snapshot as unknown[] | undefined) ?? [];
@@ -200,19 +214,24 @@ export class NitroBridgeTransport implements BridgeTransport {
           kind: 'global' as const,
         },
         // Snapshot entries are already single-wrapped by native: entry.v is the plain value.
-        value: e.v,
+        // A missing v is native's null (a nil dropped by the iOS NSDictionary seam).
+        value: e.v === undefined ? null : e.v,
       };
     });
 
     const rawNativeProvided = (result.nativeProvided as unknown[] | undefined) ?? [];
-    const nativeProvided = rawNativeProvided.map((entry) => {
+    const nativeProvided = rawNativeProvided.map((entry): NativeProvidedEntry => {
       const e = entry as Record<string, unknown>;
-      return {
+      const parsed: NativeProvidedEntry = {
         contractId: (e.contractId as string | undefined) ?? '',
         scope: (e.scope as CallEnvelope['scope'] | undefined) ?? {
           kind: 'global' as const,
         },
       };
+      // Newer hosts declare per-member hashes (G-05); older ones send none.
+      const memberHashes = parseMemberHashes(e.memberHashes);
+      if (memberHashes !== undefined) parsed.memberHashes = memberHashes;
+      return parsed;
     });
 
     return { epoch, snapshot, nativeProvided };
@@ -303,7 +322,16 @@ export class NitroBridgeTransport implements BridgeTransport {
     const tagged = { ...env, epoch: this._epoch };
     try {
       const raw = this._getState().read(envelopeToMap(tagged) as unknown as AnyMap);
-      return mapToResult(raw as unknown as Record<string, unknown>);
+      const result = mapToResult(raw as unknown as Record<string, unknown>);
+      if (!result.ok) return result;
+      // Native answers {ok:true, value:{v:<value>}} (Router.kt / Router.swift stateRead:
+      // okEnv(["v": value.valueOrNull()])). Unwrap v here so BridgeTransport.stateRead is
+      // the bare encoded value, like stateObserve's onChange. A missing v (a nil dropped
+      // by the iOS NSDictionary seam) is native's null.
+      const wrapped = result.value as { v?: unknown } | null | undefined;
+      const value =
+        wrapped !== null && typeof wrapped === 'object' && 'v' in wrapped ? wrapped.v : null;
+      return { ok: true, value: value === undefined ? null : value };
     } catch (err) {
       return {
         ok: false,
@@ -322,10 +350,13 @@ export class NitroBridgeTransport implements BridgeTransport {
     const tagged = { ...env, epoch: this._epoch };
     return this._getState().observe(
       envelopeToMap(tagged) as unknown as AnyMap,
-      // onChange receives { v: <encoded-value> } per wire rule — unwrap v.
+      // onChange receives { v: <encoded-value> } per wire rule — unwrap v. Provider loss
+      // is {status:'gone'} with no v and reaches the mirror as undefined. Any other map
+      // without v is a nil value dropped by the iOS NSDictionary seam: native's null.
       (valueMap: AnyMap): void => {
         const map = valueMap as unknown as Record<string, unknown>;
-        onChange(map.v);
+        if (map.v !== undefined) onChange(map.v);
+        else onChange('status' in map ? undefined : null);
       },
     );
   }

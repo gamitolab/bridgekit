@@ -16,21 +16,23 @@ React Native.
 1. **Define a contract** in a `*.contract.ts` file. Import only from the pure
    `@gamitolab/bridgekit/contract` entrypoint.
 
+   Markers take schema **values** built with `t`, not type arguments.
+
    ```ts
    // app-host.contract.ts
-   import { defineContract, t } from '@gamitolab/bridgekit/contract';
+   import { Async, defineContract, State, Stream, t } from '@gamitolab/bridgekit/contract';
 
    export const AppHost = defineContract('app.host', {
      methods: {
-       isLoggedIn: t.query(t.boolean()),
-       saveFile: t.query(
+       isLoggedIn: Async(t.boolean()),
+       saveFile: Async(
          t.object({ url: t.string(), name: t.string() }),
          t.literals('success', 'already-exists', 'cancelled', 'error'),
-         { timeoutMs: null },
+         { timeoutMs: null }, // interactive: no timeout
        ),
      },
-     streams: { notifications: t.stream(t.string()) },
-     state: { connectivity: t.state(t.object({ online: t.boolean() }), { online: false }) },
+     streams: { notifications: Stream(t.string()) },
+     state: { connectivity: State(t.object({ online: t.boolean() }), { online: false }) },
    });
    ```
 
@@ -66,10 +68,10 @@ React Native.
      import BridgeKit
 
      final class AppHostProvider: AppHost {
-       func isLoggedIn() throws -> Bool { session.isLoggedIn() }
-       func saveFile(_ params: SaveFileParams) async throws -> String { /* ... */ }
+       func isLoggedIn() async throws -> Bool { session.isLoggedIn() }
+       func saveFile(_ params: SaveFileParams) async throws -> SaveFileResult { /* ... */ }
        func notifications() -> AsyncStream<String> { pushService.messages() }
-       var connectivity: AsyncStream<Connectivity> { /* yield current + updates */ }
+       let connectivity = BridgeState(Connectivity(online: true))
      }
      ```
      ```swift
@@ -82,30 +84,39 @@ React Native.
      </TabItem>
    </Tabs>
 
-4. **Consume it from React Native** with a typed proxy and the state/stream hooks.
+4. **Consume it from React Native.** The contract is itself a hook; its state handles are
+   typed from the contract.
 
    ```tsx
-   import { useBridge, useBridgeState } from '@gamitolab/bridgekit';
+   import { Button } from 'react-native';
+   import { AppHost } from './app-host.contract';
 
    function FileScreen() {
-     const app = useBridge(AppHost);
-     const { value: net } = useBridgeState(AppHost, 'connectivity');
+     const app = AppHost();
+     const online = app.state.connectivity.get().online;
 
-     const onInstall = async () => {
-       const result = await app.saveFile({ url, name });
+     const onSave = async () => {
+       const result = await app.saveFile({ url: 'https://example.com/a.pdf', name: 'a.pdf' });
        // result: 'success' | 'already-exists' | 'cancelled' | 'error'
      };
 
-     return <Button disabled={!net.online} onPress={onInstall} />;
+     return <Button title="Save" disabled={!online} onPress={onSave} />;
    }
    ```
 
-5. **Subscribe to a stream** — no `useEffect` dance, no event-emitter names.
+5. **Subscribe to a stream** — no event-emitter names.
 
    ```tsx
-   const notes = app.notifications();
-   const unsubscribe = notes.subscribe((note) => addNotification(note));
-   // …or: for await (const note of notes) { ... }
+   import { useEffect } from 'react';
+   import { useBridge } from '@gamitolab/bridgekit';
+   import { AppHost } from './app-host.contract';
+
+   function Notifications() {
+     const app = useBridge(AppHost); // stable proxy: methods and streams
+     useEffect(() => app.notifications().subscribe((note) => console.log(note)), [app]);
+     // …or: for await (const note of app.notifications()) { ... }
+     return null;
+   }
    ```
 
 </Steps>
@@ -118,22 +129,21 @@ moves:
 <Tabs>
   <TabItem label="React Native (provides)">
   ```tsx
-  useProvideBridge(ExampleFeature, { getUnreadCount: () => store.unread });
+  useProvideBridge(ExampleFeature, { getUnreadCount: async () => store.unread });
   ```
   </TabItem>
   <TabItem label="Kotlin (consumes)">
   ```kotlin
-  val feature = bridgekit.consume(ExampleFeatureContract)
+  // inside a coroutine
+  val feature = BridgeKit.default.consume(ExampleFeatureContract)
   val count = feature.getUnreadCount()
-  feature.sessionStatus.collect { value -> /* BridgeValue<SessionStatus> */ }
   ```
   </TabItem>
 </Tabs>
 
 <Aside type="tip">
-There are **two authoring styles** for contracts — the schema `t.*` DSL shown here, and a
-type-first **marker** API (`Async`, `Void`, `Stream`, `State`). They produce identical
-runtime descriptors. See [Defining a contract](/contracts/defining/).
+See [Defining a contract](/contracts/defining/) for every marker (`Async`, `Sync`, `Void`,
+`Stream`, `State`) and schema type.
 </Aside>
 
 Next: wire BridgeKit into a real project in **[Installation](/start/installation/)**,
