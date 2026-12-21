@@ -10,6 +10,7 @@
 //   echoes      — Stream<string> native transforms + echoes text back (bidirectional showcase)
 //   echoNulls   — Async round-trip of nulls nested in an object and an array, both ways
 //   lastNote    — Sync query whose nullable result native returns as nil (top-level null)
+//   flags       — Sync query whose result carries booleans
 // ---------------------------------------------------------------------------
 
 import { Async, defineContract, State, Stream, Sync, t, Void } from '@gamitolab/bridgekit/contract';
@@ -45,6 +46,9 @@ export const useDemoHost = defineContract('bridgekit.demo-host', {
 
     /** Sync query with a top-level nullable result; native always returns nil. */
     lastNote: Sync(t.nullable(t.string())),
+
+    /** Sync query with booleans in its result; native returns { on: true, off: false }. */
+    flags: Sync(t.object({ on: t.boolean(), off: t.boolean() })),
   },
   streams: {
     /** Native emits an incrementing integer ~once per second. */

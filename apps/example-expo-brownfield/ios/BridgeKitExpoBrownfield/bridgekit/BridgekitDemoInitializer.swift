@@ -170,6 +170,11 @@ private final class DemoHostImpl: BridgekitDemoHost {
     return nil
   }
 
+  /// Sync result carrying booleans.
+  func flags() throws -> FlagsResult {
+    FlagsResult(on: true, off: false)
+  }
+
   func increment() async throws -> Double {
     var next: Double = 0
     counter.update {

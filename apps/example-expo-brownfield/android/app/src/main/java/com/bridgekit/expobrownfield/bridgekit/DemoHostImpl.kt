@@ -6,6 +6,7 @@ import com.bridgekit.expobrownfield.generated.EchoNullsParams
 import com.bridgekit.expobrownfield.generated.EchoNullsResult
 import com.bridgekit.expobrownfield.generated.EchoNullsResultEchoed
 import com.bridgekit.expobrownfield.generated.EchoNullsResultEchoedInner
+import com.bridgekit.expobrownfield.generated.FlagsResult
 import com.bridgekit.expobrownfield.generated.PingParams
 import com.bridgekit.expobrownfield.generated.PingResult
 import com.bridgekit.expobrownfield.generated.SayParams
@@ -70,6 +71,9 @@ class DemoHostImpl : BridgekitDemoHost {
         Log.i(TAG, "lastNote -> null")
         return null
     }
+
+    /** Sync result carrying booleans. */
+    override fun flags(): FlagsResult = FlagsResult(on = true, off = false)
 
     override suspend fun increment(): Double {
         val next = counter.value + 1.0
