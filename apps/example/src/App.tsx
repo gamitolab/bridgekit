@@ -33,6 +33,9 @@ export const App: FC = () => {
           <Text testID='bk_sync_null_result' style={styles.headerSubtitle}>
             sync nil · {state.syncNullResult}
           </Text>
+          <Text testID='bk_flags_result' style={styles.headerSubtitle}>
+            sync flags · {state.flagsResult}
+          </Text>
         </View>
 
         {/* Native → JS */}
