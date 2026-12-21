@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-## [0.3.0-alpha.6] - 2026-11-17
+## [0.3.0-alpha.6] - 2026-12-21
 
 ### Added
 
