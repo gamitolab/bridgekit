@@ -41,7 +41,10 @@ enum AnyMapCodec {
                 anyMap.setNull(key: key)
                 continue
             }
-            if NSDict.isKnownScalar(value) {
+            if NSDict.isCFBoolean(value), let flag = value as? NSNumber {
+                // Before the scalar path: Nitro would make this NSNumber a number.
+                anyMap.setBoolean(key: key, value: flag.boolValue)
+            } else if NSDict.isKnownScalar(value) {
                 try anyMap.setAny(key: key, value: value)
             } else if let array = value as? [Any?] {
                 anyMap.setArray(key: key, value: try array.map { try anyValue($0) })
@@ -58,6 +61,7 @@ enum AnyMapCodec {
     /// matched before Nitro's non-optional `[Any]` / `[String: Any]` forms.
     static func anyValue(_ value: Any?) throws -> AnyValue {
         guard let value = NSDict.unwrapNull(value) else { return .null }
+        if NSDict.isCFBoolean(value), let flag = value as? NSNumber { return .bool(flag.boolValue) }
         if NSDict.isKnownScalar(value) { return try AnyValue.fromAny(value) }
         if let array = value as? [Any?] {
             return .array(try array.map { try anyValue($0) })

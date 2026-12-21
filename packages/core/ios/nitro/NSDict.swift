@@ -71,6 +71,17 @@ enum NSDict {
         return unwrapNull(wrapped.value)
     }
 
+    /// True only for a Foundation boolean: an NSNumber backed by CFBoolean, as
+    /// returned by JSONSerialization, UserDefaults, property lists and many SDKs.
+    /// Nitro's `AnyValue.fromAny` tries `as Double` before `as Bool`, so such a
+    /// value would reach JS as 1 instead of true. `NSNumber(value: 1)` is a
+    /// CFNumber and stays false; Swift `Bool` is not an object and is already
+    /// classified as a bool by Nitro, so it stays false here too.
+    static func isCFBoolean(_ value: Any) -> Bool {
+        guard type(of: value) is AnyClass else { return false }
+        return CFGetTypeID(value as AnyObject) == CFBooleanGetTypeID()
+    }
+
     /// True for values that can never be a container: skips the costly
     /// `as? [Any?]` / `as? [String: Any?]` casts for the common scalars.
     static func isKnownScalar(_ value: Any) -> Bool {
