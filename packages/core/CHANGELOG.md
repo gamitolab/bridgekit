@@ -110,6 +110,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - iOS carries a nested `null` in both directions. The Nitro layer builds the
   `AnyMap` itself and emits an explicit null at any depth; before, a nil
   inside an array, record, tuple or union field made the whole map throw.
+- iOS sends a Foundation boolean to JS as a boolean. A `CFBoolean`-backed
+  `NSNumber`, as returned by `JSONSerialization`, `UserDefaults` or property
+  lists, reached JS as `1` or `0` when a host put it in a `t.json()` payload
+  or a result dictionary. Android already delivered a boolean.
 - iOS: closing and reopening a stream with the same params no longer ends the
   new stream. A hub entry is closed exactly once and never revived, as on
   Android. The replay value is stored only under the engine lock, and a
